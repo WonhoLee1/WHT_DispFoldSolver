@@ -374,6 +374,7 @@ class BoundaryRecord(Record):
     amplitude: Optional[str]
     op: str
     label: str                            # dof label used in the boundary condition name
+    named_type: Optional[str] = None      # shorthand like ENCASTRE/PINNED/XSYMM -> active-DOF intersection
 
 
 @keyword("BOUNDARY", support="FULL")
@@ -415,7 +416,7 @@ class Boundary(Keyword):
                 runs.append(cur)
                 for run in runs:
                     yield BoundaryRecord(ctx.step, r.region, tuple(run), 0.0, p.amplitude, p.op,
-                                         f"DOF{run[0]}_{run[-1]}", loc=r.loc)
+                                         f"DOF{run[0]}_{run[-1]}", loc=r.loc, named_type=named)
                 continue
             else:
                 try:
@@ -450,12 +451,11 @@ def _apply_boundary(reader: AbaqusInputReader, rec: BoundaryRecord):
     kwargs = {_DOF_KW[d]: rec.value for d in rec.dofs if d in _DOF_KW}
     bc_name = f"BC_{rec.region}_{rec.label}"
     reader.model.DisplacementBC(name=bc_name, createStepName=target.name, region=rec.region,
-                                amplitude=rec.amplitude, **kwargs)
+                                amplitude=rec.amplitude, named_type=rec.named_type, **kwargs)
     target.boundary_conditions[bc_name].modified_params["op"] = rec.op
-    if any(d > 3 for d in rec.dofs):
+    if rec.named_type is not None and any(d > 3 for d in rec.dofs):
         reader.diagnostics.add("info", "rotation-dofs-ignored",
-                               f"*BOUNDARY {bc_name}: rotational DOFs stored but continuum nodes have no "
-                               f"rotation target in the solver; translational part applied", rec.loc)
+                               f"*BOUNDARY {bc_name}: shorthand {rec.named_type} will constrain active DOFs only", rec.loc)
 
 
 @GLOBAL_KEYWORD_REGISTRY.register(

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 from dataclasses import dataclass, field
+import inspect
 from typing import Dict, List, Tuple, Sequence, Optional, Any, Union
 import numpy as np
 from dispsolver.model.names import CaseInsensitiveDict
+from dispsolver.model.dof_map import DofMap, InactiveDofError
 
 from dispsolver.model.part import Part
 from dispsolver.model.instance import Instance
@@ -45,6 +47,51 @@ def _build_topology_indices_numba(elem_conn_0based: np.ndarray, dof_per_node: in
                         continue
                     for db in range(dof_per_node):
                         c = nb * dof_per_node + db
+                        rows[idx] = r
+                        cols[idx] = c
+                        idx += 1
+    return rows, cols
+
+
+@njit_cached
+def _build_topology_indices_mapped_numba(elem_conn_0based: np.ndarray, transl_dofs: np.ndarray):
+    """Numba-accelerated sparsity builder for variable-DOF translational mapping."""
+    n_elems = elem_conn_0based.shape[0]
+    max_nodes = elem_conn_0based.shape[1]
+    dim = transl_dofs.shape[1]
+
+    total_entries = 0
+    for e in range(n_elems):
+        cnt = 0
+        for a in range(max_nodes):
+            na = elem_conn_0based[e, a]
+            if na != -1:
+                for da in range(dim):
+                    if transl_dofs[na, da] >= 0:
+                        cnt += 1
+        total_entries += cnt * cnt
+
+    rows = np.empty(total_entries, dtype=np.int32)
+    cols = np.empty(total_entries, dtype=np.int32)
+
+    idx = 0
+    for e in range(n_elems):
+        for a in range(max_nodes):
+            na = elem_conn_0based[e, a]
+            if na == -1:
+                continue
+            for da in range(dim):
+                r = transl_dofs[na, da]
+                if r < 0:
+                    continue
+                for b in range(max_nodes):
+                    nb = elem_conn_0based[e, b]
+                    if nb == -1:
+                        continue
+                    for db in range(dim):
+                        c = transl_dofs[nb, db]
+                        if c < 0:
+                            continue
                         rows[idx] = r
                         cols[idx] = c
                         idx += 1
@@ -95,6 +142,9 @@ class FlattenedSolverSystem:
 
     # bare part-level set names defined by several instances: kind -> {bare: [qualified...]}
     ambiguous_names: Dict[str, Dict[str, List[str]]] = field(default_factory=dict)
+
+    # 10. Variable DOF CSR map (node-major Abaqus labels 1-6, 11)
+    dof_map: Optional[DofMap] = None
 
     def to_mesh3d(self):
         """Construct a Mesh3D instance for DynamicSolver3D."""
@@ -222,7 +272,8 @@ class Assembly:
             "region": str(region)
         })
 
-    def build_solver_system(self, model: Any, resolve_materials: bool = True) -> FlattenedSolverSystem:
+    def build_solver_system(self, model: Any, resolve_materials: bool = True, *,
+                            solver_dim: Optional[int] = None) -> FlattenedSolverSystem:
         """Flatten instances into global contiguous solver arrays and CSR sparsity topology.
 
         Guarantees:
@@ -236,9 +287,13 @@ class Assembly:
         its own material instances -- io.legacy_adapter, whose legacy JAX materials
         are a different set from the catalog's (e.g. ViscoelasticMaterial consumes
         a *TRS WLF shift the Numba kernels do not).
+
+        solver_dim numbers the DOFs for a 2D or 3D solver; Model.dim defaults to 3
+        whatever the elements are. Materials and transforms keep Model.dim.
         """
         dim = self.dim
-        dof_per_node = dim
+        dof_dim = dim if solver_dim is None else int(solver_dim)
+        dof_per_node = dof_dim
 
         global_nid_counter = 1
         global_eid_counter = 1
@@ -529,28 +584,67 @@ class Assembly:
                 else:
                     ambiguous_names[kind][bare] = sorted(quals)
 
+        # 3b. Activation Pass -> Variable DOF CSR Table (DofMap)
+        from dispsolver.model.regions import RegionError, make_view, resolve_single_node
+        bind_view = make_view(nid_to_idx, global_nsets, node_local_to_global, global_elsets,
+                              ambiguous_names, self.name)
+        active_per_node = [set(range(1, dof_dim + 1)) for _ in range(n_nodes)]
+        if hasattr(model, "constraints") and n_nodes > 0:
+            for constraint in model.constraints.values():
+                ref = getattr(constraint, "ref_point", None)
+                if ref is None:
+                    continue
+                ref_str = str(ref).strip()
+                if not ref_str:
+                    continue
+                try:
+                    rp_idx = int(resolve_single_node(bind_view, ref_str, what="activation pass ref_point"))
+                except RegionError:
+                    continue
+                if hasattr(constraint, "uses_rp_rotation"):
+                    if constraint.uses_rp_rotation(dof_dim):
+                        active_per_node[rp_idx].update((6,) if dof_dim == 2 else (4, 5, 6))
+                elif hasattr(constraint, "tie_nodes"):
+                    if dof_dim == 2:
+                        active_per_node[rp_idx].add(6)
+                    elif dof_dim == 3:
+                        active_per_node[rp_idx].update((4, 5, 6))
+
+        dof_map = DofMap.from_active_sets(n_nodes, dof_dim, active_per_node)
+        num_dofs = dof_map.num_dofs
+
         # 4. Precompute Global CSR/CSC Sparsity Topology (rows_topo, cols_topo)
         n_elems = len(elem_conn_0based)
         if n_elems > 0 and max_nodes_per_elem > 0:
-            rows_topo, cols_topo = _build_topology_indices_numba(elem_conn_0based, dof_per_node)
+            if dof_map.is_uniform_translational:
+                rows_topo, cols_topo = _build_topology_indices_numba(elem_conn_0based, dof_per_node)
+            else:
+                rows_topo, cols_topo = _build_topology_indices_mapped_numba(elem_conn_0based, dof_map.transl_dofs)
         else:
             rows_topo = np.zeros(0, dtype=np.int32)
             cols_topo = np.zeros(0, dtype=np.int32)
 
         # 5. Compile Constraints from Model and Assembly
-        from dispsolver.model.regions import RegionError, make_view
-        bind_view = make_view(nid_to_idx, global_nsets, node_local_to_global, global_elsets,
-                              ambiguous_names, self.name)
         compiled_constraints: List[Any] = []
         if hasattr(model, "constraints"):
             for cname, constraint in model.constraints.items():
                 bind = getattr(constraint, "bind", None)
                 if callable(bind):
+                    bind_kwargs: Dict[str, Any] = {"sys": bind_view}
                     try:
-                        ok = bind(nid_to_idx, global_nsets, node_local_to_global, dim, global_elsets,
-                                  elem_conn_0based, sys=bind_view)
-                    except RegionError:
-                        raise                      # unresolved / ambiguous reference: say which
+                        sig = inspect.signature(bind)
+                        if "coords" in sig.parameters:
+                            bind_kwargs["coords"] = (global_coords[:, :dof_dim] if dof_dim != dim
+                                                     else global_coords)
+                        if "dof_map" in sig.parameters:
+                            bind_kwargs["dof_map"] = dof_map
+                    except (TypeError, ValueError):
+                        pass
+                    try:
+                        ok = bind(nid_to_idx, global_nsets, node_local_to_global, dof_dim, global_elsets,
+                                  elem_conn_0based, **bind_kwargs)
+                    except (RegionError, InactiveDofError):
+                        raise                      # unresolved / ambiguous / inactive-DOF reference: say which
                     except Exception:
                         ok = False
                     if not ok:
@@ -564,6 +658,18 @@ class Assembly:
                             "dropped from assembly")
                         continue
                 compiled_constraints.append(constraint)
+
+        # 6. Rotational DOFs no bound constraint stiffens, and their lever arms
+        if not dof_map.is_uniform_translational:
+            stiffened = np.zeros(num_dofs, dtype=bool)
+            zero = np.zeros(num_dofs)
+            for c in compiled_constraints:
+                if getattr(c, "supports_dof_map", False):
+                    _, (r_idx, c_idx, vals), _ = c.assemble(zero)
+                    stiffened[r_idx[(r_idx == c_idx) & (vals != 0.0)]] = True
+                for gd, lever in getattr(c, "rotation_levers", lambda: [])():
+                    dof_map.rot_lever[gd] = max(dof_map.rot_lever[gd], lever)
+            dof_map.inert_dofs = np.flatnonzero(dof_map.field_mask("moment") & ~stiffened)
 
         # 7. Compile Predefined Fields from InitialStep
         compiled_predefined_fields = []
@@ -603,7 +709,8 @@ class Assembly:
             constraints=compiled_constraints,
             predefined_fields=compiled_predefined_fields,
             controls_by_pid=controls_by_pid,
-            elem_controls=elem_controls
+            elem_controls=elem_controls,
+            dof_map=dof_map,
         )
 
         from dispsolver.model.nodal_transform import build_nodal_transforms

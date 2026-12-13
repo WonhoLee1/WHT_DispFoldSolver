@@ -25,14 +25,17 @@ except ImportError:
 from dispsolver.mesh2d.mesh2d import Mesh2D
 from dispsolver.solver2d.assembly_utils2d import (
     build_global_topology_2d,
+    build_global_topology_mapped_2d,
     scatter_f_int_2d,
     scatter_f_node_mag_2d,
 )
+from dispsolver.model.dof_map import check_constraint_dof_support, refuse_inert_rotation
 from dispsolver.solver.convergence import (
     compute_force_scale,
     compute_roundoff_floor,
     effective_field_tolerances,
-    local_nodal_residual_ok,
+    field_correction_ok,
+    field_residual_criteria_ok,
     sdi_update,
 )
 from dispsolver.solver3d.assembly_utils import (
@@ -78,6 +81,7 @@ class DynamicSolver2D:
         density: Optional[float] = None,
         alpha_m_damp: float = 0.0,
         beta_k_damp: float = 0.0,
+        dof_map: Optional[Any] = None,
     ):
         self.mesh = mesh
         self.materials = materials or {}
@@ -104,7 +108,11 @@ class DynamicSolver2D:
         self.alpha_f = self.config_integrator.alpha_f
 
         self.num_nodes = mesh.num_nodes
-        self.num_dofs = self.num_nodes * 2
+        from dispsolver.model.dof_map import DofMap
+        self.dof_map: DofMap = dof_map if dof_map is not None else DofMap.uniform(self.num_nodes, 2)
+        if self.dof_map.dim != 2:
+            raise ValueError(f"DofMap is laid out for dim={self.dof_map.dim}, this solver is 2D")
+        self.num_dofs = self.dof_map.num_dofs
 
         # State vectors
         self.u = np.zeros(self.num_dofs, dtype=np.float64)
@@ -162,7 +170,11 @@ class DynamicSolver2D:
         if not self.has_nodal_transforms or self.node_transforms is None:
             return u_vec.copy()
         from dispsolver.model.nodal_transform import transform_u_to_global
-        return transform_u_to_global(u_vec, self.node_transforms, dim=2)
+        u_transl = self.dof_map.gather_translational(u_vec)
+        u_global = transform_u_to_global(u_transl, self.node_transforms, dim=2)
+        if self.dof_map.is_uniform_translational:
+            return u_global
+        return self.dof_map.set_translational(u_vec, u_global)
 
 
 
@@ -317,7 +329,10 @@ class DynamicSolver2D:
         cols_list = []
         for k in sorted(self.elem_kernel_groups.keys()):
             conn_k = self.elem_conn_groups[k]
-            r_k, c_k = build_global_topology_2d(self.num_dofs, conn_k)
+            if self.dof_map.is_uniform_translational:
+                r_k, c_k = build_global_topology_2d(self.num_dofs, conn_k)
+            else:
+                r_k, c_k = build_global_topology_mapped_2d(conn_k, self.dof_map.transl_dofs)
             rows_list.append(r_k)
             cols_list.append(c_k)
 
@@ -383,19 +398,29 @@ class DynamicSolver2D:
         """Prescribe a 2D Dirichlet displacement value for a global DOF."""
         self.fixed_dofs[int(global_dof)] = float(value)
 
-    def fix_dof(self, node_id: int, dof_axis: int, value: float = 0.0):
-        """Fix a 2D DOF (dof_axis: 0 for X, 1 for Y)."""
+    def fix_dof_label(self, node_id: int, label: int, value: float = 0.0) -> None:
+        """Fix a DOF by Abaqus label (1=U1, 2=U2, 6=UR3, 11=NT11)."""
         nid_map = self.mesh.node_id_to_index()
-        global_dof = 2 * nid_map[node_id] + dof_axis
+        global_dof = self.dof_map.global_dof(nid_map[node_id], int(label), strict=True)
+        refuse_inert_rotation(self.dof_map, global_dof, float(value))
         self.set_dirichlet_bc(global_dof, value)
 
-    def add_nodal_force(self, node_id: int, dof_axis: int, force_value: float):
-        """Add an external nodal concentrated force (dof_axis: 0 for X, 1 for Y)."""
+    def fix_dof(self, node_id: int, dof_axis: int, value: float = 0.0):
+        """Fix a 2D translational DOF (dof_axis: 0 for X, 1 for Y)."""
+        self.fix_dof_label(node_id, int(dof_axis) + 1, value)
+
+    def add_nodal_force_label(self, node_id: int, label: int, force_value: float) -> None:
+        """Add an external concentrated load by Abaqus DOF label (1, 2, 6, ...)."""
         nid_map = self.mesh.node_id_to_index()
-        global_dof = 2 * nid_map[node_id] + dof_axis
+        global_dof = self.dof_map.global_dof(nid_map[node_id], int(label), strict=True)
+        refuse_inert_rotation(self.dof_map, global_dof, float(force_value))
         if not hasattr(self, "f_ext_applied") or self.f_ext_applied is None:
             self.f_ext_applied = np.zeros(self.num_dofs, dtype=np.float64)
         self.f_ext_applied[global_dof] += float(force_value)
+
+    def add_nodal_force(self, node_id: int, dof_axis: int, force_value: float):
+        """Add an external nodal concentrated force (dof_axis: 0 for X, 1 for Y)."""
+        self.add_nodal_force_label(node_id, int(dof_axis) + 1, force_value)
 
     def set_temperature(self, temp: float, ref_temp: Optional[float] = None) -> None:
         """Prescribe a global predefined temperature field (Abaqus *TEMPERATURE parity)."""
@@ -456,8 +481,12 @@ class DynamicSolver2D:
                     compute_element_thermal_force_2d(coords_e, alpha, delta_T, E_val, nu_val, f_th_e)
                     for a in range(4):
                         nid_idx = conn_e[a]
-                        f_th[2 * nid_idx + 0] += f_th_e[2 * a + 0]
-                        f_th[2 * nid_idx + 1] += f_th_e[2 * a + 1]
+                        dx_dof = self.dof_map.transl_dofs[nid_idx, 0]
+                        dy_dof = self.dof_map.transl_dofs[nid_idx, 1]
+                        if dx_dof >= 0:
+                            f_th[dx_dof] += f_th_e[2 * a + 0]
+                        if dy_dof >= 0:
+                            f_th[dy_dof] += f_th_e[2 * a + 1]
 
         self._f_thermal_cached = f_th
         self._thermal_dirty = False
@@ -478,14 +507,17 @@ class DynamicSolver2D:
     def _assemble_physical(self, u_vec: np.ndarray, dt: float = 1.0, return_error: bool = False, update_state: bool = False):
         """Assemble global 2D stiffness matrix K_global and internal force vector f_int."""
         node_coords_all = self.mesh.nodes_array()
+        is_uniform = self.dof_map.is_uniform_translational
 
+        u_transl = self.dof_map.gather_translational(u_vec)
         if self.has_nodal_transforms and self.node_transforms is not None:
             from dispsolver.model.nodal_transform import transform_u_to_global
-            u_eval = transform_u_to_global(u_vec, self.node_transforms, dim=2)
+            u_eval = transform_u_to_global(u_transl, self.node_transforms, dim=2)
         else:
-            u_eval = u_vec
+            u_eval = u_transl
 
         f_int_global = np.zeros(self.num_dofs, dtype=np.float64)
+        f_transl = f_int_global if is_uniform else np.zeros(2 * self.num_nodes, dtype=np.float64)
         f_node_mag = np.zeros(self.num_nodes, dtype=np.float64)
         data_topo_list = []
         has_error = False
@@ -606,19 +638,28 @@ class DynamicSolver2D:
 
             f_sub_arr = np.ascontiguousarray(f_sub, dtype=np.float64)
             scatter_f_node_mag_2d(f_sub_arr, sub_conn, f_node_mag)
-            scatter_f_int_2d(f_sub_arr, sub_conn, f_int_global)
+            scatter_f_int_2d(f_sub_arr, sub_conn, f_transl)
             data_topo_list.append(K_sub.ravel())
+
+        if not is_uniform:
+            self.dof_map.scatter_translational_add(f_int_global, f_transl)
 
         # Incorporate equivalent thermal load vector: f_int = f_int^mech - f_th
         f_th = self.compute_thermal_load_vector()
         if f_th is not None:
             if self.has_nodal_transforms and self.node_transforms is not None:
                 from dispsolver.model.nodal_transform import transform_u_to_local
-                f_th = transform_u_to_local(f_th, self.node_transforms, dim=2)
+                if is_uniform:
+                    f_th = transform_u_to_local(f_th, self.node_transforms, dim=2)
+                else:
+                    f_th_tr = transform_u_to_local(self.dof_map.gather_translational(f_th), self.node_transforms, dim=2)
+                    f_th = np.zeros(self.num_dofs, dtype=np.float64)
+                    self.dof_map.scatter_translational_add(f_th, f_th_tr)
             f_int_global -= f_th
+            f_th_tr = self.dof_map.gather_translational(f_th)
             n_t = 2 * self.num_nodes
-            if len(f_th) >= n_t:
-                f_node_mag += np.hypot(f_th[:n_t:2], f_th[1:n_t:2])
+            if len(f_th_tr) >= n_t:
+                f_node_mag += np.hypot(f_th_tr[:n_t:2], f_th_tr[1:n_t:2])
 
         self.last_assembly_error = int(has_error)
         data_topo = np.concatenate(data_topo_list) if len(data_topo_list) > 0 else np.zeros(0, dtype=np.float64)
@@ -641,7 +682,15 @@ class DynamicSolver2D:
             data_extra = [data_topo]
             n_t = 2 * self.num_nodes
 
+            def _accum_node_mag(vec: np.ndarray) -> None:
+                v_tr = self.dof_map.gather_translational(vec)
+                if len(v_tr) >= n_t:
+                    nonlocal f_node_mag
+                    f_node_mag += np.hypot(v_tr[:n_t:2], v_tr[1:n_t:2])
+
             for c in self.constraints:
+                if hasattr(c, "bind_solver"):
+                    c.bind_solver(self, dt)
                 if hasattr(c, "reproject_deformed"):
                     c.reproject_deformed(u_vec)
                 if hasattr(c, "assemble"):
@@ -649,8 +698,7 @@ class DynamicSolver2D:
                     if len(res) == 3 and isinstance(res[1], tuple):
                         f_c, (r_c, c_c, d_c), _ = res
                         f_int_global += f_c
-                        if len(f_c) >= n_t:
-                            f_node_mag += np.hypot(f_c[:n_t:2], f_c[1:n_t:2])
+                        _accum_node_mag(f_c)
                         if len(r_c) > 0:
                             rows_extra.append(r_c)
                             cols_extra.append(c_c)
@@ -658,8 +706,7 @@ class DynamicSolver2D:
                     elif len(res) == 3:
                         K_c, f_c, _ = res
                         f_int_global += f_c
-                        if len(f_c) >= n_t:
-                            f_node_mag += np.hypot(f_c[:n_t:2], f_c[1:n_t:2])
+                        _accum_node_mag(f_c)
                         coo_c = K_c.tocoo() if hasattr(K_c, "tocoo") else coo_matrix(K_c)
                         if len(coo_c.row) > 0:
                             rows_extra.append(coo_c.row)
@@ -669,9 +716,7 @@ class DynamicSolver2D:
                     f_before = f_int_global.copy()
                     K_lil = csc_matrix((data_topo, (self.rows_topo, self.cols_topo)), shape=(self.num_dofs, self.num_dofs)).tolil()
                     c.apply_penalty(u_vec, f_int_global, K_lil)
-                    df_c = f_int_global - f_before
-                    if len(df_c) >= n_t:
-                        f_node_mag += np.hypot(df_c[:n_t:2], df_c[1:n_t:2])
+                    _accum_node_mag(f_int_global - f_before)
                     K_global = K_lil.tocsr()
 
             if "K_global" not in locals():
@@ -741,8 +786,13 @@ class DynamicSolver2D:
 
     def _set_roundoff_floor(self, K_g: Any, u: np.ndarray) -> None:
         if getattr(self, "_X_flat", None) is None or self._X_flat.shape != u.shape:
-            self._X_flat = np.asarray(self.mesh.nodes_array(), dtype=np.float64)[:, :2].ravel()[: u.shape[0]]
-        self._r_zero = compute_roundoff_floor(K_g, self._X_flat, u)
+            coords_2d = np.asarray(self.mesh.nodes_array(), dtype=np.float64)[:, :2]
+            if self.dof_map.num_dofs == u.shape[0]:
+                self._X_flat = self.dof_map.expand_nodal_coords(coords_2d)
+            else:
+                self._X_flat = coords_2d.ravel()[: u.shape[0]]
+        transl = None if self.dof_map.is_uniform_translational else self.dof_map.field_mask("force")
+        self._r_zero = compute_roundoff_floor(K_g, self._X_flat, u, transl_mask=transl)
 
     def _force_scale(self, f_int: np.ndarray, f_ext: np.ndarray, free_dof_mask: np.ndarray) -> float:
         inertia = self._dyn_ctx.inertia_norm if self._dyn_ctx is not None else 0.0
@@ -771,21 +821,22 @@ class DynamicSolver2D:
         free_dof_mask: np.ndarray,
         q: float,
         r_tol: float,
+        f_int: Optional[np.ndarray] = None,
     ) -> bool:
         r_zero = getattr(self, "_r_zero", 0.0)
-        global_ok = (r_norm <= r_tol * q) or (r_norm <= r_zero)
-        if not global_ok:
-            return False
-        if self._dyn_ctx is not None:
-            return True
-        return local_nodal_residual_ok(
+        f_int_arr = f_int if f_int is not None else (f_ext - residual)
+        inertia = self._dyn_ctx.inertia_norm if self._dyn_ctx is not None else 0.0
+        return field_residual_criteria_ok(
             residual=residual,
-            f_node_mag=getattr(self, "_f_node_mag", None),
+            f_int=f_int_arr,
             f_ext=f_ext,
             free_dof_mask=free_dof_mask,
-            dim=2,
+            dof_map=getattr(self, "dof_map", None),
             r_tol=r_tol,
             r_zero=r_zero,
+            inertia_norm=inertia,
+            f_node_mag=getattr(self, "_f_node_mag", None),
+            check_local_nodal=(self._dyn_ctx is None),
         )
 
     def _freeze_lift_ok(
@@ -879,6 +930,7 @@ class DynamicSolver2D:
             else:
                 f_ext = np.zeros(self.num_dofs, dtype=np.float64)
 
+        check_constraint_dof_support(self.dof_map, self.constraints)
         free_dof_mask = np.ones(self.num_dofs, dtype=bool)
         if self.fixed_dofs:
             free_dof_mask[list(self.fixed_dofs.keys())] = False
@@ -964,14 +1016,14 @@ class DynamicSolver2D:
 
             u_next = u_k + du
             bc_err_next = max([abs(target_val - u_next[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
-            du_free_max = float(np.max(np.abs(du[free_dof_mask]))) if np.any(free_dof_mask) else 0.0
-            du_inc_max = float(np.max(np.abs(u_next - u_start)))
+            u_inc = u_next - u_start
             x_scale = float(np.max(np.abs(self._X_flat + u_k))) if self._X_flat is not None and self._X_flat.size > 0 else 1.0
             u_zero_floor = 1e-12 * max(x_scale, 1.0)
+            dm = getattr(self, "dof_map", None)
 
-            corr_ok = (du_free_max <= C_n_eff * du_inc_max) or (du_free_max <= u_zero_floor)
-            alt_corr_ok = (iter_count >= I_P) and (
-                (du_free_max <= C_a_eff * du_inc_max) or (du_free_max <= u_zero_floor)
+            corr_ok = field_correction_ok(du, u_inc, free_dof_mask, dm, C_n_eff, u_zero_floor)
+            alt_corr_ok = (iter_count >= I_P) and field_correction_ok(
+                du, u_inc, free_dof_mask, dm, C_a_eff, u_zero_floor
             )
 
             cand_accept = False
@@ -1407,10 +1459,11 @@ class DynamicSolver2D:
             current_coords = getattr(self, "nlgeom", False)
 
         nid_map = self.mesh.node_id_to_index()
+        transl = self.dof_map.transl_dofs
         if center_pt is None:
             if current_coords and self.u is not None:
-                xc = float(np.mean([self.mesh.nodes[n].x + self.u[2 * nid_map[n]] for n in node_ids]))
-                yc = float(np.mean([self.mesh.nodes[n].y + self.u[2 * nid_map[n] + 1] for n in node_ids]))
+                xc = float(np.mean([self.mesh.nodes[n].x + self.u[transl[nid_map[n], 0]] for n in node_ids]))
+                yc = float(np.mean([self.mesh.nodes[n].y + self.u[transl[nid_map[n], 1]] for n in node_ids]))
             else:
                 xc = float(np.mean([self.mesh.nodes[n].x for n in node_ids]))
                 yc = float(np.mean([self.mesh.nodes[n].y for n in node_ids]))
@@ -1424,12 +1477,14 @@ class DynamicSolver2D:
         if self.f_int is not None:
             for nid in node_ids:
                 idx = nid_map[nid]
+                dx_dof = int(transl[idx, 0])
+                dy_dof = int(transl[idx, 1])
                 node = self.mesh.nodes[nid]
-                fx = self.f_int[2 * idx]
-                fy = self.f_int[2 * idx + 1]
+                fx = self.f_int[dx_dof] if dx_dof >= 0 else 0.0
+                fy = self.f_int[dy_dof] if dy_dof >= 0 else 0.0
                 if current_coords and self.u is not None:
-                    dx = (node.x + self.u[2 * idx]) - xc
-                    dy = (node.y + self.u[2 * idx + 1]) - yc
+                    dx = (node.x + (self.u[dx_dof] if dx_dof >= 0 else 0.0)) - xc
+                    dy = (node.y + (self.u[dy_dof] if dy_dof >= 0 else 0.0)) - yc
                 else:
                     dx = node.x - xc
                     dy = node.y - yc
@@ -1449,6 +1504,7 @@ class DynamicSolver2D:
         total_energy = 0.0
         node_coords = self.mesh.nodes_array()
 
+        transl = self.dof_map.transl_dofs
         for k, elem_indices in self.elem_kernel_groups.items():
             sub_conn = self.elem_conn_groups[k]
             for local_idx, e_idx in enumerate(elem_indices):
@@ -1458,10 +1514,12 @@ class DynamicSolver2D:
                 f_e = np.zeros(2 * n_en, dtype=np.float64)
                 for a in range(n_en):
                     nid_idx = conn[a]
-                    u_e[2 * a] = self.u[2 * nid_idx]
-                    u_e[2 * a + 1] = self.u[2 * nid_idx + 1]
-                    f_e[2 * a] = self.f_int[2 * nid_idx]
-                    f_e[2 * a + 1] = self.f_int[2 * nid_idx + 1]
+                    dx_dof = int(transl[nid_idx, 0])
+                    dy_dof = int(transl[nid_idx, 1])
+                    u_e[2 * a] = self.u[dx_dof] if dx_dof >= 0 else 0.0
+                    u_e[2 * a + 1] = self.u[dy_dof] if dy_dof >= 0 else 0.0
+                    f_e[2 * a] = self.f_int[dx_dof] if dx_dof >= 0 else 0.0
+                    f_e[2 * a + 1] = self.f_int[dy_dof] if dy_dof >= 0 else 0.0
                 total_energy += 0.5 * float(np.dot(u_e, f_e))
 
         return max(0.0, total_energy)

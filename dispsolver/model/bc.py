@@ -23,6 +23,16 @@ class DisplacementBC(BoundaryCondition):
     ur2: Optional[float] = None
     ur3: Optional[float] = None
     amplitude: Optional[Union[str, Any]] = None  # Amplitude name or object
+    named_type: Optional[str] = None
+
+    def explicit_dof_values(self) -> list[tuple[int, float]]:
+        """Return non-None ``(abaqus_dof_label, value)`` pairs."""
+        out: list[tuple[int, float]] = []
+        for label, attr in ((1, "u1"), (2, "u2"), (3, "u3"), (4, "ur1"), (5, "ur2"), (6, "ur3")):
+            val = getattr(self, attr, None)
+            if val is not None:
+                out.append((label, float(val)))
+        return out
 
 
 @dataclass

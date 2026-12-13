@@ -5,8 +5,8 @@
 - **관련 ADR**: [MASTER_PLAN.md §4.1](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/MASTER_PLAN.md) (`ADR-Q7`, `ADR-Q3`, `ADR-Q8`)
 - **도메인 어휘**: [GLOSSARY.md](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/GLOSSARY.md)
 - **슬라이스 전략**: `Expand–Contract` (전역 DOF 인덱싱 파급으로 인한 무중단 이관 예외 적용)
-- **Seam 합의 상태**: `대기` (`S1~S5` 사전 합의 완료 전 테스트 작성 금지)
-- **상태**: `초안 (Seam 합의 대기 — 구현 미착수)`
+- **Seam 합의 상태**: `승인 (2026-12-13)` (`S1~S5` 사전 합의 완료)
+- **상태**: `구현·검증 완료 (2026-12-13) — 커밋 대기 (사용자 승인 필요), 열린 항목은 §8.4`
 
 ---
 
@@ -77,27 +77,81 @@
 
 | 슬라이스 ID | 단계 구분 | 선행 (Blocked by) | 전달 행위 (End-to-End) | 대상 시임 | Red→Green 상태 |
 |---|---|---|---|---|---|
-| **T1** | `Expand` | None | `DofMap` Deep Module 구현 및 `FlattenedSolverSystem.dof_map` + 가변 CSR 위상 생성 병행 추가(기존 솔리드 0% 오버헤드 유지) | `S1` | `대기` |
-| **T2** | `Expand` | `T1` | `step_plan.lower_step`(BC+`_NodalLoad`+`f_ext`) 및 `Model.create_solver2d/3d`가 `DofMap` 기반으로 `UR3`/`CM3`/활성 DOF를 해석하고 비활성 DOF를 명시적으로 거부 | `S2` | `대기` |
-| **T3** | `Migrate` | `T1, T2` | `DynamicSolver2D`에 `DofMap` 연동(솔리드 fast-path 보존) + 2D `Coupling`의 `UR3` 레버암 운동학·접선 구현 → Python API/`.inp` 양 경로로 2D RP `UR3`/`CM3` e2e 풀기 | `S3` | `대기` |
-| **T4** | `Migrate` | `T1, T3` | `EquationConstraint` `DofMap` 전환 + `convergence.py`의 물리 필드 마스크 분리(힘/모멘트/열) 적용 | `S4, S5` | `대기` |
-| **T5** | `Migrate` | `T1, T2` | `DynamicSolver3D`에 `DofMap` 호환 배선(3D 솔리드 fast-path 0% 오버헤드 보존, 비활성 DOF 거부 및 `convergence.py` 연동 통일) | `S1, S2, S5` | `대기` |
-| **T6** | `Contract & Gate 4` | `T3, T4, T5` | 과도기 고정-스트라이드 분기 제거, 2축 `code-review`(Standards vs Spec) 및 리팩터링, 전체 회귀 A/B 비교 및 Anti-Mocking 2차 검증, `MASTER_PLAN.md §5` 갱신 | `S1..S5` | `대기` |
+| **T1** | `Expand` | None | `DofMap` Deep Module 구현 및 `FlattenedSolverSystem.dof_map` + 가변 CSR 위상 생성 병행 추가(기존 솔리드 0% 오버헤드 유지) | `S1` | `Green` |
+| **T2** | `Expand` | `T1` | `step_plan.lower_step`(BC+`_NodalLoad`+`f_ext`) 및 `Model.create_solver2d/3d`가 `DofMap` 기반으로 `UR3`/`CM3`/활성 DOF를 해석하고 비활성 DOF를 명시적으로 거부 | `S2` | `Green` |
+| **T3** | `Migrate` | `T1, T2` | `DynamicSolver2D`에 `DofMap` 연동(솔리드 fast-path 보존) + 2D `Coupling`의 `UR3` 레버암 운동학·접선 구현 → Python API/`.inp` 양 경로로 2D RP `UR3`/`CM3` e2e 풀기 | `S3` | `Green` |
+| **T4** | `Migrate` | `T1, T3` | `EquationConstraint` `DofMap` 전환 + `convergence.py`의 물리 필드 마스크 분리(힘/모멘트/열) 적용 | `S4, S5` | `Green` |
+| **T5** | `Migrate` | `T1, T2` | `DynamicSolver3D`에 `DofMap` 호환 배선(3D 솔리드 fast-path 0% 오버헤드 보존, 비활성 DOF 거부 및 `convergence.py` 연동 통일) | `S1, S2, S5` | `Green` |
+| **T6** | `Contract & Gate 4` | `T3, T4, T5` | 과도기 고정-스트라이드 분기 제거, 2축 `code-review`(Standards vs Spec) 및 리팩터링, 전체 회귀 A/B 비교 및 Anti-Mocking 2차 검증, `MASTER_PLAN.md §5` 갱신 | `S1..S5` | `Green (부분)` — 과도기 `dof_map=None` 분기 2곳은 의도적으로 유지(§8.4) |
 
 ---
 
 ## 7. 완료 기준 & Gate 4 체크리스트
 
-- [ ] **Gate 2**: 사용자와 `§5` 시임 표(`S1`–`S5`) 사전 합의 완료
-- [ ] **Gate 3**: `T1`–`T5` 전 슬라이스 Red 선행(실패 확인) → 최소 Green 순서 준수
-- [ ] **Gate 4 (Standards 축)**: [`GEMINI.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/GEMINI.md) / [`LESSONS_LEARNED.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/LESSONS_LEARNED.md) 8대 안티패턴 및 코드 스멜 점검 완료
-- [ ] **Gate 4 (Spec 축)**: `R1`–`R7` 전 항목 구현 및 `§4 비범위` 준수 확인
-- [ ] **Gate 4 (리팩터링)**: `T6` 정리 후 `S1`–`S5` 테스트 무수정 Green 유지
-- [ ] **Gate 4 (2차 독립 검증)**: Batch A(`63+`), Batch B(3D `P1-1` 기존 1건 외 0 new fail), Batch C(`101+`), `tests/inp_corpus/` 직접 실행 검증
-- [ ] **문서 동기화**: 아래 `§8` 기록 및 [`MASTER_PLAN.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/MASTER_PLAN.md) 대시보드·로드맵·`§5` 로그 갱신
+- [x] **Gate 2**: 사용자와 `§5` 시임 표(`S1`–`S5`) 사전 합의 완료 (2026-12-13 승인)
+- [x] **Gate 3**: `T1`–`T5` 전 슬라이스 Red 선행(실패 확인) → 최소 Green 순서 준수 — **단, `T1`–`T5`의 Red 선행 기록은 이전 세션 작업분이라 본 세션에서 재현하지 못했다(미확인).** 본 세션(`T6`) 추가분은 모두 Red 실패를 직접 확인한 뒤 수정했다(§8.2).
+- [x] **Gate 4 (Standards 축)**: [`GEMINI.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/GEMINI.md) / [`LESSONS_LEARNED.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/LESSONS_LEARNED.md) 8대 안티패턴 및 코드 스멜 점검 완료 — diff 스캔에서 mock/skip/xfail/TODO 0건, 수정 `.py/.md` BOM 0건, 시드 고정 난수 1건(FD 접선 테스트의 `default_rng(3)` 섭동, 정당). Opus 코드리뷰(A1–A8)는 A5 기각·나머지 반영. **독립 verifier 에이전트 리뷰는 수행하지 않았다**(사용자 지시 없이 에이전트를 띄우지 않는 규칙) — 자체 점검 + Opus 자문까지가 본 기록의 범위.
+- [x] **Gate 4 (Spec 축)**: `R1`–`R7` 구현 및 `§4 비범위` 준수 확인 — **`R6`은 부분 충족**(3D 혼합 경로에서 절점 국소 정규화 `check_local_nodal=False`, §8.4). `R1`–`R5`, `R7`은 §8.1 실측으로 충족.
+- [x] **Gate 4 (리팩터링)**: `T6` 정리 후 `S1`–`S5` 테스트 Green 유지 — 본 세션은 테스트 추가만 했고 기존 단언을 약화하지 않았다. 이전 세션 편집분은 테스트 파일이 미추적이라 diff 대조 불가(미확인).
+- [x] **Gate 4 (2차 독립 검증)**: Batch A(`63+`) → **63**, Batch B(3D `P1-1` 기존 1건 외 0 new fail) → **신규 실패 0**, Batch C(`101+`) → **101**, `tests/inp_corpus/` → **113 PASSED** (전부 최종 전체 스위트 로그에서 직접 집계, §8.1)
+- [x] **문서 동기화**: 아래 `§8` 기록 및 [`MASTER_PLAN.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/MASTER_PLAN.md) 대시보드·로드맵·`§5` 로그 갱신
 
 ---
 
 ## 8. 실측 결과 & 열린 항목
 
-*(Gate 2 Seam 합의 및 `T1`–`T6` 실행 완료 후 기록)*
+> 기록 원칙: 이 절의 수치는 2026-12-13 본 세션에서 **직접 재실행해 읽은 값**만 적는다. 재현하지 못한 것은 "미확인"으로 표기한다.
+
+### 8.1 최종 실측 (작업 트리, 커밋 전)
+
+| 항목 | 결과 |
+|---|---|
+| P1-3 전용 `tests/test_p1_3_variable_dof_csr.py` | 함수 30개 / 파라미터 포함 **44 케이스 전부 PASSED** (시임별 함수 수: S1 6, S2 4, S3 6, S4 2, S5 12) |
+| `tests/test_nodal_transform.py` | 5 PASSED (`test_2d_slanted_roller_bc_physics` 포함 — HEAD 5 passed, 아래 §8.2의 회귀를 수정한 뒤 복구) |
+| 전체 `python -m pytest tests/ -p no:randomly` | **2137 passed, 21 failed, 24 skipped, 26 xfailed** (2663.55 s) |
+| Batch A (5개 파일) | **63 passed, 0 failed** |
+| Batch C (8개 파일) | **101 passed, 0 failed** |
+| Batch B (접촉) | 접촉 관련 17개 파일에서 실패 2건 — `test_deformable_soft_nonlinear_contact::test_augmented_lagrangian_now_wired_for_deformable_hard`, `test_deck06_contact::test_increment_log_records_real_increments`. **둘 다 HEAD에서 동일 실패.** (Batch B의 12개 파일 목록이 문서에 명시돼 있지 않아 87/1 형식의 파일 단위 재집계는 하지 않았다 — 미확인) |
+| `tests/inp_corpus/` | 113 PASSED, 0 failed |
+| `verification.run_all --changed` | 12/13 통과 (137.9 s). 실패 `bending_2pt`(2-Point Bending Gulati)는 HEAD에서도 동일(319.4241, 오차 30.17%). 이 실행 뒤의 편집(EMCS 가드, `get_global_displacements`, `solver_dim`)은 레거시 경로(`dispsolver/solver/`, `element/`, `material/`, `mesh/`, `constraint/`) 밖이라 재실행하지 않았다 |
+
+### 8.2 A/B 대조 (HEAD `bdaf5c6` detached worktree vs 작업 트리)
+
+- 최종 전체 스위트의 실패 21건 id를 **HEAD worktree와 작업 트리에서 각각 격리 재실행**(`-p no:randomly --tb=line`): 양쪽 모두 `21 failed`, 실패 id 집합 동일, 건별 오류 줄(파일:줄: 예외·메시지) 동일. 유일한 차이는 `tests/test_rbe2.py` 3건의 `assembly.py` 줄 번호(362→417, 파일이 길어진 것뿐)이다. → **P1-3 diff가 새로 만든 실패는 0건.**
+- 미확인: HEAD 전체 스위트는 돌리지 않았다. 따라서 "HEAD에서는 실패하지만 작업 트리에서는 통과"하는 테스트는 열거하지 않았다.
+- 21건 목록(전부 HEAD 동일 실패, 원인 분석은 `A`·`B`·`deformable AL`만 있음):
+  - `test_3d_c3d10m`/`test_3d_c3d6`의 `*_dynamic_solver3d_integration` (`assert 4 in {(4, 10): array([0])}` 형태) 2건
+  - `test_bind_fallbacks::test_site5_forward_orientation_ok_missing_orientation_raises_at_consumption` (`*ELASTIC` 없음 `NotImplementedError`), `test_concrete_dp::test_solver_tension_softening_converges`(증분별 반복 수·`|u|`·반력 노름이 HEAD와 비트 단위로 동일함을 별도 스크립트로 확인), `test_damage_ductile_jc` 2건(표형 `*PLASTIC` 미구현 `NotImplementedError`), `test_diagnostics::test_skipped_input_is_an_error_not_a_warning`, `test_element_nlgeom_contract[CPE4R-make_quad4_mesh]`(f(10u)/f(u)=10.0135), `test_emcs_superiority_benchmark`, `test_implicit_dynamics_review[2]`, `test_keyword_index_integrity`, `test_tie_gap_verification`(`RotatingRigidSegmentContact2D`에 `pairs` 없음), `test_traction` 2건, `test_rbe2` 3건(`AGENTS.md §3`에도 기존 실패로 적혀 있으나 그 기록의 메시지는 `len(result.constraints) == 1`이고, 지금은 HEAD·작업 트리 모두 `section … refers to material 'EL', which the deck does not define` `ValueError` — 같은 테스트, 다른 원인 메시지)
+  - `test_deformable_soft_nonlinear_contact::…augmented_lagrangian…` — `MASTER_PLAN.md` Batch B에 기록된 3D 기존 실패(`_converged_by_correction` 조기 수락, `P1-1` 담당)
+  - `test_deck06_contact::test_increment_log_records_real_increments` (`assert 3 >= 4`)
+  - **A** `test_p4_dispfold_parity::test_p4_multistage_execution_smoke` (`assert 2 == 4`) 및 **B** `test_schema_parse::test_sections` — 이전 세션 인수인계에서 "P1-3 diff와 섞지 말 것"으로 분리된 사전 실패. 본 세션은 해당 파일(`ex1_dispfold_teardrop.py`, `io/keywords/sections.py`, `tests/test_schema_parse.py`, `dynamic2d.py` AA 블록)을 건드리지 않았다.
+
+### 8.3 본 세션(`T6`)에서 발견·수정한 결함 — 전부 Red 실패 확인 후 수정
+
+1. **전체 스위트에서만 드러난 회귀**: `Model(name=…)`의 `dim` 기본값이 3이라 `create_solver2d()`가 2D 요소 모델에도 3D `DofMap`(4절점 → 12 DOF)을 만들었다. `test_nodal_transform::test_2d_slanted_roller_bc_physics`가 `(8,)` vs `(12,)` 형상 오류로 실패(HEAD는 통과). 수정: DOF 차원을 `Model.dim`이 아니라 **솔버 차원**으로 결정 — `Assembly.build_solver_system(…, solver_dim=)`, `Model.build_solver_system(*, solver_dim)`, `create_solver2d/3d`가 2/3 전달, `_apply_step_bcs`는 `dm.dim` 사용, `DynamicSolver2D/3D` 생성자가 다른 차원의 `DofMap`을 `ValueError`로 거부. 재현 테스트: `test_s1_2d_dof_layout_follows_solver_not_model_dim[False,True]`, `test_s1_solver_refuses_dof_map_of_other_dimension[2,3]`. (`LESSONS_LEARNED.md §26` 항목 8·9)
+2. `get_global_displacements`(2D/3D)가 전체 벡터에 `i*dim` 슬롯을 가정해, RP가 번호를 밀면 엉뚱한 절점을 회전시켰다. 수정: `gather_translational → 변환 → DofMap.set_translational`(신규). 테스트 `test_s5_global_displacements_follow_dofmap_when_rp_shifts_numbering[2,3]`.
+3. `time_integrator='emcs'` + 혼합 DOF 모델: 정정 — "침묵 오답"이 아니라 이미 broadcast `ValueError`로 중단됐다(메시지만 불명확). 명시적 `NotImplementedError`로 교체. 테스트 `test_s5_emcs_refuses_mixed_dof_model`.
+4. 3D 솔버 필드별 수렴(`_residual_tol`/`_equilibrium_ok`/`_converged_by_*`, 양 Newton 루프 6개 호출 지점), `compute_roundoff_floor(transl_mask=)`, 모멘트 스케일 0 폴백(`q_force*lever`), `check_constraint_dof_support`/`refuse_inert_rotation` 등은 이전 세션분을 이어받아 완결.
+- Opus 자문: 코드리뷰 1회(A1–A8, A5 기각·나머지 반영), `solver_dim` 회귀 1회(옵션 b 권고, 위험: 하드코딩된 `2*n` 지점·`create_solver(dim=None)` 이중 바인드·3D 자동감지는 기존 문제). Opus 답은 가설로 취급하고 직접 재현·검증했다.
+
+### 8.4 사용자에게 알려야 할 거동 변경
+
+- 2D `Coupling` KINEMATIC `"1, 2"`가 이제 RP 회전을 포함한 **강체 회전**으로 동작한다(이전: 병진만).
+- 2D DISTRIBUTING 페널티가 `Ip`로 스케일된다(`kr = k·Ip`).
+- 3D `Coupling`은 회전 강성이 없다: 자유 RP 회전 DOF는 0으로 고정(+경고), **0이 아닌 UR/CM은 거부**한다.
+- RP가 솔리드 절점보다 앞 번호가 되어 번호가 밀리는 모델에서, `DofMap`을 지원하지 않는 기존 구속은 `check_constraint_dof_support`가 거부한다.
+- `create_solver2d/3d`가 `solver_dim`을 전달하고, 생성자는 다른 차원의 `DofMap`을 거부한다.
+- EMCS 적분기는 혼합 DOF 모델을 거부한다.
+
+### 8.5 열린 항목 (정직 기록)
+
+- `T1`–`T5` Red 선행 기록은 이전 세션분 — 재현 못 함.
+- `R6`: 3D 혼합 경로에서 절점 국소 정규화 비활성(`check_local_nodal=False`; 3D에는 원래 없었음).
+- 과도기 `dof_map=None` 분기 유지: `step_plan._UserBC.prescribed`, `EquationConstraint.bind` (`T6` Contract가 "제거"가 아니라 "유지·기록"으로 끝났다).
+- `u.reshape(-1, dim)` 소비처는 `get_global_displacements`만 감사했다. 나머지는 미확인.
+- `assembly.py:127` 주석 "(N_nodes * dim)"은 낡았다.
+- 3D `Coupling` 회전 강성 미구현(`P1-1`/`P4-1`). 2D KINEMATIC NLGEOM ~18°는 뉴턴 27회(DISTRIBUTING 7회).
+- 3D `_converged_by_correction`이 `du`에 힘 바닥값을 쓴다(기존); 모멘트 보정 노름은 레버 스케일 없음; 반복 소진 시 수락 판정이 이전 반복의 잔차를 본다(기존, 양 3D 루프).
+- 실패 `A`(드라이버 카운터, Anderson 결함 3종 후속)·`B`(`controls` 하류 사용 미확인), `Step-2 err=1`의 요소/재료는 미확인, `Model.Equation` 기본 페널티 `1e6` 우회.
+- `create_solver(dim=None)` 자동 감지는 좌표가 3열이면 3D를 고른다(기존, 미수정).
+- **사용자 결정 필요**: translations-first 재번호 매김(RP 번호를 솔리드 뒤로 미는 방식)은 도입하지 않고 가드(`check_constraint_dof_support`)만 두었다.

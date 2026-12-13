@@ -11,7 +11,8 @@ from typing import Any, Dict, Optional, Sequence, Set, Tuple
 import numpy as np
 
 
-def compute_roundoff_floor(K_g: Any, X_flat: np.ndarray, u: np.ndarray) -> float:
+def compute_roundoff_floor(K_g: Any, X_flat: np.ndarray, u: np.ndarray,
+                           transl_mask: Optional[np.ndarray] = None) -> float:
     """Compute floating-point residual floor scaling as ~eps * |K| * |X + u|.
 
     Parameters
@@ -22,11 +23,18 @@ def compute_roundoff_floor(K_g: Any, X_flat: np.ndarray, u: np.ndarray) -> float
         Flattened nodal reference coordinates matching ``u.shape``.
     u : np.ndarray
         Current displacement vector.
+    transl_mask : np.ndarray, optional
+        Translational DOFs of a mixed model. A rotational diagonal [N.mm] is not
+        a force stiffness and would inflate the floor by the lever arm squared.
     """
     if K_g is None or K_g.shape[0] == 0:
         return 0.0
-    kd = float(np.max(np.abs(K_g.diagonal())))
-    x_cur = float(np.max(np.abs(X_flat + u))) if u.size > 0 else 0.0
+    diag = np.abs(K_g.diagonal())
+    x = np.abs(X_flat + u) if u.size > 0 else np.zeros(0)
+    if transl_mask is not None:
+        diag, x = diag[transl_mask], x[transl_mask]
+    kd = float(np.max(diag)) if diag.size else 0.0
+    x_cur = float(np.max(x)) if x.size else 0.0
     return float(1e3 * np.finfo(np.float64).eps * kd * max(x_cur, 1.0e-300))
 
 
@@ -63,6 +71,7 @@ def local_nodal_residual_ok(
     r_tol: float,
     r_zero: float,
     eps_alpha: float = 1e-5,
+    transl_dofs: Optional[np.ndarray] = None,
 ) -> bool:
     """Verify frame-invariant Euclidean nodal residual equilibrium against local flux.
 
@@ -92,24 +101,138 @@ def local_nodal_residual_ok(
         Floating-point roundoff floor from ``compute_roundoff_floor``.
     eps_alpha : float
         Floor fraction of average nonzero nodal scale to guard unloaded nodes.
+    transl_dofs : Optional[np.ndarray]
+        Optional ``(n_nodes, dim)`` table of global translational DOF indices (-1 if inactive).
     """
     if f_node_mag is None:
         return True
     n_nodes = int(f_node_mag.shape[0])
-    n_transl = n_nodes * dim
-    if n_nodes == 0 or residual.shape[0] < n_transl:
+    if n_nodes == 0:
         return True
 
-    r_free_nodal = np.where(free_dof_mask[:n_transl], residual[:n_transl], 0.0).reshape(n_nodes, dim)
-    r_node = np.linalg.norm(r_free_nodal, axis=1)
+    if transl_dofs is None:
+        n_transl = n_nodes * dim
+        if residual.shape[0] < n_transl:
+            return True
+        r_free_nodal = np.where(free_dof_mask[:n_transl], residual[:n_transl], 0.0).reshape(n_nodes, dim)
+        f_ext_nodal = f_ext[:n_transl].reshape(n_nodes, dim)
+    else:
+        t_arr = np.asarray(transl_dofs, dtype=np.int64)
+        valid = (t_arr >= 0) & (t_arr < residual.shape[0])
+        safe_idx = np.where(valid, t_arr, 0)
+        free_t = free_dof_mask[safe_idx] & valid
+        r_free_nodal = np.where(free_t, residual[safe_idx], 0.0)
+        f_ext_nodal = np.where(valid, f_ext[safe_idx], 0.0)
 
-    f_ext_node = np.linalg.norm(f_ext[:n_transl].reshape(n_nodes, dim), axis=1)
+    r_node = np.linalg.norm(r_free_nodal, axis=1)
+    f_ext_node = np.linalg.norm(f_ext_nodal, axis=1)
     s_node = f_node_mag + f_ext_node
     pos = s_node > 0.0
     q_node_avg = float(np.mean(s_node[pos])) if np.any(pos) else 0.0
 
     thresh = r_tol * np.maximum(s_node, eps_alpha * q_node_avg) + r_zero
     return bool(np.all(r_node <= thresh))
+
+
+def field_residual_criteria_ok(
+    residual: np.ndarray,
+    f_int: np.ndarray,
+    f_ext: np.ndarray,
+    free_dof_mask: np.ndarray,
+    dof_map: Optional[Any],
+    r_tol: float,
+    r_zero: float,
+    inertia_norm: float = 0.0,
+    f_node_mag: Optional[np.ndarray] = None,
+    eps_alpha: float = 1e-5,
+    check_local_nodal: bool = True,
+) -> bool:
+    """Verify equilibrium residuals per active physical field (force, moment, thermal)."""
+    if dof_map is None or getattr(dof_map, "is_uniform_translational", True):
+        r_norm = float(np.linalg.norm(residual[free_dof_mask])) if np.any(free_dof_mask) else 0.0
+        q = compute_force_scale(f_int, f_ext, free_dof_mask, inertia_norm=inertia_norm)
+        if not ((r_norm <= r_tol * q) or (r_norm <= r_zero)):
+            return False
+        if not check_local_nodal:
+            return True
+        dim = int(getattr(dof_map, "dim", 2)) if dof_map is not None else 2
+        return local_nodal_residual_ok(
+            residual=residual,
+            f_node_mag=f_node_mag,
+            f_ext=f_ext,
+            free_dof_mask=free_dof_mask,
+            dim=dim,
+            r_tol=r_tol,
+            r_zero=r_zero,
+            eps_alpha=eps_alpha,
+        )
+
+    q_force = 0.0
+    for field in ("force", "moment", "thermal"):
+        fmask = dof_map.field_mask(field)
+        ffree = free_dof_mask & fmask
+        ffixed = (~free_dof_mask) & fmask
+        if field == "force":
+            react = float(np.linalg.norm(f_int[ffixed])) if np.any(ffixed) else 0.0
+            q_force = max(float(np.linalg.norm(f_ext[ffree])), react, float(inertia_norm))
+        if not np.any(ffree):
+            continue
+        r_f = float(np.linalg.norm(residual[ffree]))
+        f_ext_f = float(np.linalg.norm(f_ext[ffree]))
+        react_f = float(np.linalg.norm(f_int[ffixed])) if np.any(ffixed) else 0.0
+        inert_f = float(inertia_norm) if field == "force" else 0.0
+        q_f = max(f_ext_f, react_f, inert_f)
+        if field == "moment" and q_f == 0.0:
+            # No moment load or reaction to scale by (a free reference node driven by a
+            # force): use force scale x lever arm instead of demanding pure roundoff.
+            lever = dof_map.rot_lever[ffree]
+            tol = np.maximum(max(r_tol * q_force, r_zero) * lever, r_zero)
+            if not np.all(np.abs(residual[ffree]) <= tol):
+                return False
+            continue
+        if not ((r_f <= r_tol * q_f) or (r_f <= r_zero)):
+            return False
+
+    if not check_local_nodal:
+        return True
+    return local_nodal_residual_ok(
+        residual=residual,
+        f_node_mag=f_node_mag,
+        f_ext=f_ext,
+        free_dof_mask=free_dof_mask,
+        dim=int(dof_map.dim),
+        r_tol=r_tol,
+        r_zero=r_zero,
+        eps_alpha=eps_alpha,
+        transl_dofs=dof_map.transl_dofs,
+    )
+
+
+def field_correction_ok(
+    du: np.ndarray,
+    u_inc: np.ndarray,
+    free_dof_mask: np.ndarray,
+    dof_map: Optional[Any],
+    c_tol: float,
+    u_zero_floor: float,
+) -> bool:
+    """Verify Newton displacement/rotation/thermal correction ratios per active physical field."""
+    if dof_map is None or getattr(dof_map, "is_uniform_translational", True):
+        du_free_max = float(np.max(np.abs(du[free_dof_mask]))) if np.any(free_dof_mask) else 0.0
+        du_inc_max = float(np.max(np.abs(u_inc))) if u_inc.size > 0 else 0.0
+        return bool((du_free_max <= c_tol * du_inc_max) or (du_free_max <= u_zero_floor))
+
+    for field in ("force", "moment", "thermal"):
+        fmask = dof_map.field_mask(field)
+        ffree = free_dof_mask & fmask
+        if not np.any(ffree):
+            continue
+        du_f = float(np.max(np.abs(du[ffree])))
+        inc_f = float(np.max(np.abs(u_inc[fmask]))) if np.any(fmask) else 0.0
+        floor_f = 1e-12 if field == "moment" else u_zero_floor
+        if not ((du_f <= c_tol * inc_f) or (du_f <= floor_f)):
+            return False
+    return True
 
 
 def effective_field_tolerances(

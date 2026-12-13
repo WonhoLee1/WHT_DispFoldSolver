@@ -29,6 +29,7 @@ except Exception:
 from dispsolver.mesh3d import Mesh3D
 from dispsolver.solver3d.assembly_utils import (
     build_global_topology,
+    build_global_topology_mapped_3d,
     scatter_f_int_3d,
     build_coo_to_csr_mapping,
     scatter_k_csr_direct,
@@ -41,6 +42,8 @@ from dispsolver.material3d.numba_materials import (
     get_default_sdv_count,
 )
 from dispsolver.material.catalog import is_linear_elastic
+from dispsolver.model.dof_map import check_constraint_dof_support, refuse_inert_rotation
+from dispsolver.solver.convergence import field_correction_ok, field_residual_criteria_ok
 
 _HEX20_FACES = {
     "P1": ([0, 1, 2, 3], [8, 9, 10, 11]),
@@ -212,6 +215,7 @@ class DynamicSolver3D:
         beta_k_damp: float = 0.0,
         beta_k: float = 0.0,
         solution_controls: Optional[Any] = None,
+        dof_map: Optional[Any] = None,
     ):
         self.mesh = mesh
         self.nlgeom = nlgeom
@@ -264,7 +268,11 @@ class DynamicSolver3D:
         self.material_params = material_params
 
         self.num_nodes = mesh.num_nodes
-        self.num_dofs = self.num_nodes * 3
+        from dispsolver.model.dof_map import DofMap
+        self.dof_map: DofMap = dof_map if dof_map is not None else DofMap.uniform(self.num_nodes, 3)
+        if self.dof_map.dim != 3:
+            raise ValueError(f"DofMap is laid out for dim={self.dof_map.dim}, this solver is 3D")
+        self.num_dofs = self.dof_map.num_dofs
 
         # System state vectors (3 DOFs per node: u_x, u_y, u_z)
         self.u = np.zeros(self.num_dofs, dtype=np.float64)
@@ -488,7 +496,11 @@ class DynamicSolver3D:
         if not self.has_nodal_transforms or self.node_transforms is None:
             return u_vec.copy()
         from dispsolver.model.nodal_transform import transform_u_to_global
-        return transform_u_to_global(u_vec, self.node_transforms, dim=3)
+        u_transl = self.dof_map.gather_translational(u_vec)
+        u_global = transform_u_to_global(u_transl, self.node_transforms, dim=3)
+        if self.dof_map.is_uniform_translational:
+            return u_global
+        return self.dof_map.set_translational(u_vec, u_global)
 
     @property
     def contact_tuner(self):
@@ -771,7 +783,10 @@ class DynamicSolver3D:
         cols_list = []
         for gk in sorted(self.elem_kernel_groups.keys()):
             conn_k = self.elem_conn_groups[gk]
-            r_k, c_k = build_global_topology(self.num_dofs, conn_k)
+            if self.dof_map.is_uniform_translational:
+                r_k, c_k = build_global_topology(self.num_dofs, conn_k)
+            else:
+                r_k, c_k = build_global_topology_mapped_3d(conn_k, self.dof_map.transl_dofs)
             rows_list.append(r_k)
             cols_list.append(c_k)
 
@@ -896,19 +911,29 @@ class DynamicSolver3D:
         """Prescribe a 3D Dirichlet displacement value for a global DOF."""
         self.fixed_dofs[int(global_dof)] = float(value)
 
-    def fix_dof(self, node_id: int, dof_axis: int, value: float = 0.0):
-        """Fix a 3D degree of freedom (dof_axis: 0 for X, 1 for Y, 2 for Z)."""
+    def fix_dof_label(self, node_id: int, label: int, value: float = 0.0) -> None:
+        """Fix a 3D DOF by Abaqus label (1=U1, 2=U2, 3=U3, 4=UR1, 5=UR2, 6=UR3, 11=NT11)."""
         nid_map = self.mesh.node_id_to_index()
-        global_dof = 3 * nid_map[node_id] + dof_axis
+        global_dof = self.dof_map.global_dof(nid_map[node_id], int(label), strict=True)
+        refuse_inert_rotation(self.dof_map, global_dof, float(value))
         self.set_dirichlet_bc(global_dof, value)
 
-    def add_nodal_force(self, node_id: int, dof_axis: int, force_value: float):
-        """Add an external nodal concentrated force (dof_axis: 0 for X, 1 for Y, 2 for Z)."""
+    def fix_dof(self, node_id: int, dof_axis: int, value: float = 0.0):
+        """Fix a 3D degree of freedom (dof_axis: 0 for X, 1 for Y, 2 for Z)."""
+        self.fix_dof_label(node_id, int(dof_axis) + 1, value)
+
+    def add_nodal_force_label(self, node_id: int, label: int, force_value: float) -> None:
+        """Add an external nodal concentrated load by Abaqus DOF label (1..6, 11)."""
         nid_map = self.mesh.node_id_to_index()
-        global_dof = 3 * nid_map[node_id] + dof_axis
+        global_dof = self.dof_map.global_dof(nid_map[node_id], int(label), strict=True)
+        refuse_inert_rotation(self.dof_map, global_dof, float(force_value))
         if not hasattr(self, "f_ext_applied") or self.f_ext_applied is None:
             self.f_ext_applied = np.zeros(self.num_dofs, dtype=np.float64)
         self.f_ext_applied[global_dof] += float(force_value)
+
+    def add_nodal_force(self, node_id: int, dof_axis: int, force_value: float):
+        """Add an external nodal concentrated force (dof_axis: 0 for X, 1 for Y, 2 for Z)."""
+        self.add_nodal_force_label(node_id, int(dof_axis) + 1, force_value)
 
     def set_rayleigh_damping(self, alpha: float = 0.0, beta: float = 0.0) -> None:
         """Set Rayleigh damping C = alpha*M + beta*K for implicit dynamics.
@@ -1049,9 +1074,10 @@ class DynamicSolver3D:
                     compute_element_thermal_force_3d(coords_e, alpha, delta_T, E_val, nu_val, f_th_e)
                     for a in range(8):
                         nid_idx = conn_e[a]
-                        f_th[3 * nid_idx + 0] += f_th_e[3 * a + 0]
-                        f_th[3 * nid_idx + 1] += f_th_e[3 * a + 1]
-                        f_th[3 * nid_idx + 2] += f_th_e[3 * a + 2]
+                        for d_ax in range(3):
+                            gd = self.dof_map.transl_dofs[nid_idx, d_ax]
+                            if gd >= 0:
+                                f_th[gd] += f_th_e[3 * a + d_ax]
 
         self._f_thermal_cached = f_th
         self._thermal_dirty = False
@@ -1072,16 +1098,19 @@ class DynamicSolver3D:
     def _assemble_physical(self, u_vec: np.ndarray, dt: float = 1.0, return_error: bool = False, update_state: bool = False):
         """Assemble global 3D stiffness matrix K_global and internal force vector f_int."""
         node_coords_all = self.mesh.nodes_array()
+        is_uniform = self.dof_map.is_uniform_translational
 
+        u_transl = self.dof_map.gather_translational(u_vec)
         if self.has_nodal_transforms and self.node_transforms is not None:
             from dispsolver.model.nodal_transform import transform_u_to_global
-            u_eval = transform_u_to_global(u_vec, self.node_transforms, dim=3)
+            u_eval = transform_u_to_global(u_transl, self.node_transforms, dim=3)
         else:
-            u_eval = u_vec
+            u_eval = u_transl
 
         if self.rows_topo is not None:
             try:
                 f_int_global = np.zeros(self.num_dofs, dtype=np.float64)
+                f_transl = f_int_global if is_uniform else np.zeros(3 * self.num_nodes, dtype=np.float64)
                 data_topo_list = []
                 has_error = False
 
@@ -1281,19 +1310,27 @@ class DynamicSolver3D:
                         from dispsolver.model.nodal_transform import apply_nodal_transforms_to_element_group
                         apply_nodal_transforms_to_element_group(f_sub, K_sub, sub_conn, self.node_transforms, dim=3)
 
-                    scatter_f_int_3d(f_sub, sub_conn, f_int_global)
+                    scatter_f_int_3d(f_sub, sub_conn, f_transl)
                     if hasattr(self, "_data_topo_buf") and self._data_topo_buf is not None and group_key in self.elem_group_data_slices:
                         s_start, s_end = self.elem_group_data_slices[group_key]
                         self._data_topo_buf[s_start:s_end] = K_sub.ravel()
                     else:
                         data_topo_list.append(K_sub.ravel())
 
+                if not is_uniform:
+                    self.dof_map.scatter_translational_add(f_int_global, f_transl)
+
                 # Incorporate equivalent thermal load vector: f_int = f_int^mech - f_th
                 f_th = self.compute_thermal_load_vector()
                 if f_th is not None:
                     if self.has_nodal_transforms and self.node_transforms is not None:
                         from dispsolver.model.nodal_transform import transform_u_to_local
-                        f_th = transform_u_to_local(f_th, self.node_transforms, dim=3)
+                        if is_uniform:
+                            f_th = transform_u_to_local(f_th, self.node_transforms, dim=3)
+                        else:
+                            f_th_tr = transform_u_to_local(self.dof_map.gather_translational(f_th), self.node_transforms, dim=3)
+                            f_th = np.zeros(self.num_dofs, dtype=np.float64)
+                            self.dof_map.scatter_translational_add(f_th, f_th_tr)
                     f_int_global -= f_th
 
                 self.last_assembly_error = has_error
@@ -1324,15 +1361,33 @@ class DynamicSolver3D:
                 cols_all = [self.cols_topo]
                 data_all = [data_topo]
 
+                if is_uniform:
+                    c_u = u_eval
+                else:
+                    # full vector, translations in the global frame (*TRANSFORM)
+                    valid = self.dof_map.transl_dofs >= 0
+                    c_u = u_vec.copy()
+                    c_u[self.dof_map.transl_dofs[valid]] = u_eval[valid.ravel()]
                 for constraint in self.constraints:
                     if hasattr(constraint, "bind_solver"):
                         constraint.bind_solver(self, dt)
                     if hasattr(constraint, "reproject_deformed"):
-                        constraint.reproject_deformed(u_eval)
-                    f_c, (rows_c, cols_c, data_c), _ = constraint.assemble(u_eval)
+                        constraint.reproject_deformed(c_u)
+                    f_c, (rows_c, cols_c, data_c), _ = constraint.assemble(c_u)
                     if self.has_nodal_transforms and self.node_transforms is not None:
                         from dispsolver.model.nodal_transform import transform_u_to_local
-                        f_c = transform_u_to_local(f_c, self.node_transforms, dim=3)
+                        if is_uniform:
+                            f_c = transform_u_to_local(f_c, self.node_transforms, dim=3)
+                        else:
+                            f_c_tr = transform_u_to_local(self.dof_map.gather_translational(f_c), self.node_transforms, dim=3)
+                            f_c = f_c.copy()
+                            # Keep non-translational components untouched while transforming translational DOFs
+                            tr = self.dof_map.transl_dofs
+                            for d_ax in range(3):
+                                g_ax = tr[:, d_ax]
+                                val_m = g_ax >= 0
+                                if np.any(val_m):
+                                    f_c[g_ax[val_m]] = f_c_tr[d_ax::3][val_m]
                     f_int_global += f_c
                     rows_all.append(np.asarray(rows_c, dtype=np.int32))
                     cols_all.append(np.asarray(cols_c, dtype=np.int32))
@@ -1642,9 +1697,17 @@ class DynamicSolver3D:
         # evaluated at (x = X + u), not with u: an unloaded, undeformed model
         # (u ~ 0) still carries ~eps*K*|X| of noise.
         if getattr(self, "_X_flat", None) is None or self._X_flat.shape != u.shape:
-            self._X_flat = np.asarray(self.mesh.nodes_array(), dtype=np.float64)[:, :3].ravel()[: u.shape[0]]
-        kd = float(np.max(np.abs(K_g.diagonal()))) if K_g.shape[0] else 0.0
-        self._r_zero = 1e3 * np.finfo(float).eps * kd * max(float(np.max(np.abs(self._X_flat + u))), 1.0e-300)
+            coords_3d = np.asarray(self.mesh.nodes_array(), dtype=np.float64)[:, :3]
+            if self.dof_map.num_dofs == u.shape[0]:
+                self._X_flat = self.dof_map.expand_nodal_coords(coords_3d)
+            else:
+                self._X_flat = coords_3d.ravel()[: u.shape[0]]
+        diag, x = np.abs(K_g.diagonal()), np.abs(self._X_flat + u)
+        if not self.dof_map.is_uniform_translational:
+            mask = self.dof_map.field_mask("force")  # rotational diagonals are not force stiffness
+            diag, x = diag[mask], x[mask]
+        kd = float(np.max(diag)) if diag.size else 0.0
+        self._r_zero = 1e3 * np.finfo(float).eps * kd * max(float(np.max(x)), 1.0e-300)
 
     def _force_scale(self, f_int: np.ndarray, f_ext: np.ndarray, free_dof_mask: np.ndarray) -> float:
         """q: larger of the applied free-DOF load and the reaction at
@@ -1656,27 +1719,52 @@ class DynamicSolver3D:
         inertia = self._dyn_ctx.inertia_norm if self._dyn_ctx is not None else 0.0
         return max(f_ext_free, reaction, inertia)
 
-    def _residual_ok(self, r_norm: float, q: float, iter_count: int = 1) -> bool:
+    def _residual_tol(self, iter_count: int = 1) -> float:
         if hasattr(self, "solution_controls") and self.solution_controls is not None:
             R_n_eff, C_n_eff, R_p_eff, C_a_eff = self.solution_controls.get_effective_tolerances(
                 cutback_count=getattr(self, "cutback_count", 0),
                 iter_count=iter_count,
                 is_stalling=(iter_count >= 6)
             )
-            tol = R_n_eff
-        else:
-            tol = self._RESID_TOL_CONTACT if len(self.constraints) > 0 else self._RESID_TOL
-        return r_norm <= tol * q or r_norm <= self._r_zero
+            return R_n_eff
+        return self._RESID_TOL_CONTACT if len(self.constraints) > 0 else self._RESID_TOL
+
+    def _equilibrium_ok(self, r_norm: float, q: float, residual: np.ndarray, f_int: np.ndarray,
+                        f_ext: np.ndarray, free_dof_mask: np.ndarray, r_tol: float) -> bool:
+        """Residual test at tolerance ``r_tol``: one norm for a translational-only
+        model, one per physical field otherwise (force [N] and moment [N.mm]
+        cannot share a norm or a flux scale)."""
+        if self.dof_map.is_uniform_translational:
+            return r_norm <= r_tol * q or r_norm <= self._r_zero
+        inertia = self._dyn_ctx.inertia_norm if self._dyn_ctx is not None else 0.0
+        return field_residual_criteria_ok(
+            residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask,
+            dof_map=self.dof_map, r_tol=r_tol, r_zero=self._r_zero,
+            inertia_norm=inertia, check_local_nodal=False)
 
     def _converged_by_residual(self, iter_count: int, is_sdi: bool, bc_err: float,
-                               r_norm: float, q: float) -> bool:
-        return iter_count > 1 and not is_sdi and bc_err < 1e-5 and self._residual_ok(r_norm, q, iter_count=iter_count)
+                               r_norm: float, q: float, *, residual: np.ndarray,
+                               f_int: np.ndarray, f_ext: np.ndarray,
+                               free_dof_mask: np.ndarray) -> bool:
+        return iter_count > 1 and not is_sdi and bc_err < 1e-5 and self._equilibrium_ok(
+            r_norm, q, residual, f_int, f_ext, free_dof_mask, self._residual_tol(iter_count))
 
     def _converged_by_correction(self, iter_count: int, is_sdi: bool, bc_err_next: float,
                                  du_free_max: float, du_inc_max: float,
-                                 r_norm: float, q: float) -> bool:
+                                 r_norm: float, q: float, *, du: np.ndarray, u_inc: np.ndarray,
+                                 residual: np.ndarray, f_int: np.ndarray, f_ext: np.ndarray,
+                                 free_dof_mask: np.ndarray) -> bool:
         if not (iter_count > 1 and not is_sdi and bc_err_next < 1e-5):
             return False
+
+        def correction_ok(c_tol: float) -> bool:
+            if self.dof_map.is_uniform_translational:
+                return du_free_max <= c_tol * du_inc_max or du_free_max <= self._r_zero
+            return field_correction_ok(du, u_inc, free_dof_mask, self.dof_map, c_tol, self._r_zero)
+
+        def equilibrium_ok(r_tol: float) -> bool:
+            return self._equilibrium_ok(r_norm, q, residual, f_int, f_ext, free_dof_mask, r_tol)
+
         if hasattr(self, "solution_controls") and self.solution_controls is not None:
             R_n_eff, C_n_eff, R_p_eff, C_a_eff = self.solution_controls.get_effective_tolerances(
                 cutback_count=getattr(self, "cutback_count", 0),
@@ -1684,8 +1772,7 @@ class DynamicSolver3D:
                 is_stalling=(iter_count >= 6)
             )
             # Abaqus Alternative Convergence Check (saves tail iterations)
-            alt_ok = (du_free_max <= C_a_eff * du_inc_max or du_free_max <= self._r_zero) and (r_norm <= R_p_eff * q or r_norm <= self._r_zero)
-            if alt_ok:
+            if correction_ok(C_a_eff) and equilibrium_ok(R_p_eff):
                 return True
             c_tol = C_n_eff
             r_tol = R_p_eff
@@ -1694,18 +1781,20 @@ class DynamicSolver3D:
             # _converged_by_residual). MODERATE needs a largest-flux denominator; here q is
             # already the largest of load/reaction/inertia, so it is the same test as STRICT.
             if getattr(self.solution_controls, "convergence_check", "STRICT") in ("RELAXED", "CONCEPT DESIGN"):
-                return du_free_max <= c_tol * du_inc_max or du_free_max <= self._r_zero
+                return correction_ok(c_tol)
         else:
             c_tol = self._CORR_TOL
             r_tol = self._CORR_RESID_TOL
 
-        corr_ok = du_free_max <= c_tol * du_inc_max or du_free_max <= self._r_zero
-        return corr_ok and (r_norm <= r_tol * q or r_norm <= self._r_zero)
+        return correction_ok(c_tol) and equilibrium_ok(r_tol)
 
-    def _converged_on_exhaustion(self, is_sdi: bool, bc_err: float, r_norm: float, q: float) -> bool:
+    def _converged_on_exhaustion(self, is_sdi: bool, bc_err: float, r_norm: float, q: float, *,
+                                 residual: np.ndarray, f_int: np.ndarray, f_ext: np.ndarray,
+                                 free_dof_mask: np.ndarray) -> bool:
         """Same criterion as the residual branch: running out of iterations is
         not a reason to accept a larger residual."""
-        return not is_sdi and bc_err < 1e-5 and self._residual_ok(r_norm, q)
+        return not is_sdi and bc_err < 1e-5 and self._equilibrium_ok(
+            r_norm, q, residual, f_int, f_ext, free_dof_mask, self._residual_tol())
 
     def _freeze_lift_ok(self, u: np.ndarray, f_ext: np.ndarray, free_dof_mask: np.ndarray,
                         dt: float, sdi: Dict[str, Any], resid_tol: Optional[float] = None) -> bool:
@@ -1722,9 +1811,11 @@ class DynamicSolver3D:
             return True
         self._clear_contact_freeze()
         _, f_free = self.assemble_system(u, dt=dt)
-        r = float(np.linalg.norm((f_ext - f_free)[free_dof_mask]))
+        residual = f_ext - f_free
+        r = float(np.linalg.norm(residual[free_dof_mask]))
         q = self._force_scale(f_free, f_ext, free_dof_mask)
-        ok = (r <= resid_tol * q or r <= self._r_zero) if resid_tol is not None else self._residual_ok(r, q)
+        r_tol = resid_tol if resid_tol is not None else self._residual_tol()
+        ok = self._equilibrium_ok(r, q, residual, f_free, f_ext, free_dof_mask, r_tol)
         if not ok:
             sdi["sdi_iters"] = 0
             sdi["recent"] = []
@@ -1869,6 +1960,10 @@ class DynamicSolver3D:
         """
         # EMCS Implicit Dynamic Dispatch Branch
         if self.time_integrator == "emcs":
+            if not self.dof_map.is_uniform_translational:
+                raise NotImplementedError(
+                    "time_integrator='emcs' numbers DOFs as 3*node+d and cannot run a mixed-DOF "
+                    "model (reference-node rotations); use an HHT-alpha integrator")
             if self._emcs_solver is None:
                 from dispsolver.solver3d.emcs_dynamic3d import EMCSSolver3D
                 self._emcs_solver = EMCSSolver3D(
@@ -1935,6 +2030,7 @@ class DynamicSolver3D:
             else:
                 f_ext = np.zeros(self.num_dofs, dtype=np.float64)
 
+        check_constraint_dof_support(self.dof_map, self.constraints)
         free_dof_mask = np.ones(self.num_dofs, dtype=bool)
         if self.fixed_dofs:
             free_dof_mask[list(self.fixed_dofs.keys())] = False
@@ -1979,7 +2075,8 @@ class DynamicSolver3D:
                       f"n_active={len(current_active_set)} r_norm={r_norm:.4g} r/q={r_norm / max(q, 1e-300):.4g}", flush=True)
 
             bc_err = max([abs(target_val - u_k[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
-            if (self._converged_by_residual(iter_count, is_sdi, bc_err, r_norm, q)
+            if (self._converged_by_residual(iter_count, is_sdi, bc_err, r_norm, q,
+                                            residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
                     and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi)):
                 self._accept_increment(u_k, "residual", f_ext, iter_count, dt, reset_tuner=True)
                 return True, iter_count
@@ -1996,7 +2093,9 @@ class DynamicSolver3D:
             bc_err_next = max([abs(target_val - u_next[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
             du_free_max = float(np.max(np.abs(du[free_dof_mask]))) if np.any(free_dof_mask) else 0.0
             du_inc_max = float(np.max(np.abs(u_next - u_start)))
-            if (self._converged_by_correction(iter_count, is_sdi, bc_err_next, du_free_max, du_inc_max, r_norm, q)
+            if (self._converged_by_correction(iter_count, is_sdi, bc_err_next, du_free_max, du_inc_max, r_norm, q,
+                                              du=du, u_inc=u_next - u_start,
+                                              residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
                     and self._freeze_lift_ok(u_next, f_ext, free_dof_mask, dt, sdi, resid_tol=self._CORR_RESID_TOL)):
                 self._accept_increment(u_next, "correction", f_ext, iter_count, dt, reset_tuner=True)
                 return True, iter_count
@@ -2067,7 +2166,8 @@ class DynamicSolver3D:
 
         # Exhausted the equilibrium-iteration budget
         self.u = u_k
-        if (self._converged_on_exhaustion(is_sdi, bc_err, r_norm, q)
+        if (self._converged_on_exhaustion(is_sdi, bc_err, r_norm, q,
+                                          residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
                 and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi)):
             self._accept_increment(u_k, "fallthrough", f_ext, raw_iter, dt, reset_tuner=True)
             return True, raw_iter
@@ -2346,6 +2446,7 @@ class DynamicSolver3D:
         if f_ext is None:
             f_ext = np.zeros(self.num_dofs, dtype=np.float64)
 
+        check_constraint_dof_support(self.dof_map, self.constraints)
         free_dof_mask = np.ones(self.num_dofs, dtype=bool)
         if self.fixed_dofs:
             free_dof_mask[list(self.fixed_dofs.keys())] = False
@@ -2400,7 +2501,8 @@ class DynamicSolver3D:
             if getattr(self, "debug_sdi", False) or (iter_count <= 5 or iter_count % 5 == 0):
                 print(f"      [Iter {iter_count:2d}] r={r_norm:.2e} r/q={r_norm / max(q, 1e-300):.2e} q={q:.2e} sdi={is_sdi} act={len(current_active_set)}", flush=True)
             bc_err = max([abs(target_val - u_k[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
-            if (self._converged_by_residual(iter_count, is_sdi, bc_err, r_norm, q)
+            if (self._converged_by_residual(iter_count, is_sdi, bc_err, r_norm, q,
+                                            residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
                     and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi)):
                 self._accept_increment(u_k, "residual", f_ext, iter_count, dt, reset_tuner=False)
                 return True, iter_count
@@ -2416,7 +2518,9 @@ class DynamicSolver3D:
             bc_err_next = max([abs(target_val - u_next[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
             du_free_max = float(np.max(np.abs(du[free_dof_mask]))) if np.any(free_dof_mask) else 0.0
             du_inc_max = float(np.max(np.abs(u_next - u_start)))
-            if (self._converged_by_correction(iter_count, is_sdi, bc_err_next, du_free_max, du_inc_max, r_norm, q)
+            if (self._converged_by_correction(iter_count, is_sdi, bc_err_next, du_free_max, du_inc_max, r_norm, q,
+                                              du=du, u_inc=u_next - u_start,
+                                              residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
                     and self._freeze_lift_ok(u_next, f_ext, free_dof_mask, dt, sdi, resid_tol=self._CORR_RESID_TOL)):
                 self._accept_increment(u_next, "correction", f_ext, iter_count, dt, reset_tuner=False)
                 return True, iter_count
@@ -2473,7 +2577,8 @@ class DynamicSolver3D:
 
         # Fallthrough check on stable state
         self.u = u_k
-        if (self._converged_on_exhaustion(is_sdi, bc_err, r_norm, q)
+        if (self._converged_on_exhaustion(is_sdi, bc_err, r_norm, q,
+                                          residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
                 and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi)):
             self._accept_increment(u_k, "fallthrough", f_ext, raw_iter, dt, reset_tuner=False)
             return True, raw_iter
@@ -2786,11 +2891,12 @@ class DynamicSolver3D:
             current_coords = getattr(self, "nlgeom", False)
 
         nid_map = self.mesh.node_id_to_index()
+        transl = self.dof_map.transl_dofs
         if center_pt is None:
             if current_coords and self.u is not None:
-                xc = float(np.mean([self.mesh.nodes[n].x + self.u[3 * nid_map[n]] for n in node_ids]))
-                yc = float(np.mean([self.mesh.nodes[n].y + self.u[3 * nid_map[n] + 1] for n in node_ids]))
-                zc = float(np.mean([self.mesh.nodes[n].z + self.u[3 * nid_map[n] + 2] for n in node_ids]))
+                xc = float(np.mean([self.mesh.nodes[n].x + self.u[transl[nid_map[n], 0]] for n in node_ids]))
+                yc = float(np.mean([self.mesh.nodes[n].y + self.u[transl[nid_map[n], 1]] for n in node_ids]))
+                zc = float(np.mean([self.mesh.nodes[n].z + self.u[transl[nid_map[n], 2]] for n in node_ids]))
             else:
                 xc = float(np.mean([self.mesh.nodes[n].x for n in node_ids]))
                 yc = float(np.mean([self.mesh.nodes[n].y for n in node_ids]))
@@ -2804,14 +2910,17 @@ class DynamicSolver3D:
         if self.f_int is not None:
             for nid in node_ids:
                 idx = nid_map[nid]
+                dx_dof = int(transl[idx, 0])
+                dy_dof = int(transl[idx, 1])
+                dz_dof = int(transl[idx, 2])
                 node = self.mesh.nodes[nid]
-                fx = self.f_int[3 * idx]
-                fy = self.f_int[3 * idx + 1]
-                fz = self.f_int[3 * idx + 2]
+                fx = self.f_int[dx_dof] if dx_dof >= 0 else 0.0
+                fy = self.f_int[dy_dof] if dy_dof >= 0 else 0.0
+                fz = self.f_int[dz_dof] if dz_dof >= 0 else 0.0
                 if current_coords and self.u is not None:
-                    dx = (node.x + self.u[3 * idx]) - xc
-                    dy = (node.y + self.u[3 * idx + 1]) - yc
-                    dz = (node.z + self.u[3 * idx + 2]) - zc
+                    dx = (node.x + (self.u[dx_dof] if dx_dof >= 0 else 0.0)) - xc
+                    dy = (node.y + (self.u[dy_dof] if dy_dof >= 0 else 0.0)) - yc
+                    dz = (node.z + (self.u[dz_dof] if dz_dof >= 0 else 0.0)) - zc
                 else:
                     dx = node.x - xc
                     dy = node.y - yc
@@ -2836,6 +2945,7 @@ class DynamicSolver3D:
         if not hasattr(self, "f_int") or self.f_int is None:
             return 0.0
         total_energy = 0.0
+        transl = self.dof_map.transl_dofs
         for k, elem_indices in self.elem_kernel_groups.items():
             sub_conn = self.elem_conn_groups[k]
             for local_idx, e_idx in enumerate(elem_indices):
@@ -2845,12 +2955,10 @@ class DynamicSolver3D:
                 f_e = np.zeros(3 * n_en, dtype=np.float64)
                 for a in range(n_en):
                     nid_idx = conn[a]
-                    u_e[3 * a] = self.u[3 * nid_idx]
-                    u_e[3 * a + 1] = self.u[3 * nid_idx + 1]
-                    u_e[3 * a + 2] = self.u[3 * nid_idx + 2]
-                    f_e[3 * a] = self.f_int[3 * nid_idx]
-                    f_e[3 * a + 1] = self.f_int[3 * nid_idx + 1]
-                    f_e[3 * a + 2] = self.f_int[3 * nid_idx + 2]
+                    for d_ax in range(3):
+                        gd = int(transl[nid_idx, d_ax])
+                        u_e[3 * a + d_ax] = self.u[gd] if gd >= 0 else 0.0
+                        f_e[3 * a + d_ax] = self.f_int[gd] if gd >= 0 else 0.0
                 total_energy += 0.5 * float(np.dot(u_e, f_e))
 
         return max(0.0, total_energy)

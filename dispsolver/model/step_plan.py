@@ -37,6 +37,7 @@ from typing import Any, Callable, List, Optional, Tuple
 import numpy as np
 
 from dispsolver.loads import body_force_weights, face_pressure_forces, load_type
+from dispsolver.model.dof_map import DofMap, inert_rotations_to_hold, refuse_inert_rotation, resolve_bc_targets
 from dispsolver.model.regions import (
     describe as _describe,
     node_ids_of,
@@ -136,12 +137,15 @@ def _surface_faces(region: Any, sys: Any, model: Any):
 class _UserBC:
     """UserFunctionBC: evaluated per node every call."""
 
-    def __init__(self, bc: Any, label: str, nodes: np.ndarray, coords: np.ndarray, dim: int):
+    def __init__(self, bc: Any, label: str, nodes: np.ndarray, coords: np.ndarray, dim: int,
+                 dof_map: Optional[DofMap] = None):
         self.bc, self.label, self.nodes, self.coords, self.dim = bc, label, nodes, coords, dim
+        self.dof_map = dof_map
 
     def prescribed(self, t: float, u0: Optional[np.ndarray], total_time: float):
         dofs: List[int] = []
         vals: List[float] = []
+        dm = self.dof_map
         for n_idx, xy in zip(self.nodes, self.coords):
             res = self.bc.evaluate_node(xy, t, step_time=t)
             if res is None:
@@ -149,7 +153,8 @@ class _UserBC:
             for d in range(self.dim):
                 v = res[d] if len(res) > d else None
                 if v is not None:
-                    dofs.append(self.dim * int(n_idx) + d)
+                    gd = dm.global_dof(int(n_idx), d + 1, strict=True) if dm is not None else (self.dim * int(n_idx) + d)
+                    dofs.append(gd)
                     vals.append(float(v))
         return np.array(dofs, dtype=np.int64), np.array(vals, dtype=np.float64)
 
@@ -198,7 +203,7 @@ class _BodyLoad:
 # ------------------------------------------------------------------- plan
 class StepPlan:
     def __init__(self, step: Any, dim: int, num_dofs: int, nlgeom: bool, total_time: float,
-                 coords: np.ndarray):
+                 coords: np.ndarray, dof_map: Optional[DofMap] = None):
         self.step = step
         self.dim = dim
         self.num_dofs = num_dofs
@@ -206,6 +211,7 @@ class StepPlan:
         self.total_time = float(total_time)
         self.model = getattr(step, "parent_model", None)
         self._coords = coords
+        self.dof_map: DofMap = dof_map if dof_map is not None else DofMap.uniform(len(coords), dim)
         self.bcs: list = []
         self.nodal: List[_NodalLoad] = []
         self.pressures: List[_PressureLoad] = []
@@ -228,16 +234,26 @@ class StepPlan:
         """External force vector at time t. `u` (the increment-start
         displacement) is used only by follower pressure terms."""
         dim = self.dim
+        dm = self.dof_map
         f = np.zeros(self.num_dofs, dtype=np.float64)
         period = float(getattr(self.step, "time_period", 1.0))
         model = self.model
 
         for term in self.nodal:
             load = term.load
-            f_vec = np.asarray(load.get_force_vector(t=t, step_time=t, model=model), dtype=np.float64)
-            f_vec = f_vec * _load_ramp(self.step, load, t, period)
-            for d in range(dim):
-                np.add.at(f, dim * term.nodes + d, f_vec[d])
+            if hasattr(load, "get_dof_loads"):
+                dof_vals = load.get_dof_loads(t=t, step_time=t, model=model)
+                ramp = _load_ramp(self.step, load, t, period)
+                for label, mag in dof_vals.items():
+                    scaled = float(mag) * ramp
+                    gdofs = np.array([dm.global_dof(int(n_idx), label, strict=True) for n_idx in term.nodes],
+                                     dtype=np.int64)
+                    np.add.at(f, gdofs, scaled)
+            else:
+                f_vec = np.asarray(load.get_force_vector(t=t, step_time=t, model=model), dtype=np.float64)
+                f_vec = f_vec * _load_ramp(self.step, load, t, period)
+                for d in range(dim):
+                    np.add.at(f, dm.transl_dofs[term.nodes, d], f_vec[d])
 
         for term in self.bodies:
             load = term.load
@@ -247,8 +263,11 @@ class StepPlan:
                 vec = np.asarray(load.get_force_vector(t=t, step_time=t, model=model), dtype=np.float64)
             vec = vec * _load_ramp(self.step, load, t, period)
             contrib = (term.weights * term.scale)[:, None] * vec[None, :dim]
-            F = f.reshape(-1, dim)
-            np.add.at(F, term.node_idx, contrib)
+            for d in range(dim):
+                gdofs = dm.transl_dofs[term.node_idx, d]
+                valid = gdofs >= 0
+                if np.any(valid):
+                    np.add.at(f, gdofs[valid], contrib[valid, d])
 
         for term in self.pressures:
             load = term.load
@@ -263,13 +282,14 @@ class StepPlan:
                 np.add.at(f, term.dofs, p * term.unit)
                 continue
             # follower: integrate on X + u
-            U = None if u is None else np.asarray(u, dtype=np.float64).reshape(-1, dim)
+            U = None if u is None else dm.gather_translational(u).reshape(-1, dim)
             for conn, etype, face in term.faces:
                 Xe = self._coords[conn] + (0.0 if U is None else U[conn])
                 loc, forces = self._face(Xe, etype, face, 1.0, term)
                 nodes = conn[loc]
                 for d in range(dim):
-                    np.add.at(f, dim * nodes + d, p * forces[:, d])
+                    gdofs = dm.transl_dofs[nodes, d]
+                    np.add.at(f, gdofs, p * forces[:, d])
         return f
 
     def _face(self, Xe, etype, face, p, term):
@@ -303,9 +323,13 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
         total_time = getattr(step, "time_period", 1.0)
     nid_map = mesh.node_id_to_index()
     coords = np.asarray(mesh.nodes_array(), dtype=np.float64)
-    plan = StepPlan(step, dim, dim * len(nid_map), nlgeom, total_time, coords)
+    dof_map = getattr(sys, "dof_map", None) if sys is not None else None
+    if dof_map is None:
+        dof_map = DofMap.uniform(len(nid_map), dim)
+    plan = StepPlan(step, dim, dof_map.num_dofs, nlgeom, total_time, coords, dof_map=dof_map)
     model = plan.model
-    names = ("u1", "u2", "u3")[:dim]
+    bc_fields = ((1, "u1"), (2, "u2"), (3, "u3"), (4, "ur1"), (5, "ur2"), (6, "ur3"))
+    cload_fields = ((1, "cf1"), (2, "cf2"), (3, "cf3"), (4, "cm1"), (5, "cm2"), (6, "cm3"))
 
     # ---- BCs
     if hasattr(step, "get_active_bcs"):
@@ -314,8 +338,10 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
             gids = _node_gids(sys, mesh, bc.region, step, label)
             nodes = np.array([nid_map[g] for g in gids], dtype=np.int64)
             if hasattr(bc, "evaluate_node"):
-                plan.bcs.append(_UserBC(bc, label, nodes, coords[nodes], dim))
-            elif any(hasattr(bc, n) for n in names):
+                plan.bcs.append(_UserBC(bc, label, nodes, coords[nodes], dim, dof_map=dof_map))
+            elif any(getattr(bc, attr, None) is not None for _, attr in bc_fields) or any(
+                hasattr(bc, attr) for _, attr in bc_fields[:dim]
+            ):
                 amp = None
                 if bc.amplitude is not None:
                     if isinstance(bc.amplitude, str):
@@ -325,16 +351,16 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
                         amp = bc.amplitude
                     if amp is None:
                         raise ValueError(f"{label}: amplitude {bc.amplitude!r} is not defined")
-                dofs: List[int] = []
-                targets: List[float] = []
-                for n_idx in nodes:
-                    for d, name in enumerate(names):
-                        val = getattr(bc, name, None)
-                        if val is not None:
-                            dofs.append(dim * int(n_idx) + d)
-                            targets.append(float(val))
-                plan.bcs.append(_DispBC(bc, label, np.array(dofs, dtype=np.int64),
-                                        np.array(targets, dtype=np.float64), amp, step))
+                dofs, targets = resolve_bc_targets(dof_map, nodes, bc, dim)
+                plan.bcs.append(_DispBC(bc, label, dofs, targets, amp, step))
+
+    disp = [term for term in plan.bcs if isinstance(term, _DispBC)]
+    held = inert_rotations_to_hold(
+        dof_map,
+        np.concatenate([term.dofs for term in disp]) if disp else np.zeros(0, dtype=np.int64),
+        np.concatenate([term.targets for term in disp]) if disp else np.zeros(0))
+    if held.size:
+        plan.bcs.append(_DispBC(None, "unstiffened rotations", held, np.zeros(held.size), None, step))
 
     # ---- loads
     if hasattr(step, "get_active_loads"):
@@ -369,7 +395,13 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
             elif hasattr(load, "get_force_vector"):
                 label = _describe(load, f"load {load_name}")
                 gids = _node_gids(sys, mesh, load.region, step, label)
-                plan.nodal.append(_NodalLoad(load, label, np.array([nid_map[g] for g in gids], dtype=np.int64), dim))
+                target_nodes = np.array([nid_map[g] for g in gids], dtype=np.int64)
+                for dof_lab, attr in cload_fields:
+                    if getattr(load, attr, None) is not None:
+                        for n_idx in target_nodes:
+                            gd = dof_map.global_dof(int(n_idx), dof_lab, strict=True)
+                            refuse_inert_rotation(dof_map, gd, float(getattr(load, attr)))
+                plan.nodal.append(_NodalLoad(load, label, target_nodes, dim))
 
             elif (hasattr(load, "get_magnitude") or hasattr(load, "magnitude")
                   or type(load).__name__ == "Pressure") and hasattr(load, "region"):
@@ -395,7 +427,7 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
                     for conn, etype, face in faces:
                         loc, forces = plan._face(coords[conn], etype, face, 1.0, term)
                         nodes = conn[loc]
-                        d_all.append((dim * nodes[:, None] + np.arange(dim)[None, :]).ravel())
+                        d_all.append(dof_map.transl_dofs[nodes, :].ravel())
                         f_all.append(np.asarray(forces, dtype=np.float64).ravel())
                     term.dofs = np.concatenate(d_all)
                     term.unit = np.concatenate(f_all)

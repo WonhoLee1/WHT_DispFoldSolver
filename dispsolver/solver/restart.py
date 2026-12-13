@@ -34,6 +34,9 @@ def _hash(*arrays) -> str:
 
 
 def _dim(solver) -> int:
+    dm = getattr(solver, "dof_map", None)
+    if dm is not None:
+        return int(dm.dim)
     return int(solver.num_dofs // solver.num_nodes)
 
 

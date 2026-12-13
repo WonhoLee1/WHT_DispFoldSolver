@@ -164,12 +164,14 @@ def _finalize_coupling(reader: AbaqusInputReader, block: AbaqusKeywordBlock, kin
     prev = reader.model.constraints[name]
     dofs = []
     for line in block.data_lines:
-        for p in line.replace(",", " ").split():
-            p = p.strip()
-            if p.isdigit() and 1 <= int(p) <= 6:
-                dofs.append(int(p))
+        toks = [p.strip() for p in line.replace(",", " ").split() if p.strip()]
+        nums = [int(p) for p in toks if p.isdigit() and 1 <= int(p) <= 6]
+        if len(toks) == 2 and len(nums) == 2 and nums[0] <= nums[1]:
+            dofs.extend(range(nums[0], nums[1] + 1))
+        else:
+            dofs.extend(nums)
     flags = {f"u{i}": (i in dofs) for i in (1, 2, 3)}
-    flags.update({f"ur{i}": (i in dofs) for i in (1, 2, 3)})
+    flags.update({f"ur{i}": ((i + 3) in dofs) for i in (1, 2, 3)})
     if not dofs:
         flags = {k: True for k in flags}
     if kind == "KINEMATIC":

@@ -48,26 +48,43 @@ class ConcentratedForce(Load):
 
     def get_force_vector(self, t: float = 0.0, step_time: float = 0.0, model: Any = None) -> np.ndarray:
         """Get (3,) or (6,) load magnitude vector scaled by amplitude at time t."""
-        scale = 1.0
-        if self.amplitude is not None:
-            if hasattr(self.amplitude, "evaluate"):
-                scale = float(self.amplitude.evaluate(t, step_time))
-            elif isinstance(self.amplitude, str):
-                # No model to resolve the name against is an error too: the
-                # amplitude used to be ignored (scale 1.0) in that case.
-                amp_obj = (model.amplitudes.get(self.amplitude)
-                           if model is not None and hasattr(model, "amplitudes") else None)
-                if amp_obj is None:
-                    raise ValueError(f"load {self.name}"
-                                     + (f" [{self.source_location}]" if getattr(self, "source_location", None) else "")
-                                     + f": amplitude {self.amplitude!r} is not defined")
-                if hasattr(amp_obj, "evaluate"):
-                    scale = float(amp_obj.evaluate(t, step_time))
-        
+        scale = self._eval_scale(t=t, step_time=step_time, model=model)
+
         f1 = (self.cf1 if self.cf1 is not None else 0.0) * scale
         f2 = (self.cf2 if self.cf2 is not None else 0.0) * scale
         f3 = (self.cf3 if self.cf3 is not None else 0.0) * scale
         return np.array([f1, f2, f3], dtype=np.float64)
+
+    def _eval_scale(self, t: float = 0.0, step_time: float = 0.0, model: Any = None) -> float:
+        """Evaluate amplitude scaling factor at time ``t``."""
+        if self.amplitude is None:
+            return 1.0
+        if hasattr(self.amplitude, "evaluate"):
+            return float(self.amplitude.evaluate(t, step_time))
+        if isinstance(self.amplitude, str):
+            # No model to resolve the name against is an error too: the
+            # amplitude used to be ignored (scale 1.0) in that case.
+            amp_obj = (model.amplitudes.get(self.amplitude)
+                       if model is not None and hasattr(model, "amplitudes") else None)
+            if amp_obj is None:
+                raise ValueError(
+                    f"load {self.name}"
+                    + (f" [{self.source_location}]" if getattr(self, "source_location", None) else "")
+                    + f": amplitude {self.amplitude!r} is not defined"
+                )
+            if hasattr(amp_obj, "evaluate"):
+                return float(amp_obj.evaluate(t, step_time))
+        return 1.0
+
+    def get_dof_loads(self, t: float = 0.0, step_time: float = 0.0, model: Any = None) -> Dict[int, float]:
+        """Return active ``{abaqus_dof_label: magnitude}`` pairs scaled at time ``t``."""
+        scale = self._eval_scale(t=t, step_time=step_time, model=model)
+        out: Dict[int, float] = {}
+        for label, attr in ((1, "cf1"), (2, "cf2"), (3, "cf3"), (4, "cm1"), (5, "cm2"), (6, "cm3")):
+            val = getattr(self, attr, None)
+            if val is not None:
+                out[label] = float(val) * scale
+        return out
 
 
 @dataclass

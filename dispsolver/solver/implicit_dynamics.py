@@ -143,8 +143,10 @@ def lumped_mass(solver: Any, dim: int) -> np.ndarray:
                     f"element {getattr(elem, 'id', e_idx)} type {elem.elem_type}: no lumped mass in the {dim}D "
                     f"dynamic solver (solid continuum elements only); a dynamic step cannot run it")
             w = lumped_mass_weights(coords[idx], et) * float(solver.elem_density[e_idx])
+            dm = getattr(solver, "dof_map", None)
             for d in range(dim):
-                np.add.at(m, dim * idx + d, w)
+                gdofs = dm.transl_dofs[idx, d] if dm is not None else (dim * idx + d)
+                np.add.at(m, gdofs, w)
     for e_idx, elem in enumerate(elements):
         if grouped[e_idx]:
             continue
@@ -314,7 +316,8 @@ def initial_acceleration(solver: Any, f_ext: np.ndarray, dt: float,
     of assemble_system) are enforced on a0 the same way the step enforces them on u:
     (M + p K_c) a0 = r with p making the constraint stiffness dominate the mass, i.e.
     the accelerations the constraint couples move together. Sets and returns solver.a."""
-    dim = solver.num_dofs // solver.num_nodes
+    dm = getattr(solver, "dof_map", None)
+    dim = int(dm.dim) if dm is not None else (solver.num_dofs // solver.num_nodes)
     m = lumped_mass(solver, dim)
     K0, f_int0 = solver._assemble_physical(solver.u, dt=dt, update_state=False)[:2]
     r = np.asarray(f_ext, dtype=np.float64) - f_int0

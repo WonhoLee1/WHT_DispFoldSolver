@@ -73,18 +73,21 @@ class CLoad(Keyword):
         if p.op == "NEW":
             yield LoadResetRecord(ctx.step, "CLOAD", loc=ctx.loc)
         for r in rows:
-            if r.dof not in (1, 2, 3):
-                # moments used to be accepted and then dropped
+            if r.dof not in (1, 2, 3, 6):
+                # 3D rotational moments (4, 5) wait for P4-1 shell/beam DOFs
                 raise Unsupported(f"*CLOAD {r.region}: degree of freedom {r.dof} is not implemented "
-                                  f"(continuum nodes carry dofs 1-3)")
+                                  f"(continuum nodes carry dofs 1-3, 2D RP carries 6)")
             yield ConcentratedLoadRecord(ctx.step, r.region, r.dof, r.magnitude, p.amplitude, p.op, loc=r.loc)
+
+
+_CLOAD_KW = {1: "cf1", 2: "cf2", 3: "cf3", 6: "cm3"}
 
 
 @applies(ConcentratedLoadRecord)
 def _apply_cload(reader: AbaqusInputReader, rec: ConcentratedLoadRecord):
     name = f"CLOAD_{rec.region}_DOF{rec.dof}"
     reader.model.ConcentratedForce(name=name, createStepName=rec.step, region=rec.region,
-                                   amplitude=rec.amplitude, **{f"cf{rec.dof}": rec.magnitude})
+                                   amplitude=rec.amplitude, **{_CLOAD_KW[rec.dof]: rec.magnitude})
     reader.model.steps[rec.step].loads[name].modified_params["op"] = rec.op
     _overlay_note(reader, rec.step, name, "CLOAD", rec.loc)
 

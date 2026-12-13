@@ -117,6 +117,7 @@ class Coupling(AssemblableConstraint):
     - DISTRIBUTING: Coupled nodes follow the weighted average motion of the RP
       without artificial stiffening of the coupled surface (RBE3).
     """
+    supports_dof_map = True  # indexes global DOFs through DofMap
     ref_point: Union[str, int, Sequence[float], Any] = None
     surface: Union[str, Any] = None  # Coupled surface/node set
     coupling_type: str = "KINEMATIC"  # "KINEMATIC" or "DISTRIBUTING"
@@ -128,13 +129,20 @@ class Coupling(AssemblableConstraint):
     ur2: bool = True
     ur3: bool = True
     weighting_method: str = "UNIFORM"  # "UNIFORM", "LINEAR", "QUADRATIC"
+    penalty_stiffness: float = 1e7
     _rp_idx: Optional[int] = field(default=None, repr=False)
     _slave_indices: List[int] = field(default_factory=list, repr=False)
     _dim: int = field(default=2, repr=False)
     _bound: bool = field(default=False, repr=False)
+    _dof_map: Any = field(default=None, repr=False)
+    _rp_coords: Optional[np.ndarray] = field(default=None, repr=False)
+    _slave_coords: Optional[np.ndarray] = field(default=None, repr=False)
+    _rp_ur3_dof: int = field(default=-1, repr=False)
+    _nlgeom: bool = field(default=False, repr=False)
 
     def bind(self, nid_to_idx: dict, global_nsets: dict, node_local_to_global: dict, dim: int,
-             global_elsets: dict = None, elem_conn_0based: np.ndarray = None, sys: Any = None) -> bool:
+             global_elsets: dict = None, elem_conn_0based: np.ndarray = None, sys: Any = None,
+             coords: Optional[np.ndarray] = None, dof_map: Any = None) -> bool:
         """Resolve the reference node and the coupled node set through
         ``model.regions`` (the BC/load name rules). Raises RegionError for a
         reference that does not resolve or is ambiguous; returns False only
@@ -164,8 +172,110 @@ class Coupling(AssemblableConstraint):
         self._rp_idx = rp_idx
         self._slave_indices = slave_indices
         self._dim = dim
+        self._dof_map = dof_map
+        if coords is not None:
+            c_arr = np.asarray(coords, dtype=np.float64)
+            self._rp_coords = c_arr[rp_idx, :dim].copy()
+            self._slave_coords = c_arr[slave_indices, :dim].copy()
+        else:
+            self._rp_coords = None
+            self._slave_coords = None
+        if dof_map is not None and dim == 2 and self.uses_rp_rotation(dim):
+            self._rp_ur3_dof = dof_map.global_dof(rp_idx, 6, strict=False)
+        else:
+            self._rp_ur3_dof = -1
         self._bound = True
         return True
+
+    def uses_rp_rotation(self, dim: int) -> bool:
+        """Whether the reference node needs its rotational DOF(s).
+
+        2D: the rotation carries rigid-body motion to the coupled translations
+        (kinematic) and the lever arm of an off-centroid reference node
+        (distributing), whether or not DOF 6 is listed on the data line. 3D has
+        no rotational kinematics yet; the labels are declared and held at zero.
+        """
+        if dim != 2:
+            return True
+        if str(self.coupling_type).upper() == "KINEMATIC":
+            return bool(self.u1 or self.u2)
+        return bool(self.u1 or self.u2 or self.ur3)
+
+    def rotation_levers(self) -> List[tuple]:
+        """``(global rotational DOF, lever arm)`` pairs for the moment scale."""
+        if self._rp_ur3_dof < 0 or self._rp_coords is None or self._slave_coords is None:
+            return []
+        return [(int(self._rp_ur3_dof),
+                 float(np.max(np.linalg.norm(self._slave_coords - self._rp_coords, axis=1))))]
+
+    def _assemble_distributing_2d(self, u_vec: np.ndarray, k: float, add_eq, rows_l, cols_l, data_l) -> None:
+        """RBE3 with a reference node anywhere relative to the coupled nodes.
+
+        With xb the slave centroid, rho = xb - X_rp and r_i = X_i - xb:
+            e_t = mean(u_s) - u_rp - (R(th) - I) rho        (translation)
+            e_r = (S cos th - C sin th) / Ip                (fitted rotation - th)
+        S = <r x u>, C = Ip + <r . u>, Ip = <|r|^2>; linearised when NLGEOM is off.
+        """
+        s_idx = self._slave_indices
+        n_s = len(s_idx)
+        sx = [self._gdof(i, 1) for i in s_idx]
+        sy = [self._gdof(i, 2) for i in s_idx]
+        rpx, rpy, th = self._gdof(self._rp_idx, 1), self._gdof(self._rp_idx, 2), int(self._rp_ur3_dof)
+        nl = bool(self._nlgeom)
+        theta = float(u_vec[th])
+        c, s = (np.cos(theta), np.sin(theta)) if nl else (1.0, 0.0)
+        xb = self._slave_coords.mean(axis=0)
+        r = self._slave_coords - xb
+        rho = xb - self._rp_coords
+        w = 1.0 / n_s
+        Ip = w * float(np.sum(r ** 2))
+        ux, uy = u_vec[sx], u_vec[sy]
+        q = np.array([c * rho[0] - s * rho[1], s * rho[0] + c * rho[1]])
+        shift = q - rho if nl else theta * np.array([-rho[1], rho[0]])
+        ex = float(ux.mean() - u_vec[rpx] - shift[0])
+        ey = float(uy.mean() - u_vec[rpy] - shift[1])
+
+        def _add(i: int, j: int, val: float) -> None:
+            rows_l.append(i)
+            cols_l.append(j)
+            data_l.append(val)
+
+        if self.u1:
+            add_eq(sx + [rpx, th], [w] * n_s + [-1.0, float(q[1])], ex, k)
+        if self.u2:
+            add_eq(sy + [rpy, th], [w] * n_s + [-1.0, -float(q[0])], ey, k)
+        if nl:
+            _add(th, th, k * ((ex * q[0] if self.u1 else 0.0) + (ey * q[1] if self.u2 else 0.0)))
+
+        size = float(np.max(np.ptp(np.vstack([self._slave_coords, self._rp_coords]), axis=0)))
+        if Ip <= (1e-9 * size) ** 2:
+            return
+        px = c * r[:, 0] - s * r[:, 1]
+        py = s * r[:, 0] + c * r[:, 1]
+        S = w * float(r[:, 0] @ uy - r[:, 1] @ ux)
+        C = Ip + w * float(r[:, 0] @ ux + r[:, 1] @ uy)
+        er = (c * S - s * C) / Ip if nl else S / Ip - theta
+        g_th = -(s * S + c * C) / Ip if nl else -1.0
+        kr = k * Ip  # e_r is in radians: scale the penalty to a moment stiffness
+        add_eq(sx + sy + [th], [*(-(w / Ip) * py), *((w / Ip) * px), g_th], er, kr)
+        if nl:
+            a = kr * er
+            for i in range(n_s):
+                for d, v in ((sx[i], -a * (w / Ip) * px[i]), (sy[i], -a * (w / Ip) * py[i])):
+                    _add(d, th, v)
+                    _add(th, d, v)
+            _add(th, th, -a * er)
+
+    def bind_solver(self, solver: Any, dt: float = 0.0) -> None:
+        """Synchronize geometric nonlinearity mode from the host solver."""
+        self._nlgeom = bool(getattr(solver, "nlgeom", False))
+
+    def _gdof(self, node_idx: int, label: int) -> int:
+        if self._dof_map is not None:
+            return int(self._dof_map.global_dof(node_idx, label, strict=False))
+        if 1 <= label <= self._dim:
+            return int(node_idx) * self._dim + (label - 1)
+        return -1
 
     def assemble(self, u_vec: np.ndarray) -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray], bool]:
         """Penalty assembly of kinematic (RBE2) or distributing (RBE3) coupling."""
@@ -174,7 +284,7 @@ class Coupling(AssemblableConstraint):
         if not getattr(self, "_bound", False) or not hasattr(self, "_rp_idx") or self._rp_idx is None:
             return f_c, (np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.float64)), False
 
-        k = 1e7
+        k = float(getattr(self, "penalty_stiffness", 1e7))
         dim = self._dim
         rp_idx = self._rp_idx
         slave_indices = self._slave_indices
@@ -184,46 +294,92 @@ class Coupling(AssemblableConstraint):
 
         rows_l, cols_l, data_l = [], [], []
 
+        def _add_linear_eq(dofs_eq: List[int], coeffs_eq: List[float], res_val: float, k_eq: float) -> None:
+            for d_i, c_i in zip(dofs_eq, coeffs_eq):
+                f_c[d_i] += k_eq * res_val * c_i
+            for i, d_i in enumerate(dofs_eq):
+                for j, d_j in enumerate(dofs_eq):
+                    rows_l.append(d_i)
+                    cols_l.append(d_j)
+                    data_l.append(k_eq * coeffs_eq[i] * coeffs_eq[j])
+
+        dof_flags = (self.u1, self.u2, self.u3)[:dim]
+
         if str(self.coupling_type).upper() == "KINEMATIC":
-            for s_idx in slave_indices:
-                for d in range(dim):
-                    dof_rp = rp_idx * dim + d
-                    dof_s = s_idx * dim + d
-                    if dof_s >= n_dof or dof_rp >= n_dof:
+            has_2d_rot = (dim == 2 and self._rp_ur3_dof >= 0 and self._rp_coords is not None
+                          and self._slave_coords is not None)
+            if has_2d_rot:
+                dof_th = int(self._rp_ur3_dof)
+                theta = float(u_vec[dof_th])
+                cos_t = float(np.cos(theta))
+                sin_t = float(np.sin(theta))
+                dof_rpx = self._gdof(rp_idx, 1)
+                dof_rpy = self._gdof(rp_idx, 2)
+                X_rp = self._rp_coords
+
+                for loc_i, s_idx in enumerate(slave_indices):
+                    dof_sx = self._gdof(s_idx, 1)
+                    dof_sy = self._gdof(s_idx, 2)
+                    if min(dof_rpx, dof_rpy, dof_sx, dof_sy) < 0 or max(dof_rpx, dof_rpy, dof_sx, dof_sy, dof_th) >= n_dof:
                         continue
-                    
-                    diff = u_vec[dof_s] - u_vec[dof_rp]
-                    f_c[dof_s] += k * diff
-                    f_c[dof_rp] -= k * diff
+                    rx = float(self._slave_coords[loc_i, 0] - X_rp[0])
+                    ry = float(self._slave_coords[loc_i, 1] - X_rp[1])
+                    if self._nlgeom:
+                        rot_x = rx * cos_t - ry * sin_t
+                        rot_y = rx * sin_t + ry * cos_t
+                        ex = (float(u_vec[dof_sx]) - float(u_vec[dof_rpx])) - (rot_x - rx) if self.u1 else 0.0
+                        ey = (float(u_vec[dof_sy]) - float(u_vec[dof_rpy])) - (rot_y - ry) if self.u2 else 0.0
+                        # Partial derivatives of constraint residual e = (u_s - u_rp) - (R(theta) - I)r
+                        # d(rot_x)/dtheta = -rot_y -> -d(rot_x)/dtheta = +rot_y
+                        # d(rot_y)/dtheta = +rot_x -> -d(rot_y)/dtheta = -rot_x
+                        if self.u1:
+                            _add_linear_eq([dof_sx, dof_rpx, dof_th], [1.0, -1.0, rot_y], ex, k)
+                            rows_l.append(dof_th)
+                            cols_l.append(dof_th)
+                            data_l.append(k * ex * rot_x)
+                        if self.u2:
+                            _add_linear_eq([dof_sy, dof_rpy, dof_th], [1.0, -1.0, -rot_x], ey, k)
+                            rows_l.append(dof_th)
+                            cols_l.append(dof_th)
+                            data_l.append(k * ey * rot_y)
+                    else:
+                        ex = (float(u_vec[dof_sx]) - float(u_vec[dof_rpx])) + ry * theta if self.u1 else 0.0
+                        ey = (float(u_vec[dof_sy]) - float(u_vec[dof_rpy])) - rx * theta if self.u2 else 0.0
+                        if self.u1:
+                            _add_linear_eq([dof_sx, dof_rpx, dof_th], [1.0, -1.0, ry], ex, k)
+                        if self.u2:
+                            _add_linear_eq([dof_sy, dof_rpy, dof_th], [1.0, -1.0, -rx], ey, k)
+            else:
+                for s_idx in slave_indices:
+                    for d in range(dim):
+                        if not dof_flags[d]:
+                            continue
+                        dof_rp = self._gdof(rp_idx, d + 1)
+                        dof_s = self._gdof(s_idx, d + 1)
+                        if dof_rp < 0 or dof_s < 0 or dof_s >= n_dof or dof_rp >= n_dof:
+                            continue
+                        diff = float(u_vec[dof_s] - u_vec[dof_rp])
+                        _add_linear_eq([dof_s, dof_rp], [1.0, -1.0], diff, k)
 
-                    for r, c, val in [
-                        (dof_s, dof_s, k),
-                        (dof_s, dof_rp, -k),
-                        (dof_rp, dof_s, -k),
-                        (dof_rp, dof_rp, k)
-                    ]:
-                        rows_l.append(r)
-                        cols_l.append(c)
-                        data_l.append(val)
-
+        elif (dim == 2 and self._rp_ur3_dof >= 0 and self._rp_ur3_dof < n_dof
+              and self._rp_coords is not None and self._slave_coords is not None):
+            self._assemble_distributing_2d(u_vec, k, _add_linear_eq, rows_l, cols_l, data_l)
         else:
-            w = 1.0 / n_s
             for d in range(dim):
-                dof_rp = rp_idx * dim + d
-                dofs = [s_idx * dim + d for s_idx in slave_indices if (s_idx * dim + d) < n_dof] + [dof_rp]
-                if dof_rp >= n_dof:
+                if not dof_flags[d]:
                     continue
-                coeffs = [w] * (len(dofs) - 1) + [-1.0]
-
-                r = sum(c_i * u_vec[d_i] for d_i, c_i in zip(dofs, coeffs))
-                for d_i, c_i in zip(dofs, coeffs):
-                    f_c[d_i] += k * r * c_i
-
-                for i, d_i in enumerate(dofs):
-                    for j, d_j in enumerate(dofs):
-                        rows_l.append(d_i)
-                        cols_l.append(d_j)
-                        data_l.append(k * coeffs[i] * coeffs[j])
+                dof_rp = self._gdof(rp_idx, d + 1)
+                if dof_rp < 0 or dof_rp >= n_dof:
+                    continue
+                s_dofs = [self._gdof(s_idx, d + 1) for s_idx in slave_indices]
+                s_dofs = [gd for gd in s_dofs if 0 <= gd < n_dof]
+                if not s_dofs:
+                    continue
+                w_eff = 1.0 / len(s_dofs)
+                dofs = s_dofs + [dof_rp]
+                coeffs = [w_eff] * len(s_dofs) + [-1.0]
+                r = sum(c_i * float(u_vec[d_i]) for d_i, c_i in zip(dofs, coeffs))
+                _add_linear_eq(dofs, coeffs, r, k)
 
         return f_c, (np.array(rows_l, dtype=np.int32), np.array(cols_l, dtype=np.int32), np.array(data_l, dtype=np.float64)), False
 
@@ -249,6 +405,7 @@ class EquationConstraint(AssemblableConstraint):
     global DOF indices resolve at build time through bind(), since the
     flattened node mapping only exists after assembly.
     """
+    supports_dof_map = True  # indexes global DOFs through DofMap
     terms: List[Tuple[int, int, float]] = field(default_factory=list)
     constant: float = 0.0
     penalty_stiffness: float = 1e9
@@ -258,12 +415,14 @@ class EquationConstraint(AssemblableConstraint):
     _bound: bool = field(default=False, repr=False)
 
     def bind(self, nid_to_idx, global_nsets, node_local_to_global, dim: int,
-             global_elsets: dict = None, elem_conn_0based: np.ndarray = None, sys: Any = None) -> bool:
+             global_elsets: dict = None, elem_conn_0based: np.ndarray = None, sys: Any = None,
+             dof_map: Any = None) -> bool:
         """Resolve each term's node or node set through ``model.regions``.
         A set term contributes every node of the set, or -- when ``pair_index``
         is set (an equation generated from node sets, one per set position) --
         only the pair_index-th node in the set's stored order. Raises
-        RegionError on an unresolved / ambiguous reference."""
+        RegionError on an unresolved / ambiguous reference, and InactiveDofError
+        when targeting an inactive DOF under a ``dof_map``."""
         from dispsolver.model.regions import describe, make_view, resolve_node_region
         if sys is None:
             sys = make_view(nid_to_idx, global_nsets, node_local_to_global, global_elsets)
@@ -271,15 +430,20 @@ class EquationConstraint(AssemblableConstraint):
         dofs: List[int] = []
         coeffs: List[float] = []
         for ref, dof, coeff in self.terms:
-            if dof < 0 or dof >= dim:
+            dof_i = int(dof)
+            if dof_map is None and (dof_i < 0 or dof_i >= dim):
                 return False
             idxs = [int(i) for i in resolve_node_region(sys, str(ref), what=f"{w} term {ref!r}").tolist()]
             if self.pair_index is not None and len(idxs) > 1:
                 if self.pair_index >= len(idxs):
                     return False
                 idxs = [idxs[self.pair_index]]
+            label = dof_i + 1
             for idx in idxs:
-                dofs.append(idx * dim + int(dof))
+                if dof_map is not None:
+                    dofs.append(int(dof_map.global_dof(idx, label, strict=True)))
+                else:
+                    dofs.append(idx * dim + dof_i)
                 coeffs.append(float(coeff))
         if not dofs:
             return False

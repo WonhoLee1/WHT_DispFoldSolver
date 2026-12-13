@@ -406,7 +406,8 @@ class Model:
         ur1: Optional[float] = None,
         ur2: Optional[float] = None,
         ur3: Optional[float] = None,
-        amplitude: Optional[Union[str, Amplitude]] = None
+        amplitude: Optional[Union[str, Amplitude]] = None,
+        named_type: Optional[str] = None,
     ) -> DisplacementBC:
         """Create and assign a DisplacementBC to a Step."""
         amp_name = amplitude.name if hasattr(amplitude, "name") else amplitude
@@ -419,7 +420,8 @@ class Model:
             ur1=ur1,
             ur2=ur2,
             ur3=ur3,
-            amplitude=amp_name
+            amplitude=amp_name,
+            named_type=named_type,
         )
         step = self._require_step(createStepName)
         step.add_boundary_condition(bc)
@@ -1000,9 +1002,9 @@ class Model:
 
     # ─── SOLVER INTEGRATION ENGINE ──────────────────────────────────────
 
-    def build_solver_system(self) -> FlattenedSolverSystem:
+    def build_solver_system(self, *, solver_dim: Optional[int] = None) -> FlattenedSolverSystem:
         """Flatten root assembly into global solver structures."""
-        return self.root_assembly.build_solver_system(self)
+        return self.root_assembly.build_solver_system(self, solver_dim=solver_dim)
 
     def create_solver(self, step_name: Optional[str] = None, notices: Optional[list] = None, dim: Optional[int] = None):
         """Create and configure a production DynamicSolver instance, auto-detecting 2D vs 3D."""
@@ -1061,16 +1063,37 @@ class Model:
                 f"{expanding[:4]}: deck temperatures are not passed to the solver, so the thermal strain "
                 f"would be silently dropped")
 
+    def _apply_step_bcs(self, solver: Any, sys: FlattenedSolverSystem, step_name: Optional[str]) -> None:
+        """Apply step boundary conditions onto solver via ``sys.dof_map`` (raises on inactive explicit DOF)."""
+        from dispsolver.model.dof_map import DofMap, inert_rotations_to_hold, resolve_bc_targets
+        dm = getattr(sys, "dof_map", None) or DofMap.uniform(len(sys.coords), sys.dim)
+        all_dofs, all_values = [np.zeros(0, dtype=np.int64)], [np.zeros(0)]
+        if step_name is not None and step_name in self.steps:
+            st = self.steps[step_name]
+            solver.nlgeom = bool(getattr(st, "nlgeom", True))
+            for entry in st.boundary_conditions.values():
+                if not entry.is_active():
+                    continue
+                bc = entry.entity
+                global_node_indices = resolve_node_region(sys, bc.region, st, what=describe(bc, f"BC {bc.name}"))
+                dofs, values = resolve_bc_targets(dm, global_node_indices, bc, dm.dim)
+                all_dofs.append(dofs)
+                all_values.append(values)
+                for gd, val in zip(dofs, values):
+                    solver.set_dirichlet_bc(int(gd), float(val))
+        for gd in inert_rotations_to_hold(dm, np.concatenate(all_dofs), np.concatenate(all_values)):
+            solver.set_dirichlet_bc(int(gd), 0.0)
+
     def create_solver3d(self, step_name: Optional[str] = None, notices: Optional[list] = None):
         """Create and configure a production DynamicSolver3D instance from this Model."""
         from dispsolver.solver3d.dynamic3d import DynamicSolver3D
-        sys = self.build_solver_system()
+        sys = self.build_solver_system(solver_dim=3)
         mesh3d = sys.to_mesh3d()
         
         st = self.steps.get(step_name) if step_name is not None and step_name in self.steps else None
         step_nlgeom = bool(st.nlgeom) if st is not None and hasattr(st, "nlgeom") else True
 
-        solver = DynamicSolver3D(mesh=mesh3d, materials=sys.materials_by_pid, nlgeom=step_nlgeom)
+        solver = DynamicSolver3D(mesh=mesh3d, materials=sys.materials_by_pid, nlgeom=step_nlgeom, dof_map=sys.dof_map)
         if getattr(sys, "has_transforms", False) and getattr(sys, "node_transforms", None) is not None:
             solver.set_nodal_transforms(sys.node_transforms)
 
@@ -1078,27 +1101,7 @@ class Model:
         # correct heterogeneous kernel-grouped rows_topo and cols_topo.
         # Overwriting with sys.rows_topo corrupts the sparsity mapping for multi-material meshes.
 
-            
-        # If a step is provided, apply its boundary conditions and nlgeom flag
-        if step_name is not None and step_name in self.steps:
-            st = self.steps[step_name]
-            solver.nlgeom = bool(getattr(st, "nlgeom", True))
-            for entry in st.boundary_conditions.values():
-                if entry.is_active():
-                    bc = entry.entity
-                    global_node_indices = resolve_node_region(sys, bc.region, st, what=describe(bc, f"BC {bc.name}"))
-                    inv_nid = {idx: g for g, idx in sys.nid_to_idx.items()}
-                    for node_idx in global_node_indices:
-                        gid = inv_nid[node_idx]
-                        u1_val = getattr(bc, "u1", None)
-                        u2_val = getattr(bc, "u2", None)
-                        u3_val = getattr(bc, "u3", None)
-                        if u1_val is not None:
-                            solver.fix_dof(gid, 0, float(u1_val))
-                        if u2_val is not None:
-                            solver.fix_dof(gid, 1, float(u2_val))
-                        if u3_val is not None:
-                            solver.fix_dof(gid, 2, float(u3_val))
+        self._apply_step_bcs(solver, sys, step_name)
 
         # 2. Attach model and step constraints & interactions
         for constraint in sys.constraints:
@@ -1163,33 +1166,17 @@ class Model:
     def create_solver2d(self, step_name: Optional[str] = None, notices: Optional[list] = None):
         """Create and configure a production DynamicSolver2D instance from this Model."""
         from dispsolver.solver2d.dynamic2d import DynamicSolver2D
-        sys = self.build_solver_system()
+        sys = self.build_solver_system(solver_dim=2)
         mesh2d = sys.to_mesh2d()
         
         st = self.steps.get(step_name) if step_name is not None and step_name in self.steps else None
         step_nlgeom = bool(st.nlgeom) if st is not None and hasattr(st, "nlgeom") else True
 
-        solver = DynamicSolver2D(mesh=mesh2d, materials=sys.materials_by_pid, nlgeom=step_nlgeom)
+        solver = DynamicSolver2D(mesh=mesh2d, materials=sys.materials_by_pid, nlgeom=step_nlgeom, dof_map=sys.dof_map)
         if getattr(sys, "has_transforms", False) and getattr(sys, "node_transforms", None) is not None:
             solver.set_nodal_transforms(sys.node_transforms)
 
-        # If a step is provided, apply its boundary conditions and nlgeom flag
-        if step_name is not None and step_name in self.steps:
-            st = self.steps[step_name]
-            solver.nlgeom = bool(getattr(st, "nlgeom", True))
-            for entry in st.boundary_conditions.values():
-                if entry.is_active():
-                    bc = entry.entity
-                    global_node_indices = resolve_node_region(sys, bc.region, st, what=describe(bc, f"BC {bc.name}"))
-                    inv_nid = {idx: g for g, idx in sys.nid_to_idx.items()}
-                    for node_idx in global_node_indices:
-                            gid = inv_nid[node_idx]
-                            u1_val = getattr(bc, "u1", None)
-                            u2_val = getattr(bc, "u2", None)
-                            if u1_val is not None:
-                                solver.fix_dof(gid, 0, float(u1_val))
-                            if u2_val is not None:
-                                solver.fix_dof(gid, 1, float(u2_val))
+        self._apply_step_bcs(solver, sys, step_name)
 
         # Attach model and step constraints & interactions
         for constraint in sys.constraints:
