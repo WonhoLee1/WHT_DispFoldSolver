@@ -1330,3 +1330,34 @@ class FiniteSlidingDualMortar3D:
             "n_triplets": float(len(rows)),
         }
         return f_contact, (rows, cols, data), stats
+
+    def capture_state(self) -> Dict[str, Any]:
+        """Capture finite-sliding mortar multipliers, topology, and freeze state."""
+        import copy
+        fan = getattr(self, "frozen_active_nodes", None)
+        return {
+            "_lam": {k: float(v) for k, v in self._lam.items()},
+            "segments": copy.deepcopy(self.segments),
+            "contour_segments": copy.deepcopy(self.contour_segments),
+            "_last_topology_u": self._last_topology_u.copy() if self._last_topology_u is not None else None,
+            "frozen_active_nodes": set(fan) if fan is not None else None,
+        }
+
+    def restore_state(self, state: Dict[str, Any]) -> None:
+        """Restore finite-sliding mortar multipliers, topology, and freeze state."""
+        if not isinstance(state, dict):
+            return
+        import copy
+        if state.get("_lam") is not None:
+            self._lam = {k: float(v) for k, v in state["_lam"].items()}
+        if state.get("segments") is not None:
+            self.segments = copy.deepcopy(state["segments"])
+        if state.get("contour_segments") is not None:
+            self.contour_segments = copy.deepcopy(state["contour_segments"])
+        if "_last_topology_u" in state:
+            u_top = state["_last_topology_u"]
+            self._last_topology_u = u_top.copy() if u_top is not None else None
+        if "frozen_active_nodes" in state:
+            fan = state["frozen_active_nodes"]
+            self.frozen_active_nodes = set(fan) if fan is not None else None
+

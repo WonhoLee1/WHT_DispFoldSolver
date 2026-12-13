@@ -967,3 +967,27 @@ class GeneralContact3D:
     def update_augmented_multipliers(self, u: np.ndarray, omega: float = 1.0) -> None:
         """Compatibility hook for Augmented Lagrange or PDASS multipliers."""
         pass
+
+    def capture_state(self) -> Dict[str, Any]:
+        """Capture friction anchors, active pairs, stats, and freeze state."""
+        fan = getattr(self, "frozen_active_nodes", None)
+        return {
+            "_anchors": {tuple(k): tuple(float(x) for x in v) for k, v in self._anchors.items()},
+            "active_pairs": [tuple(p) for p in self.active_pairs],
+            "last_stats": {str(k): float(v) for k, v in self.last_stats.items()},
+            "frozen_active_nodes": set(fan) if fan is not None else None,
+        }
+
+    def restore_state(self, state: Dict[str, Any]) -> None:
+        """Restore friction anchors, active pairs, stats, and freeze state."""
+        if not isinstance(state, dict):
+            return
+        if state.get("_anchors") is not None:
+            self._anchors = {tuple(k): tuple(float(x) for x in v) for k, v in state["_anchors"].items()}
+        if state.get("active_pairs") is not None:
+            self.active_pairs = [tuple(p) for p in state["active_pairs"]]
+        if state.get("last_stats") is not None:
+            self.last_stats = {str(k): float(v) for k, v in state["last_stats"].items()}
+        if "frozen_active_nodes" in state:
+            fan = state["frozen_active_nodes"]
+            self.frozen_active_nodes = set(fan) if fan is not None else None

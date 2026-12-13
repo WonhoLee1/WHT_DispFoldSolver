@@ -573,3 +573,42 @@ class NitscheContactConstraint3D:
     def update_augmented_multipliers(self, u: np.ndarray, omega: float = 1.0) -> Dict[str, float]:
         """Nitsche method is multiplier-free; returns dummy stats for solver API compatibility."""
         return {"max_penetration": 0.0, "max_lambda_change": 0.0}
+
+    def capture_state(self) -> Dict[str, Any]:
+        """Capture finite-sliding reprojection state and freeze state."""
+        fan = getattr(self, "frozen_active_nodes", None)
+        qp_reproj = [
+            [
+                (
+                    tuple(qp.get("m_face", pair["master_face"])),
+                    float(qp["xi_m"]),
+                    float(qp["eta_m"]),
+                    float(qp.get("sign", 1.0)),
+                    bool(qp.get("far", False)),
+                )
+                for qp in pair["quad_points"]
+            ]
+            for pair in self.pairs
+        ]
+        return {
+            "qp_reproj": qp_reproj,
+            "frozen_active_nodes": set(fan) if fan is not None else None,
+        }
+
+    def restore_state(self, state: Dict[str, Any]) -> None:
+        """Restore finite-sliding reprojection state and freeze state."""
+        if not isinstance(state, dict):
+            return
+        qp_reproj = state.get("qp_reproj")
+        if qp_reproj is not None and len(qp_reproj) == len(self.pairs):
+            for pair, p_saved in zip(self.pairs, qp_reproj):
+                if len(p_saved) == len(pair["quad_points"]):
+                    for qp, (m_face, xi_m, eta_m, sign, far) in zip(pair["quad_points"], p_saved):
+                        qp["m_face"] = tuple(m_face)
+                        qp["xi_m"] = float(xi_m)
+                        qp["eta_m"] = float(eta_m)
+                        qp["sign"] = float(sign)
+                        qp["far"] = bool(far)
+        if "frozen_active_nodes" in state:
+            fan = state["frozen_active_nodes"]
+            self.frozen_active_nodes = set(fan) if fan is not None else None

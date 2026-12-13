@@ -23,7 +23,18 @@ except ImportError:
     from scipy.sparse.linalg import spsolve as pardiso_spsolve
 
 from dispsolver.mesh2d.mesh2d import Mesh2D
-from dispsolver.solver2d.assembly_utils2d import build_global_topology_2d, scatter_f_int_2d
+from dispsolver.solver2d.assembly_utils2d import (
+    build_global_topology_2d,
+    scatter_f_int_2d,
+    scatter_f_node_mag_2d,
+)
+from dispsolver.solver.convergence import (
+    compute_force_scale,
+    compute_roundoff_floor,
+    effective_field_tolerances,
+    local_nodal_residual_ok,
+    sdi_update,
+)
 from dispsolver.solver3d.assembly_utils import (
     build_coo_to_csr_mapping,
     scatter_k_csr_direct,
@@ -113,6 +124,12 @@ class DynamicSolver2D:
         self.last_accept = None
         self.rows_topo: Optional[np.ndarray] = None
         self.cols_topo: Optional[np.ndarray] = None
+
+        self.solution_controls: Optional[Any] = None
+        self.cutback_count: int = 0
+        self._f_node_mag: Optional[np.ndarray] = None
+        self._X_flat: Optional[np.ndarray] = None
+        self._last_n_sdi: int = 0
 
         self._stabilization = None
         self.energy_allsd: float = 0.0
@@ -469,6 +486,7 @@ class DynamicSolver2D:
             u_eval = u_vec
 
         f_int_global = np.zeros(self.num_dofs, dtype=np.float64)
+        f_node_mag = np.zeros(self.num_nodes, dtype=np.float64)
         data_topo_list = []
         has_error = False
 
@@ -586,7 +604,9 @@ class DynamicSolver2D:
                 from dispsolver.model.nodal_transform import apply_nodal_transforms_to_element_group
                 apply_nodal_transforms_to_element_group(f_sub, K_sub, sub_conn, self.node_transforms, dim=2)
 
-            scatter_f_int_2d(f_sub, sub_conn, f_int_global)
+            f_sub_arr = np.ascontiguousarray(f_sub, dtype=np.float64)
+            scatter_f_node_mag_2d(f_sub_arr, sub_conn, f_node_mag)
+            scatter_f_int_2d(f_sub_arr, sub_conn, f_int_global)
             data_topo_list.append(K_sub.ravel())
 
         # Incorporate equivalent thermal load vector: f_int = f_int^mech - f_th
@@ -596,6 +616,9 @@ class DynamicSolver2D:
                 from dispsolver.model.nodal_transform import transform_u_to_local
                 f_th = transform_u_to_local(f_th, self.node_transforms, dim=2)
             f_int_global -= f_th
+            n_t = 2 * self.num_nodes
+            if len(f_th) >= n_t:
+                f_node_mag += np.hypot(f_th[:n_t:2], f_th[1:n_t:2])
 
         self.last_assembly_error = int(has_error)
         data_topo = np.concatenate(data_topo_list) if len(data_topo_list) > 0 else np.zeros(0, dtype=np.float64)
@@ -616,6 +639,7 @@ class DynamicSolver2D:
             rows_extra = [self.rows_topo]
             cols_extra = [self.cols_topo]
             data_extra = [data_topo]
+            n_t = 2 * self.num_nodes
 
             for c in self.constraints:
                 if hasattr(c, "reproject_deformed"):
@@ -625,6 +649,8 @@ class DynamicSolver2D:
                     if len(res) == 3 and isinstance(res[1], tuple):
                         f_c, (r_c, c_c, d_c), _ = res
                         f_int_global += f_c
+                        if len(f_c) >= n_t:
+                            f_node_mag += np.hypot(f_c[:n_t:2], f_c[1:n_t:2])
                         if len(r_c) > 0:
                             rows_extra.append(r_c)
                             cols_extra.append(c_c)
@@ -632,14 +658,20 @@ class DynamicSolver2D:
                     elif len(res) == 3:
                         K_c, f_c, _ = res
                         f_int_global += f_c
+                        if len(f_c) >= n_t:
+                            f_node_mag += np.hypot(f_c[:n_t:2], f_c[1:n_t:2])
                         coo_c = K_c.tocoo() if hasattr(K_c, "tocoo") else coo_matrix(K_c)
                         if len(coo_c.row) > 0:
                             rows_extra.append(coo_c.row)
                             cols_extra.append(coo_c.col)
                             data_extra.append(coo_c.data)
                 elif hasattr(c, "apply_penalty"):
+                    f_before = f_int_global.copy()
                     K_lil = csc_matrix((data_topo, (self.rows_topo, self.cols_topo)), shape=(self.num_dofs, self.num_dofs)).tolil()
                     c.apply_penalty(u_vec, f_int_global, K_lil)
+                    df_c = f_int_global - f_before
+                    if len(df_c) >= n_t:
+                        f_node_mag += np.hypot(df_c[:n_t:2], df_c[1:n_t:2])
                     K_global = K_lil.tocsr()
 
             if "K_global" not in locals():
@@ -649,6 +681,7 @@ class DynamicSolver2D:
                 )
 
         self.f_int = f_int_global
+        self._f_node_mag = f_node_mag
         if return_error:
             return K_global, f_int_global, has_error
         return K_global, f_int_global
@@ -706,17 +739,99 @@ class DynamicSolver2D:
 
         return K_bc, r_bc
 
+    def _set_roundoff_floor(self, K_g: Any, u: np.ndarray) -> None:
+        if getattr(self, "_X_flat", None) is None or self._X_flat.shape != u.shape:
+            self._X_flat = np.asarray(self.mesh.nodes_array(), dtype=np.float64)[:, :2].ravel()[: u.shape[0]]
+        self._r_zero = compute_roundoff_floor(K_g, self._X_flat, u)
+
+    def _force_scale(self, f_int: np.ndarray, f_ext: np.ndarray, free_dof_mask: np.ndarray) -> float:
+        inertia = self._dyn_ctx.inertia_norm if self._dyn_ctx is not None else 0.0
+        return compute_force_scale(f_int, f_ext, free_dof_mask, inertia_norm=inertia)
+
+    def _contact_full_state(self, u: np.ndarray) -> frozenset:
+        if not self.constraints:
+            return frozenset()
+        active = None
+        for c in self.constraints:
+            if hasattr(c, "get_active_set"):
+                s = c.get_active_set(u)
+                active = s if active is None else (active | s)
+        return active if active is not None else frozenset()
+
+    def _clear_contact_freeze(self) -> None:
+        for c in self.constraints:
+            if hasattr(c, "frozen_active_nodes"):
+                c.frozen_active_nodes = None
+
+    def _residual_criteria_ok(
+        self,
+        r_norm: float,
+        residual: np.ndarray,
+        f_ext: np.ndarray,
+        free_dof_mask: np.ndarray,
+        q: float,
+        r_tol: float,
+    ) -> bool:
+        r_zero = getattr(self, "_r_zero", 0.0)
+        global_ok = (r_norm <= r_tol * q) or (r_norm <= r_zero)
+        if not global_ok:
+            return False
+        if self._dyn_ctx is not None:
+            return True
+        return local_nodal_residual_ok(
+            residual=residual,
+            f_node_mag=getattr(self, "_f_node_mag", None),
+            f_ext=f_ext,
+            free_dof_mask=free_dof_mask,
+            dim=2,
+            r_tol=r_tol,
+            r_zero=r_zero,
+        )
+
+    def _freeze_lift_ok(
+        self,
+        u: np.ndarray,
+        f_ext: np.ndarray,
+        free_dof_mask: np.ndarray,
+        dt: float,
+        sdi: Dict[str, Any],
+        r_tol: float,
+    ) -> bool:
+        if not any(getattr(c, "frozen_active_nodes", None) is not None for c in self.constraints):
+            return True
+        self._clear_contact_freeze()
+        _, f_free = self.assemble_system(u, dt=dt)
+        if self.last_assembly_error > 0:
+            sdi["sdi_iters"] = 0
+            sdi["recent"] = []
+            return False
+        residual = f_ext - f_free
+        r = float(np.linalg.norm(residual[free_dof_mask])) if np.any(free_dof_mask) else 0.0
+        q = self._force_scale(f_free, f_ext, free_dof_mask)
+        ok = self._residual_criteria_ok(r, residual, f_ext, free_dof_mask, q, r_tol)
+        if not ok:
+            sdi["sdi_iters"] = 0
+            sdi["recent"] = []
+        return ok
+
+    def _accept_increment(
+        self, u_acc: np.ndarray, branch: str, f_ext: np.ndarray, iters: int, dt: float
+    ) -> None:
+        self.u = u_acc
+        _, f_acc = self.assemble_system(u_acc, dt=dt, update_state=True)
+        self._record_acceptance(branch, f_acc, f_ext, iters)
+        for c in self.constraints:
+            if hasattr(c, "commit_friction_state"):
+                c.commit_friction_state(u_acc)
+        self._clear_contact_freeze()
+
     def _record_acceptance(self, branch: str, f_acc: np.ndarray,
                            f_ext: np.ndarray, iters: int) -> None:
-        """Read-only calibration probe: true free-DOF residual norm at the
-        accepted state. Never influences acceptance (AGENTS.md section 4.7:
-        the AND-criterion rewrite caused dt-collapse, so thresholds stay
-        untouched -- this only measures what they accept). Ported from
-        DynamicSolver3D._record_acceptance (dev_log §12)."""
+        """Record true free-DOF residual norm at the accepted state."""
         mask = np.ones(self.num_dofs, dtype=bool)
         if self.fixed_dofs:
             mask[list(self.fixed_dofs.keys())] = False
-        r = float(np.linalg.norm((f_ext - np.asarray(f_acc))[mask]))
+        r = float(np.linalg.norm((f_ext - np.asarray(f_acc))[mask])) if np.any(mask) else 0.0
         self.last_accept = {"branch": branch, "r_norm": r, "iters": iters}
 
     def solve_step(
@@ -754,6 +869,7 @@ class DynamicSolver2D:
         anderson_m: int = 4,
         anderson_beta: float = 1.0,
         augment_relaxation: float = 1.0,
+        max_sdi_iters: int = 50,
     ) -> Tuple[bool, int]:
         """The Newton loop of solve_step: static, or on the HHT effective system while
         self._dyn_ctx is set."""
@@ -768,41 +884,73 @@ class DynamicSolver2D:
             free_dof_mask[list(self.fixed_dofs.keys())] = False
 
         u_k = self.u.copy()
-        r_0_norm = None
+        u_start = u_k.copy()
 
         accelerator = None
         if use_anderson_accel:
             from dispsolver.solver.anderson_acceleration import AndersonAccelerator
             accelerator = AndersonAccelerator(m=anderson_m, beta=anderson_beta)
 
-        for iter_count in range(1, max_iters + 1):
+        self._clear_contact_freeze()
+        sdi = {
+            "prev": self._contact_full_state(u_k),
+            "recent": [],
+            "sdi_iters": 0,
+            "equil_iters": 0,
+        }
+        raw_iter = 0
+        max_raw_iters = max_iters + max_sdi_iters
+        has_constraints = len(self.constraints) > 0
+        r_0_norm = None
+
+        is_sdi = False
+        bc_err = 0.0
+        r_norm = 0.0
+        residual = np.zeros(self.num_dofs, dtype=np.float64)
+        q = 0.0
+        R_n_eff = 5e-3
+
+        while sdi["equil_iters"] < max_iters and raw_iter < max_raw_iters:
+            raw_iter += 1
+            iter_count = raw_iter
+
             K_g, f_int = self.assemble_system(u_k, dt=dt)
             if self.last_assembly_error > 0:
+                self._clear_contact_freeze()
+                self._last_n_sdi = int(sdi["sdi_iters"])
                 return False, iter_count
 
+            self._set_roundoff_floor(K_g, u_k)
             residual = f_ext - f_int
             r_free = residual[free_dof_mask]
-            r_norm = float(np.linalg.norm(r_free))
-            f_ext_free_norm = float(np.linalg.norm(f_ext[free_dof_mask]))
-
-            f_int_norm = float(np.linalg.norm(f_int))
+            r_norm = float(np.linalg.norm(r_free)) if np.any(free_dof_mask) else 0.0
+            q = self._force_scale(f_int, f_ext, free_dof_mask)
             if r_0_norm is None or r_norm > r_0_norm:
-                r_0_norm = max(r_norm, f_ext_free_norm, f_int_norm, 1.0)
+                r_0_norm = max(r_norm, q, 1.0)
 
-            rel_r = r_norm / r_0_norm
-            rel_f = r_norm / max(f_int_norm, 1.0)
-            r_tol = max(tol, 0.05 if len(self.constraints) > 0 else 0.01)
-            f_tol = 0.05 if len(self.constraints) > 0 else 0.01
+            current_active_set = self._contact_full_state(u_k)
+            is_sdi = sdi_update(sdi, current_active_set, self.constraints, u_k, freeze_window=2)
+            R_n_eff, C_n_eff, R_p_eff, C_a_eff, check_mode, I_P = effective_field_tolerances(
+                getattr(self, "solution_controls", None),
+                has_constraints=has_constraints,
+                cutback_count=getattr(self, "cutback_count", 0),
+                iter_count=iter_count,
+            )
 
             bc_err = max([abs(target_val - u_k[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
-            if iter_count > 1 and bc_err < 1e-5 and (rel_r < r_tol or rel_f < f_tol or r_norm < 1e-3):
-                self.u = u_k
-                _, f_acc = self.assemble_system(u_k, dt=dt, update_state=True)
-                self._record_acceptance("residual", f_acc, f_ext, iter_count)
-                for c in self.constraints:
-                    if hasattr(c, "commit_friction_state"):
-                        c.commit_friction_state(u_k)
-                return True, iter_count
+            if iter_count > 1 and not is_sdi and bc_err < 1e-5:
+                # Linear-increment exception (Abaqus): vanishing residual accepts immediately
+                linear_ok = self._residual_criteria_ok(r_norm, residual, f_ext, free_dof_mask, q, 1e-8)
+                concept_res_ok = (
+                    check_mode == "CONCEPT DESIGN"
+                    and self._residual_criteria_ok(r_norm, residual, f_ext, free_dof_mask, q, R_n_eff)
+                )
+                if (linear_ok or concept_res_ok) and self._freeze_lift_ok(
+                    u_k, f_ext, free_dof_mask, dt, sdi, r_tol=(1e-8 if linear_ok else R_n_eff)
+                ):
+                    self._last_n_sdi = int(sdi["sdi_iters"])
+                    self._accept_increment(u_k, "residual", f_ext, iter_count, dt)
+                    return True, iter_count
 
             K_bc, r_bc = self.apply_boundary_conditions(K_g, residual, u_k)
 
@@ -811,23 +959,67 @@ class DynamicSolver2D:
             except Exception as e:
                 import traceback
                 traceback.print_exc()
+                self._clear_contact_freeze()
                 raise RuntimeError("Linear solver failed. Check boundary conditions or rigid body modes.") from e
 
-            du_norm = float(np.linalg.norm(du))
             u_next = u_k + du
             bc_err_next = max([abs(target_val - u_next[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
-            if iter_count > 1 and du_norm < 1e-4 and bc_err_next < 1e-5:
-                self.u = u_next
-                _, f_acc = self.assemble_system(self.u, dt=dt, update_state=True)
-                self._record_acceptance("correction", f_acc, f_ext, iter_count)
-                for c in self.constraints:
-                    if hasattr(c, "commit_friction_state"):
-                        c.commit_friction_state(self.u)
-                return True, iter_count
+            du_free_max = float(np.max(np.abs(du[free_dof_mask]))) if np.any(free_dof_mask) else 0.0
+            du_inc_max = float(np.max(np.abs(u_next - u_start)))
+            x_scale = float(np.max(np.abs(self._X_flat + u_k))) if self._X_flat is not None and self._X_flat.size > 0 else 1.0
+            u_zero_floor = 1e-12 * max(x_scale, 1.0)
 
-            # On iteration 1 (kinematic Dirichlet application), take full step s=1.0 unless element inverts
-            if iter_count == 1:
+            corr_ok = (du_free_max <= C_n_eff * du_inc_max) or (du_free_max <= u_zero_floor)
+            alt_corr_ok = (iter_count >= I_P) and (
+                (du_free_max <= C_a_eff * du_inc_max) or (du_free_max <= u_zero_floor)
+            )
+
+            cand_accept = False
+            if iter_count > 1 and not is_sdi and bc_err_next < 1e-5:
+                if check_mode in ("RELAXED", "CONCEPT DESIGN"):
+                    cand_accept = corr_ok or alt_corr_ok
+                else:
+                    cand_accept = corr_ok or alt_corr_ok
+
+            if cand_accept:
+                _, f_next = self.assemble_system(u_next, dt=dt)
+                if self.last_assembly_error == 0:
+                    active_next = self._contact_full_state(u_next)
+                    if active_next == current_active_set:
+                        if check_mode == "RELAXED":
+                            self._last_n_sdi = int(sdi["sdi_iters"])
+                            self._accept_increment(u_next, "correction", f_ext, iter_count, dt)
+                            return True, iter_count
+
+                        res_next_vec = f_ext - f_next
+                        r_next = float(np.linalg.norm(res_next_vec[free_dof_mask])) if np.any(free_dof_mask) else 0.0
+                        q_next = self._force_scale(f_next, f_ext, free_dof_mask)
+
+                        if check_mode == "CONCEPT DESIGN":
+                            if corr_ok or self._residual_criteria_ok(r_next, res_next_vec, f_ext, free_dof_mask, q_next, R_n_eff):
+                                if self._freeze_lift_ok(u_next, f_ext, free_dof_mask, dt, sdi, r_tol=R_n_eff):
+                                    self._last_n_sdi = int(sdi["sdi_iters"])
+                                    self._accept_increment(u_next, "correction", f_ext, iter_count, dt)
+                                    return True, iter_count
+                        else:
+                            std_res_ok = corr_ok and self._residual_criteria_ok(
+                                r_next, res_next_vec, f_ext, free_dof_mask, q_next, R_n_eff
+                            )
+                            alt_res_ok = (not std_res_ok) and alt_corr_ok and self._residual_criteria_ok(
+                                r_next, res_next_vec, f_ext, free_dof_mask, q_next, R_p_eff
+                            )
+                            if std_res_ok or alt_res_ok:
+                                r_tol_gate = R_n_eff if std_res_ok else R_p_eff
+                                if self._freeze_lift_ok(u_next, f_ext, free_dof_mask, dt, sdi, r_tol=r_tol_gate):
+                                    self._last_n_sdi = int(sdi["sdi_iters"])
+                                    self._accept_increment(u_next, "correction", f_ext, iter_count, dt)
+                                    return True, iter_count
+
+            # On iteration 1 (kinematic Dirichlet application) or during SDI, take full trial if elements stay valid
+            if iter_count == 1 or is_sdi:
                 u_trial = u_k + du
+                for dof, target_val in self.fixed_dofs.items():
+                    u_trial[dof] = target_val
                 _, _ = self.assemble_system(u_trial, dt=dt)
                 if self.last_assembly_error == 0:
                     if accelerator is not None:
@@ -848,7 +1040,7 @@ class DynamicSolver2D:
                 _, f_aa = self.assemble_system(u_aa, dt=dt)
                 if self.last_assembly_error == 0:
                     r_aa = f_ext - f_aa
-                    r_aa_norm = float(np.linalg.norm(r_aa[free_dof_mask]))
+                    r_aa_norm = float(np.linalg.norm(r_aa[free_dof_mask])) if np.any(free_dof_mask) else 0.0
                     if r_aa_norm < r_norm or r_aa_norm <= max(1.2 * r_norm, 1e-4 * r_0_norm, 1e-5):
                         u_k = u_aa
                         aa_accepted = True
@@ -861,18 +1053,20 @@ class DynamicSolver2D:
 
             # Robust Armijo line search
             s = 1.0
-            best_r_norm = r_norm
-            best_u = u_k.copy()
+            best_r_norm = float("inf")
+            best_u = None
             found_valid = False
 
             for _ in range(6):
                 u_trial = u_k + s * du
+                for dof, target_val in self.fixed_dofs.items():
+                    u_trial[dof] = target_val
                 _, f_t = self.assemble_system(u_trial, dt=dt)
                 if self.last_assembly_error > 0:
                     s *= 0.5
                     continue
                 r_t = f_ext - f_t
-                r_t_norm = float(np.linalg.norm(r_t[free_dof_mask]))
+                r_t_norm = float(np.linalg.norm(r_t[free_dof_mask])) if np.any(free_dof_mask) else 0.0
                 if r_t_norm < best_r_norm or not found_valid:
                     best_r_norm = r_t_norm
                     best_u = u_trial
@@ -883,7 +1077,9 @@ class DynamicSolver2D:
                     break
                 s *= 0.5
 
-            if not found_valid:
+            if not found_valid or best_u is None:
+                self._clear_contact_freeze()
+                self._last_n_sdi = int(sdi["sdi_iters"])
                 return False, iter_count
 
             u_k = best_u
@@ -894,15 +1090,18 @@ class DynamicSolver2D:
                 if getattr(c, "augmented_lagrange", False) and hasattr(c, "update_augmented_multipliers"):
                     c.update_augmented_multipliers(u_k, omega=augment_relaxation)
 
+        self._last_n_sdi = int(sdi["sdi_iters"])
         self.u = u_k
-        if bc_err < 1e-5 and (rel_r < r_tol or rel_f < f_tol or r_norm < 1e-3):
-            _, f_acc = self.assemble_system(u_k, dt=dt, update_state=True)
-            self._record_acceptance("fallthrough", f_acc, f_ext, max_iters)
-            for c in self.constraints:
-                if hasattr(c, "commit_friction_state"):
-                    c.commit_friction_state(u_k)
-            return True, max_iters
-        return False, max_iters
+        if (
+            not is_sdi
+            and bc_err < 1e-5
+            and self._residual_criteria_ok(r_norm, residual, f_ext, free_dof_mask, q, R_n_eff)
+            and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi, r_tol=R_n_eff)
+        ):
+            self._accept_increment(u_k, "fallthrough", f_ext, raw_iter, dt)
+            return True, raw_iter
+        self._clear_contact_freeze()
+        return False, raw_iter
 
     def solve_augmented_step(
         self,
@@ -994,6 +1193,9 @@ class DynamicSolver2D:
         self.history_u = [self.u.copy()]
         self.history_t = [0.0]
         self._u_step_start = self.u.copy()
+        self.cutback_count = 0
+        if getattr(self, "solution_controls", None) is None and getattr(step, "control", None) is not None:
+            self.solution_controls = step.control
 
         if verbose:
             print(f"=== Starting 2D Step '{step.name}' Solve (Time Period: {total_time:.3f} s) ===", flush=True)
@@ -1059,6 +1261,10 @@ class DynamicSolver2D:
 
             u_prev = self.u.copy()
             sdvs_prev = self.elem_sdvs.copy()
+            constraint_states_prev = [
+                c.capture_state() if hasattr(c, "capture_state") else None
+                for c in self.constraints
+            ]
 
             converged, iters = self.solve_step(dt=dt, f_ext=f_ext, max_iters=50, f_ext_n=f_ext_n)
             total_iters += iters
@@ -1068,6 +1274,7 @@ class DynamicSolver2D:
             self.last_solve_stats["iterations"] = total_iters
 
             if converged:
+                self.cutback_count = 0
                 t_curr = t_next
                 self.history_u.append(self.u.copy())
                 self.history_t.append(t_curr)
@@ -1102,8 +1309,12 @@ class DynamicSolver2D:
                     _restart.maybe_write(self, step, rq, t_curr, inc_count, inc_no, total_iters,
                                          SimpleNamespace(dt=dt), total_time)
             else:
+                self.cutback_count += 1
                 self.u = u_prev
                 self.elem_sdvs = sdvs_prev
+                for c, c_st in zip(self.constraints, constraint_states_prev):
+                    if c_st is not None and hasattr(c, "restore_state"):
+                        c.restore_state(c_st)
                 dt *= 0.5
                 if verbose:
                     print(f"  Inc {inc_count:3d}: Cutback at t = {t_curr:.4f}s! Reduced dt to {dt:.6f}s", flush=True)

@@ -310,7 +310,7 @@ class ElementCatalog:
         notes = [n for n in (desc.substitution_note, note) if n]
         if k_inc is not None and nu > 0.48:
             k = k_inc
-        elif nu > 0.48:
+        elif nu > 0.48 and not desc.is_hybrid:
             # Abaqus *DIAGNOSTICS NONHYBRID INCOMPRESSIBLE (6.13): warning above 0.48, error above 0.495
             # for a non-hybrid element. This catalog has no hybrid alternative for the element, so say so.
             # Both levels warn here (an error would stop decks that run today); the text says which.

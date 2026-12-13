@@ -499,6 +499,7 @@ class DeformableSurfaceContactConstraint3D:
 
     def capture_state(self) -> dict:
         """Capture internal contact/friction states for rollback on increment cutback."""
+        fan = getattr(self, "frozen_active_nodes", None)
         return {
             "_lam": self._lam.copy() if hasattr(self, "_lam") and self._lam is not None else None,
             "_gate_active": self._gate_active.copy() if hasattr(self, "_gate_active") and self._gate_active is not None else None,
@@ -506,6 +507,7 @@ class DeformableSurfaceContactConstraint3D:
             "_anchor_eta": self._anchor_eta.copy() if hasattr(self, "_anchor_eta") and self._anchor_eta is not None else None,
             "_anchor_face": dict(getattr(self, "_anchor_face", {})),
             "pairs": list(self.pairs),
+            "frozen_active_nodes": set(fan) if fan is not None else None,
         }
 
     def restore_state(self, state: dict) -> None:
@@ -524,6 +526,9 @@ class DeformableSurfaceContactConstraint3D:
             self._anchor_face = dict(state["_anchor_face"])
         if state.get("pairs") is not None:
             self.pairs = list(state["pairs"])
+        if "frozen_active_nodes" in state:
+            fan = state["frozen_active_nodes"]
+            self.frozen_active_nodes = set(fan) if fan is not None else None
 
     def assemble(self, u: np.ndarray) -> Tuple[np.ndarray, Tuple[np.ndarray, np.ndarray, np.ndarray], Dict[str, float]]:
         n_dof = len(u)

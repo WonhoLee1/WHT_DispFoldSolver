@@ -84,3 +84,19 @@ def scatter_f_int_2d(f_elems: np.ndarray, elem_conn: np.ndarray, f_int_global: n
             if n >= 0:
                 f_int_global[2 * n + 0] += f_elems[e, 2 * i + 0]
                 f_int_global[2 * n + 1] += f_elems[e, 2 * i + 1]
+
+
+@njit(fastmath=True)
+def scatter_f_node_mag_2d(f_elems: np.ndarray, elem_conn: np.ndarray, f_node_mag: np.ndarray):
+    """Accumulate per-node Euclidean internal force magnitudes ||f^e_{int,n}||_2."""
+    n_elems = elem_conn.shape[0]
+    n_nodes = elem_conn.shape[1]
+    for e in range(n_elems):
+        nodes_e = elem_conn[e]
+        for i in range(n_nodes):
+            n = nodes_e[i]
+            if n >= 0:
+                fx = f_elems[e, 2 * i + 0]
+                fy = f_elems[e, 2 * i + 1]
+                f_node_mag[n] += np.sqrt(fx * fx + fy * fy)
+

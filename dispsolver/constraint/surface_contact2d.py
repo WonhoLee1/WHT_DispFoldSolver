@@ -227,3 +227,22 @@ class SurfaceContactConstraint2D:
                 self._lam[nid] += relaxation * self.penalty_stiffness * (-gap)
             else:
                 self._lam[nid] = 0.0
+
+    def capture_state(self) -> Dict[str, Any]:
+        """Capture internal multiplier and freeze state for rollback/restart."""
+        fan = getattr(self, "frozen_active_nodes", None)
+        return {
+            "_lam": {k: float(v) for k, v in self._lam.items()},
+            "frozen_active_nodes": set(fan) if fan is not None else None,
+        }
+
+    def restore_state(self, state: Dict[str, Any]) -> None:
+        """Restore internal multiplier and freeze state."""
+        if not isinstance(state, dict):
+            return
+        if state.get("_lam") is not None:
+            self._lam = {k: float(v) for k, v in state["_lam"].items()}
+        if "frozen_active_nodes" in state:
+            fan = state["frozen_active_nodes"]
+            self.frozen_active_nodes = set(fan) if fan is not None else None
+

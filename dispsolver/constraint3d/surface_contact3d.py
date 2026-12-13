@@ -740,3 +740,30 @@ class SurfaceContactConstraint3D:
             if p > 0.0 and -gap > max_penetration:
                 max_penetration = -gap
         return {"max_penetration": max_penetration, "max_lambda_change": max_lambda_change}
+
+    def capture_state(self) -> Dict[str, Any]:
+        """Capture multipliers, gate, gap history, friction anchors, and freeze state."""
+        fan = getattr(self, "frozen_active_nodes", None)
+        return {
+            "_lam": {k: float(v) for k, v in self._lam.items()},
+            "_gate_active": {k: bool(v) for k, v in self._gate_active.items()},
+            "_prev_gap": {k: float(v) for k, v in self._prev_gap.items()},
+            "_anchor": {k: np.array(v, dtype=np.float64, copy=True) for k, v in self._anchor.items()},
+            "frozen_active_nodes": set(fan) if fan is not None else None,
+        }
+
+    def restore_state(self, state: Dict[str, Any]) -> None:
+        """Restore multipliers, gate, gap history, friction anchors, and freeze state."""
+        if not isinstance(state, dict):
+            return
+        if state.get("_lam") is not None:
+            self._lam = {k: float(v) for k, v in state["_lam"].items()}
+        if state.get("_gate_active") is not None:
+            self._gate_active = {k: bool(v) for k, v in state["_gate_active"].items()}
+        if state.get("_prev_gap") is not None:
+            self._prev_gap = {k: float(v) for k, v in state["_prev_gap"].items()}
+        if state.get("_anchor") is not None:
+            self._anchor = {k: np.array(v, dtype=np.float64, copy=True) for k, v in state["_anchor"].items()}
+        if "frozen_active_nodes" in state:
+            fan = state["frozen_active_nodes"]
+            self.frozen_active_nodes = set(fan) if fan is not None else None

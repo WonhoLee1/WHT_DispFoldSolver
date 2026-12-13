@@ -383,3 +383,32 @@ class DeformableSurfaceContactConstraint2D:
             "total_tangential_force": total_ft,
         }
         return K_c, f_c, stats
+
+    def capture_state(self) -> Dict[str, Any]:
+        """Capture internal friction, multiplier, and gate state for rollback/restart."""
+        fan = getattr(self, "frozen_active_nodes", None)
+        return {
+            "_elastic_slip": {k: float(v) for k, v in self._elastic_slip.items()},
+            "_u_inc_start": self._u_inc_start.copy() if self._u_inc_start is not None else None,
+            "_gate_active": {k: bool(v) for k, v in self._gate_active.items()},
+            "_lam": {k: float(v) for k, v in self._lam.items()},
+            "frozen_active_nodes": set(fan) if fan is not None else None,
+        }
+
+    def restore_state(self, state: Dict[str, Any]) -> None:
+        """Restore internal friction, multiplier, and gate state."""
+        if not isinstance(state, dict):
+            return
+        if state.get("_elastic_slip") is not None:
+            self._elastic_slip = {k: float(v) for k, v in state["_elastic_slip"].items()}
+        if "_u_inc_start" in state:
+            u_st = state["_u_inc_start"]
+            self._u_inc_start = u_st.copy() if u_st is not None else None
+        if state.get("_gate_active") is not None:
+            self._gate_active = {k: bool(v) for k, v in state["_gate_active"].items()}
+        if state.get("_lam") is not None:
+            self._lam = {k: float(v) for k, v in state["_lam"].items()}
+        if "frozen_active_nodes" in state:
+            fan = state["frozen_active_nodes"]
+            self.frozen_active_nodes = set(fan) if fan is not None else None
+

@@ -633,3 +633,61 @@ class DualMortarContactConstraint2D:
                 max_penetration = g
 
         return {"max_penetration": max_penetration, "max_lambda_change": max_lambda_change}
+
+    def capture_state(self) -> Dict[str, Any]:
+        """Capture internal contact multiplier and segment state for rollback/restart."""
+        fan = getattr(self, "frozen_active_nodes", None)
+        segs_copy = [
+            {
+                "slave_seg_idx": int(seg["slave_seg_idx"]),
+                "master_seg": tuple(seg["master_seg"]),
+                "quad_points": [
+                    {
+                        "w": float(qp["w"]),
+                        "xi_s": float(qp["xi_s"]),
+                        "xi_m": float(qp["xi_m"]),
+                        "n": np.array(qp["n"], dtype=np.float64, copy=True),
+                    }
+                    for qp in seg["quad_points"]
+                ],
+            }
+            for seg in self.segments
+        ]
+        return {
+            "_lam": {k: float(v) for k, v in self._lam.items()},
+            "segments": segs_copy,
+            "frozen_active_nodes": set(fan) if fan is not None else None,
+        }
+
+    def restore_state(self, state: Dict[str, Any]) -> None:
+        """Restore internal contact multiplier and segment state."""
+        if not isinstance(state, dict):
+            return
+        if state.get("_lam") is not None:
+            self._lam = {k: float(v) for k, v in state["_lam"].items()}
+        if state.get("segments") is not None:
+            self.segments = [
+                {
+                    "slave_seg_idx": int(seg["slave_seg_idx"]),
+                    "master_seg": tuple(seg["master_seg"]),
+                    "quad_points": [
+                        {
+                            "w": float(qp["w"]),
+                            "xi_s": float(qp["xi_s"]),
+                            "xi_m": float(qp["xi_m"]),
+                            "n": np.array(qp["n"], dtype=np.float64, copy=True),
+                        }
+                        for qp in seg["quad_points"]
+                    ],
+                }
+                for seg in state["segments"]
+            ]
+            self._segments_touching_node = {}
+            for seg in self.segments:
+                s_nodes = self.slave_segments[seg["slave_seg_idx"]]
+                for nid in s_nodes:
+                    self._segments_touching_node.setdefault(nid, []).append(seg)
+        if "frozen_active_nodes" in state:
+            fan = state["frozen_active_nodes"]
+            self.frozen_active_nodes = set(fan) if fan is not None else None
+

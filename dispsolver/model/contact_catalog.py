@@ -131,6 +131,23 @@ def catalog_class_paths() -> frozenset:
     return frozenset(v[0] for v in _TABLE.values())
 
 
+def verify_state_contract() -> list[str]:
+    """Verify every class in ContactCatalog implements capture_state and restore_state.
+
+    Returns
+    -------
+    list[str]
+        Class paths missing callable ``capture_state`` or ``restore_state`` (empty if compliant).
+    """
+    missing: list[str] = []
+    for cp in sorted(catalog_class_paths()):
+        mod_name, _, cls_name = cp.rpartition(".")
+        cls = getattr(importlib.import_module(mod_name), cls_name)
+        if not (callable(getattr(cls, "capture_state", None)) and callable(getattr(cls, "restore_state", None))):
+            missing.append(cp)
+    return missing
+
+
 def catalog_keys():
     return tuple(_TABLE.keys())
 
