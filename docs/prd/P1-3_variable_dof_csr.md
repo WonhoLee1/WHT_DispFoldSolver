@@ -6,7 +6,7 @@
 - **도메인 어휘**: [GLOSSARY.md](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/GLOSSARY.md)
 - **슬라이스 전략**: `Expand–Contract` (전역 DOF 인덱싱 파급으로 인한 무중단 이관 예외 적용)
 - **Seam 합의 상태**: `승인 (2026-12-13)` (`S1~S5` 사전 합의 완료)
-- **상태**: `구현·검증 완료 (2026-12-13) — 커밋 대기 (사용자 승인 필요), 열린 항목은 §8.4`
+- **상태**: `완료 (2026-12-13) — 커밋 6e145c8, 열린 항목은 §8.5`
 
 ---
 
@@ -82,16 +82,16 @@
 | **T3** | `Migrate` | `T1, T2` | `DynamicSolver2D`에 `DofMap` 연동(솔리드 fast-path 보존) + 2D `Coupling`의 `UR3` 레버암 운동학·접선 구현 → Python API/`.inp` 양 경로로 2D RP `UR3`/`CM3` e2e 풀기 | `S3` | `Green` |
 | **T4** | `Migrate` | `T1, T3` | `EquationConstraint` `DofMap` 전환 + `convergence.py`의 물리 필드 마스크 분리(힘/모멘트/열) 적용 | `S4, S5` | `Green` |
 | **T5** | `Migrate` | `T1, T2` | `DynamicSolver3D`에 `DofMap` 호환 배선(3D 솔리드 fast-path 0% 오버헤드 보존, 비활성 DOF 거부 및 `convergence.py` 연동 통일) | `S1, S2, S5` | `Green` |
-| **T6** | `Contract & Gate 4` | `T3, T4, T5` | 과도기 고정-스트라이드 분기 제거, 2축 `code-review`(Standards vs Spec) 및 리팩터링, 전체 회귀 A/B 비교 및 Anti-Mocking 2차 검증, `MASTER_PLAN.md §5` 갱신 | `S1..S5` | `Green (부분)` — 과도기 `dof_map=None` 분기 2곳은 의도적으로 유지(§8.4) |
+| **T6** | `Contract & Gate 4` | `T3, T4, T5` | 과도기 고정-스트라이드 분기 제거, 2축 `code-review`(Standards vs Spec) 및 리팩터링, 전체 회귀 A/B 비교 및 Anti-Mocking 2차 검증, `MASTER_PLAN.md §5` 갱신 | `S1..S5` | `Green (부분)` — 과도기 `dof_map=None` 분기 2곳은 의도적으로 유지(§8.5) |
 
 ---
 
 ## 7. 완료 기준 & Gate 4 체크리스트
 
 - [x] **Gate 2**: 사용자와 `§5` 시임 표(`S1`–`S5`) 사전 합의 완료 (2026-12-13 승인)
-- [x] **Gate 3**: `T1`–`T5` 전 슬라이스 Red 선행(실패 확인) → 최소 Green 순서 준수 — **단, `T1`–`T5`의 Red 선행 기록은 이전 세션 작업분이라 본 세션에서 재현하지 못했다(미확인).** 본 세션(`T6`) 추가분은 모두 Red 실패를 직접 확인한 뒤 수정했다(§8.2).
+- [x] **Gate 3**: `T1`–`T5` 전 슬라이스 Red 선행(실패 확인) → 최소 Green 순서 준수 — **단, `T1`–`T5`의 Red 선행 기록은 이전 세션 작업분이라 본 세션에서 재현하지 못했다(미확인).** 본 세션(`T6`) 추가분은 모두 Red 실패를 직접 확인한 뒤 수정했다(§8.3).
 - [x] **Gate 4 (Standards 축)**: [`GEMINI.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/GEMINI.md) / [`LESSONS_LEARNED.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/LESSONS_LEARNED.md) 8대 안티패턴 및 코드 스멜 점검 완료 — diff 스캔에서 mock/skip/xfail/TODO 0건, 수정 `.py/.md` BOM 0건, 시드 고정 난수 1건(FD 접선 테스트의 `default_rng(3)` 섭동, 정당). Opus 코드리뷰(A1–A8)는 A5 기각·나머지 반영. **독립 verifier 에이전트 리뷰는 수행하지 않았다**(사용자 지시 없이 에이전트를 띄우지 않는 규칙) — 자체 점검 + Opus 자문까지가 본 기록의 범위.
-- [x] **Gate 4 (Spec 축)**: `R1`–`R7` 구현 및 `§4 비범위` 준수 확인 — **`R6`은 부분 충족**(3D 혼합 경로에서 절점 국소 정규화 `check_local_nodal=False`, §8.4). `R1`–`R5`, `R7`은 §8.1 실측으로 충족.
+- [x] **Gate 4 (Spec 축)**: `R1`–`R7` 구현 및 `§4 비범위` 준수 확인 — **`R6`은 부분 충족**(3D 혼합 경로에서 절점 국소 정규화 `check_local_nodal=False`, §8.5). `R1`–`R5`, `R7`은 §8.1 실측으로 충족.
 - [x] **Gate 4 (리팩터링)**: `T6` 정리 후 `S1`–`S5` 테스트 Green 유지 — 본 세션은 테스트 추가만 했고 기존 단언을 약화하지 않았다. 이전 세션 편집분은 테스트 파일이 미추적이라 diff 대조 불가(미확인).
 - [x] **Gate 4 (2차 독립 검증)**: Batch A(`63+`) → **63**, Batch B(3D `P1-1` 기존 1건 외 0 new fail) → **신규 실패 0**, Batch C(`101+`) → **101**, `tests/inp_corpus/` → **113 PASSED** (전부 최종 전체 스위트 로그에서 직접 집계, §8.1)
 - [x] **문서 동기화**: 아래 `§8` 기록 및 [`MASTER_PLAN.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/MASTER_PLAN.md) 대시보드·로드맵·`§5` 로그 갱신
@@ -102,12 +102,12 @@
 
 > 기록 원칙: 이 절의 수치는 2026-12-13 본 세션에서 **직접 재실행해 읽은 값**만 적는다. 재현하지 못한 것은 "미확인"으로 표기한다.
 
-### 8.1 최종 실측 (작업 트리, 커밋 전)
+### 8.1 최종 실측 (커밋 `6e145c8` 직전 작업 트리)
 
 | 항목 | 결과 |
 |---|---|
 | P1-3 전용 `tests/test_p1_3_variable_dof_csr.py` | 함수 30개 / 파라미터 포함 **44 케이스 전부 PASSED** (시임별 함수 수: S1 6, S2 4, S3 6, S4 2, S5 12) |
-| `tests/test_nodal_transform.py` | 5 PASSED (`test_2d_slanted_roller_bc_physics` 포함 — HEAD 5 passed, 아래 §8.2의 회귀를 수정한 뒤 복구) |
+| `tests/test_nodal_transform.py` | 5 PASSED (`test_2d_slanted_roller_bc_physics` 포함 — HEAD 5 passed, 아래 §8.3의 회귀를 수정한 뒤 복구) |
 | 전체 `python -m pytest tests/ -p no:randomly` | **2137 passed, 21 failed, 24 skipped, 26 xfailed** (2663.55 s) |
 | Batch A (5개 파일) | **63 passed, 0 failed** |
 | Batch C (8개 파일) | **101 passed, 0 failed** |

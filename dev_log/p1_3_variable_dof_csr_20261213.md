@@ -2,7 +2,7 @@
 
 - PRD: [docs/prd/P1-3_variable_dof_csr.md](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/docs/prd/P1-3_variable_dof_csr.md) (실측·열린 항목은 §8)
 - 인수인계 원문: [handoff_P1-3_T6_20261213.md](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/dev_log/handoff_P1-3_T6_20261213.md)
-- 상태: **구현·검증 완료, 커밋 전.** 커밋은 사용자 승인 후에만.
+- 상태: **완료 — 커밋 `6e145c8`** (사용자 승인 후 커밋, 푸시는 하지 않음).
 - 기록 원칙: 아래 수치는 본 세션에서 직접 재실행해 읽은 값. 재현하지 못한 것은 "미확인".
 
 ## 1. 무엇이 바뀌었나
