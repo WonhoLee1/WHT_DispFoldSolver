@@ -25,6 +25,17 @@ Element JIT Strategy: Use `--elem_jit jax` for R&D/prototyping (AutoDiff), and s
 
 ---
 
+# 📋 [필독/절대엄수] MASTER_PLAN.md 기반 진행·평가·변경 누적 관리 규칙
+> **단일 정본 마스터플랜 필독**: 모든 새 세션·설계·구현·우선순위 판단 전 반드시 루트의 [`MASTER_PLAN.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/MASTER_PLAN.md)를 확인하여 현재 6대 축 수행 상태, 진행 수준(%), 활성 우선순위(`P0~P5`), 직전 평가 및 미해결 회귀를 파악해야 한다.
+>
+> **누적 갱신 의무 (Mandatory Master Plan Tracking)**:
+> 1. **수행 상태 & 진행 수준 갱신**: 워크 아이템(`P0-1` ~ `P5-2`)의 착수·진행·완료·차단(`BLOCKED`)·회귀(`REGRESSED`) 발생 시 `MASTER_PLAN.md`의 상태 표와 6대 축 진행 수준(%)을 즉시 최신화한다.
+> 2. **실측 기반 객관적 평가**: 진행률과 평가 등급은 추정이나 희망 사항을 금지하며, 반드시 실제 코드 배선 확인 및 직접 실행한 `pytest`/벤치마크 실측 수치와 커밋 해시를 근거로 기록한다(Anti-Mocking 준수).
+> 3. **계획 수정·변경 누적 보존 (삭제 금지)**: 우선순위 조정, 범위 추가/축소, 기존 설계 철회·변경 시 과거 항목을 조용히 지우지 말고 취소선(`~~...~~`) 또는 상태 변경과 함께 §5 **누적 변경·평가 이력 로그(Change & Evaluation Log)**에 날짜·사유·변경 전후를 영구 누적 기록한다.
+> 4. **역할 분리**: 수치역학 결함·원인 분석·안티패턴 교훈은 [`LESSONS_LEARNED.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/LESSONS_LEARNED.md)에, 프로젝트 전체의 **수행 상태·진행 수준·평가·계획·수정 변경**은 [`MASTER_PLAN.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/MASTER_PLAN.md)에 단일 소스로 누적한다.
+
+---
+
 # 🚀 Contact Mechanics & Abaqus Python API Parity (Canonical Reference)
 > **최신 릴리즈 명세서**: [`release_notes_contact.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/release_notes_contact.md) (지속 업데이트 및 최신 유지 필수)  
 > **핵심 기능**:
@@ -39,6 +50,7 @@ Element JIT Strategy: Use `--elem_jit jax` for R&D/prototyping (AutoDiff), and s
 # 📦 릴리즈 및 영역별 분석 인덱스 (단일 소스 — 본 파일만 수정할 것)
 > opencode 로컬 설정(루트 `AGENTS.md`)은 본 섹션을 참조한다. 내용은 여기에만 쓴다.
 
+- **프로젝트 마스터플랜 (진행·평가·우선순위·변경 누적 단일 정본, 필독/절대엄수)**: [`MASTER_PLAN.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/MASTER_PLAN.md) (6대 축 수행 상태, 진행 수준, 객관적 평가, `P0~P5` 실행 계획 및 누적 변경 이력 관리)
 - **누적 교훈 및 안티패턴 종합 문서 (필독/절대엄수)**: [`LESSONS_LEARNED.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/LESSONS_LEARNED.md) (모든 수치해석 교훈 누적 기록 단일 소스, 기적발된 8대 결함 및 수치적 실수 재발 절대 금지)
 
 
