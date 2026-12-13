@@ -33,6 +33,7 @@ Element JIT Strategy: Use `--elem_jit jax` for R&D/prototyping (AutoDiff), and s
 > 2. **실측 기반 객관적 평가**: 진행률과 평가 등급은 추정이나 희망 사항을 금지하며, 반드시 실제 코드 배선 확인 및 직접 실행한 `pytest`/벤치마크 실측 수치와 커밋 해시를 근거로 기록한다(Anti-Mocking 준수).
 > 3. **계획 수정·변경 누적 보존 (삭제 금지)**: 우선순위 조정, 범위 추가/축소, 기존 설계 철회·변경 시 과거 항목을 조용히 지우지 말고 취소선(`~~...~~`) 또는 상태 변경과 함께 §5 **누적 변경·평가 이력 로그(Change & Evaluation Log)**에 날짜·사유·변경 전후를 영구 누적 기록한다.
 > 4. **역할 분리**: 수치역학 결함·원인 분석·안티패턴 교훈은 [`LESSONS_LEARNED.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/LESSONS_LEARNED.md)에, 프로젝트 전체의 **수행 상태·진행 수준·평가·계획·수정 변경**은 [`MASTER_PLAN.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/MASTER_PLAN.md)에 단일 소스로 누적한다.
+> 5. **PRD + Seam 사전 합의 + Vertical-Slice TDD 4-Gate 의무 (`P1~P5`)**: 모든 신규 워크 패키지 구현은 [`MASTER_PLAN.md §4.0`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/MASTER_PLAN.md) 4-Gate 수명주기(① [`docs/prd/`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/docs/prd/_TEMPLATE_PRD.md) PRD 작성 및 [`GLOSSARY.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/GLOSSARY.md) 어휘 준수 → ② 패키지별 Deep-Module Seam(포착/누락 범위 및 4대 독립 오라클) 사용자 사전 합의 완료 전 테스트 작성 금지 → ③ 수직 슬라이스 또는 광범위 리팩터 `Expand–Contract` 단위 `Red → 최소 Green` 순환 → ④ 2축 `code-review`[Standards vs Spec]·리팩터링·Anti-Mocking 2차 독립 검증 및 `§5` 갱신)를 따른다. (`.agents/skills/{tdd,codebase-design,code-review,domain-modeling}` 연동)
 
 ---
 
@@ -51,6 +52,7 @@ Element JIT Strategy: Use `--elem_jit jax` for R&D/prototyping (AutoDiff), and s
 > opencode 로컬 설정(루트 `AGENTS.md`)은 본 섹션을 참조한다. 내용은 여기에만 쓴다.
 
 - **프로젝트 마스터플랜 (진행·평가·우선순위·변경 누적 단일 정본, 필독/절대엄수)**: [`MASTER_PLAN.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/MASTER_PLAN.md) (6대 축 수행 상태, 진행 수준, 객관적 평가, `P0~P5` 실행 계획 및 누적 변경 이력 관리)
+- **도메인 어휘집 & 영구 PRD 정본 (`docs/prd/`)**: [`GLOSSARY.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/GLOSSARY.md) (순수 도메인 용어 정본) · [`_TEMPLATE_PRD.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/docs/prd/_TEMPLATE_PRD.md) (패키지 PRD 템플릿) · [`P1-3_variable_dof_csr.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/docs/prd/P1-3_variable_dof_csr.md) (첫 정식 PRD 초안)
 - **누적 교훈 및 안티패턴 종합 문서 (필독/절대엄수)**: [`LESSONS_LEARNED.md`](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/LESSONS_LEARNED.md) (모든 수치해석 교훈 누적 기록 단일 소스, 기적발된 8대 결함 및 수치적 실수 재발 절대 금지)
 
 
