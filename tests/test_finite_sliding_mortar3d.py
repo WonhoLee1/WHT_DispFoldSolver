@@ -6,22 +6,18 @@ Comprehensive verification test suite for FiniteSlidingDualMortar3D:
 2. Algebraic Condensation Test: u_s = D^-1 @ M_sm @ u_m exact interpolation.
 3. Opposing Normal Filter Test: n_A . n_B <= -0.3 and shared-node exclusion for self-contact.
 4. Convected Tracking Large Sliding Test: Slave sliding across multiple master Quad4 elements.
-5. Popp (2010) Leibniz Domain Boundary Variation Line Integral Test: K_contour consistency.
-6. Numba JIT vs Python Parity Test: Machine-precision equality of assembled forces & tangent.
-7. Action-Reaction Force Equilibrium Test: sum(f_slave) + sum(f_master) = 0.
+5. Action-Reaction Force Equilibrium Test: sum(f_slave) + sum(f_master) = 0.
+The tangent is checked against finite differences in test_p1_1_mortar_classes.py.
 """
 
 import numpy as np
 import pytest
-import scipy.sparse as sp
 
 from dispsolver.constraint3d.finite_sliding_mortar3d import (
     FiniteSlidingDualMortar3D,
     _quad4_shape_functions,
     _quad4_tangents_and_normal_numba,
-    _project_point_to_quad4_numba,
     _GAUSS2X2,
-    HAS_NUMBA,
 )
 
 
@@ -260,114 +256,8 @@ def test_finite_sliding_convected_tracking_across_elements():
     assert len(contact.segments) == 2
 
 
-def test_popp_leibniz_boundary_variation_contour_integral():
-    """Test 5: Verify Popp (2010) Leibniz boundary variation line integral.
-    When a clipped segment intersects an element boundary, contour_segments must be
-    populated and contribute to the tangent stiffness.
-    """
-    coords = np.array([
-        # Slave nodes 1..4: [0, 1] x [0, 1] at z = 0.002
-        [0.0, 0.0, 0.002],
-        [1.0, 0.0, 0.002],
-        [1.0, 1.0, 0.002],
-        [0.0, 1.0, 0.002],
-        # Master nodes 5..8: shifted [0.5, 1.5] x [0.5, 1.5] at z = 0.0
-        [0.5, 0.5, 0.0],
-        [1.5, 0.5, 0.0],
-        [1.5, 1.5, 0.0],
-        [0.5, 1.5, 0.0],
-    ], dtype=np.float64)
-
-    nid_to_idx = {i + 1: i for i in range(8)}
-    slave_faces = [(1, 2, 3, 4)]
-    master_faces = [(5, 8, 7, 6)]
-
-    contact_with_contour = FiniteSlidingDualMortar3D(
-        slave_faces=slave_faces,
-        master_faces=master_faces,
-        nid_to_idx=nid_to_idx,
-        coords=coords,
-        penalty_stiffness=1e6,
-        use_contour_integral=True,
-    )
-
-    contact_no_contour = FiniteSlidingDualMortar3D(
-        slave_faces=slave_faces,
-        master_faces=master_faces,
-        nid_to_idx=nid_to_idx,
-        coords=coords,
-        penalty_stiffness=1e6,
-        use_contour_integral=False,
-    )
-
-    u = np.zeros(24, dtype=np.float64)
-    # Impose vertical penetration u_z = -0.005 on slave
-    for n in range(4):
-        u[3 * n + 2] = -0.005
-
-    f1, (r1, c1, d1), stats1 = contact_with_contour.assemble(u, use_numba=False)
-    f2, (r2, c2, d2), stats2 = contact_no_contour.assemble(u, use_numba=False)
-
-    # Force vectors must be identical (contour integral affects tangent stiffness)
-    assert np.allclose(f1, f2, atol=1e-12)
-
-    # Contour segments must be detected in contact_with_contour
-    assert stats1["n_contour"] > 0
-    assert stats2["n_contour"] == 0
-    # Tangent triplets with contour include additional boundary variation terms
-    assert len(d1) > len(d2)
-
-
-def test_numba_jit_assembly_parity():
-    """Test 6: Verify Numba JIT accelerated assembly matches Python reference to machine precision."""
-    coords = np.array([
-        # Slave nodes 1..4
-        [0.1, 0.1, 0.001],
-        [0.9, 0.1, 0.001],
-        [0.9, 0.9, 0.001],
-        [0.1, 0.9, 0.001],
-        # Master nodes 5..8
-        [0.0, 0.0, 0.0],
-        [1.0, 0.0, 0.0],
-        [1.0, 1.0, 0.0],
-        [0.0, 1.0, 0.0],
-    ], dtype=np.float64)
-
-    nid_to_idx = {i + 1: i for i in range(8)}
-    slave_faces = [(1, 2, 3, 4)]
-    master_faces = [(5, 8, 7, 6)]
-
-    contact = FiniteSlidingDualMortar3D(
-        slave_faces=slave_faces,
-        master_faces=master_faces,
-        nid_to_idx=nid_to_idx,
-        coords=coords,
-        penalty_stiffness=2.5e6,
-        use_contour_integral=True,
-    )
-
-    u = np.zeros(24, dtype=np.float64)
-    for n in range(4):
-        u[3 * n + 2] = -0.004
-
-    # Assemble via Numba
-    f_numba, (r_num, c_num, d_num), stats_num = contact.assemble(u, use_numba=True)
-    # Assemble via Python
-    f_py, (r_py, c_py, d_py), stats_py = contact.assemble(u, use_numba=False)
-
-    # Verify force vector parity
-    assert np.allclose(f_numba, f_py, atol=1e-13), f"Force discrepancy: {np.max(np.abs(f_numba - f_py))}"
-
-    # Build CSR matrices to compare tangent stiffnesses
-    K_numba = sp.csr_matrix((d_num, (r_num, c_num)), shape=(24, 24))
-    K_py = sp.csr_matrix((d_py, (r_py, c_py)), shape=(24, 24))
-
-    diff_K = (K_numba - K_py).toarray()
-    assert np.allclose(K_numba.toarray(), K_py.toarray(), rtol=1e-12, atol=1e-9), f"Stiffness discrepancy: {np.max(np.abs(diff_K))}"
-
-
 def test_action_reaction_force_equilibrium():
-    """Test 7: Verify Newton's third law:
+    """Test 5: Verify Newton's third law:
     sum(f_slave) + sum(f_master) = 0 for arbitrary finite sliding contact.
     """
     coords = np.array([
@@ -402,7 +292,7 @@ def test_action_reaction_force_equilibrium():
         u[3 * n + 1] = 0.02
         u[3 * n + 2] = -0.006
 
-    f_contact, _, stats = contact.assemble(u, use_numba=True)
+    f_contact, _, stats = contact.assemble(u)
     assert stats["n_active"] > 0
     assert stats["total_normal_force"] > 0.0
 

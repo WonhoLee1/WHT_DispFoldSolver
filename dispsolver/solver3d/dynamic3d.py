@@ -26,6 +26,8 @@ except Exception:
     PardisoNonlinearSolver = None
     _PARDISO_MGR_AVAILABLE = False
 
+from dispsolver.constraint3d.augmentation import max_violation
+from dispsolver.constraint3d.interference import interference_schedule
 from dispsolver.mesh3d import Mesh3D
 from dispsolver.solver3d.assembly_utils import (
     build_global_topology,
@@ -42,8 +44,9 @@ from dispsolver.material3d.numba_materials import (
     get_default_sdv_count,
 )
 from dispsolver.material.catalog import is_linear_elastic
-from dispsolver.model.dof_map import check_constraint_dof_support, refuse_inert_rotation
+from dispsolver.model.dof_map import constraint_to_global, constraint_u, refuse_inert_rotation
 from dispsolver.solver.convergence import field_correction_ok, field_residual_criteria_ok
+from dispsolver.solver.elimination import EliminationMixin
 
 _HEX20_FACES = {
     "P1": ([0, 1, 2, 3], [8, 9, 10, 11]),
@@ -189,7 +192,7 @@ _CR_WRAPPED_KERNELS = _cr_wrapped_kernels(3)
 
 
 
-class DynamicSolver3D:
+class DynamicSolver3D(EliminationMixin):
     """3D Implicit Non-Linear Solver with Above-Abaqus Speed & Convergence Engine."""
 
     # implicit_dynamics.HHTIncrement while an HHT / Newmark increment runs: assemble_system
@@ -1087,7 +1090,11 @@ class DynamicSolver3D:
         """K and f_int of the system the Newton loop solves: the physical ones, or during an
         HHT / Newmark increment the dynamic effective ones (implicit_dynamics.HHTIncrement),
         or during a stabilized static increment the viscous stabilization ones.
-        self.f_int is always the physical internal force."""
+        self.f_int is the physical internal force; with eliminated DOFs (*RIGID BODY, solver/elimination.py)
+        it is the condensed one, i.e. the slave reactions sit on the reference node (RF, CM at the RP)."""
+        terms = self._elimination_terms(u_vec, dt)
+        if terms:
+            return self._assemble_eliminated(terms, u_vec, dt, return_error, update_state)
         res = self._assemble_physical(u_vec, dt=dt, return_error=return_error, update_state=update_state)
         if self._dyn_ctx is not None:
             return self._dyn_ctx.transform(res, u_vec)
@@ -1371,9 +1378,11 @@ class DynamicSolver3D:
                 for constraint in self.constraints:
                     if hasattr(constraint, "bind_solver"):
                         constraint.bind_solver(self, dt)
+                    u_con = constraint_u(self.dof_map, constraint, c_u)
                     if hasattr(constraint, "reproject_deformed"):
-                        constraint.reproject_deformed(c_u)
-                    f_c, (rows_c, cols_c, data_c), _ = constraint.assemble(c_u)
+                        constraint.reproject_deformed(u_con)
+                    f_c, (rows_c, cols_c, data_c), _ = constraint.assemble(u_con)
+                    f_c, rows_c, cols_c = constraint_to_global(self.dof_map, constraint, f_c, rows_c, cols_c)
                     if self.has_nodal_transforms and self.node_transforms is not None:
                         from dispsolver.model.nodal_transform import transform_u_to_local
                         if is_uniform:
@@ -1484,7 +1493,7 @@ class DynamicSolver3D:
         active = None
         for c in self.constraints:
             if hasattr(c, "get_active_set"):
-                s = c.get_active_set(u)
+                s = c.get_active_set(constraint_u(self.dof_map, c, u))
                 active = s if active is None else (active | s)
         return active if active is not None else frozenset()
 
@@ -1523,7 +1532,7 @@ class DynamicSolver3D:
         one that changes mid-iteration)."""
         for c in self.constraints:
             if hasattr(c, "update_gate_state"):
-                c.update_gate_state(u)
+                c.update_gate_state(constraint_u(self.dof_map, c, u))
 
     def _contact_full_state(self, u: np.ndarray) -> frozenset:
         """Union of `_contact_active_set(u)` (normal contact, unchanged)
@@ -1558,7 +1567,7 @@ class DynamicSolver3D:
         applies to `elem_sdvs`/`update_state`)."""
         for c in self.constraints:
             if hasattr(c, "commit_friction_state"):
-                c.commit_friction_state(u)
+                c.commit_friction_state(constraint_u(self.dof_map, c, u))
 
     # ------------------------------------------------------------------
     # Newton-loop decision logic, shared by solve_step() and
@@ -1669,7 +1678,7 @@ class DynamicSolver3D:
                     union_nodes = set()
                     for s_set in window:
                         union_nodes |= self._node_ids_of(s_set)
-                    c_active = c.get_active_set(u_k)
+                    c_active = c.get_active_set(constraint_u(self.dof_map, c, u_k))
                     union_nodes |= self._node_ids_of(c_active)
                     c.frozen_active_nodes = union_nodes if union_nodes else set(c_active)
         elif not is_sdi:
@@ -1796,9 +1805,26 @@ class DynamicSolver3D:
         return not is_sdi and bc_err < 1e-5 and self._equilibrium_ok(
             r_norm, q, residual, f_int, f_ext, free_dof_mask, self._residual_tol())
 
+    def _update_contact_state(self, u: np.ndarray, omega: float) -> np.ndarray:
+        """Multipliers and chatter gates at an iterate the Newton loop moved to. Returns the iterate with
+        eliminated DOFs (*RIGID BODY) at their exact values: contact reads positions from it directly."""
+        u = self._enforce_elimination(u)
+        for c in self.constraints:
+            if getattr(c, "augmented_lagrange", False):
+                c.update_augmented_multipliers(constraint_u(self.dof_map, c, u), omega=omega)
+        self._update_contact_chatter_state(u)
+        return u
+
     def _freeze_lift_ok(self, u: np.ndarray, f_ext: np.ndarray, free_dof_mask: np.ndarray,
                         dt: float, sdi: Dict[str, Any], resid_tol: Optional[float] = None) -> bool:
-        """Gate in front of every acceptance. A frozen contact set is a
+        """Gate in front of every acceptance, in both Newton loops.
+
+        Augmented Lagrangian: equilibrium alone is not the solution while the
+        multipliers still move (each update contracts the penetration only by
+        k_s/(k_s + k)), so an iterate whose multiplier violation exceeds the
+        penetration tolerance is refused and the iteration goes on.
+
+        Frozen contact set: a frozen set is a
         numerical device (bilateral pairs, labels pinned) -- the answer must
         satisfy the real one-sided law. With no freeze active this is a
         no-op returning True. Otherwise the freeze is lifted, the state
@@ -1807,6 +1833,9 @@ class DynamicSolver3D:
         residual-branch rule). If not, the freeze STAYS lifted and the SDI
         counters restart, so iteration continues on the real law (and ends
         in a cutback if it cannot converge) -- never a silent accept."""
+        u = self._enforce_elimination(u)
+        if max_violation(self.constraints, self.dof_map.gather_translational(u)) > 1.0:
+            return False
         if not any(getattr(c, "frozen_active_nodes", None) is not None for c in self.constraints):
             return True
         self._clear_contact_freeze()
@@ -1825,6 +1854,7 @@ class DynamicSolver3D:
                           iters: int, dt: float, reset_tuner: bool) -> None:
         """Commit a converged iterate: SDVs, acceptance probe, friction
         anchors, then lift any contact freeze."""
+        u_acc = self._enforce_elimination(u_acc)
         self.u = u_acc
         _, f_acc = self.assemble_system(u_acc, dt=dt, update_state=True)
         self._record_acceptance(branch, f_acc, f_ext, iters, dt=dt)
@@ -1960,6 +1990,8 @@ class DynamicSolver3D:
         """
         # EMCS Implicit Dynamic Dispatch Branch
         if self.time_integrator == "emcs":
+            if self._elimination_terms(self.u):
+                raise NotImplementedError("time_integrator='emcs' does not condense eliminated DOFs (*RIGID BODY, *TIE)")
             if not self.dof_map.is_uniform_translational:
                 raise NotImplementedError(
                     "time_integrator='emcs' numbers DOFs as 3*node+d and cannot run a mixed-DOF "
@@ -2030,10 +2062,10 @@ class DynamicSolver3D:
             else:
                 f_ext = np.zeros(self.num_dofs, dtype=np.float64)
 
-        check_constraint_dof_support(self.dof_map, self.constraints)
         free_dof_mask = np.ones(self.num_dofs, dtype=bool)
         if self.fixed_dofs:
             free_dof_mask[list(self.fixed_dofs.keys())] = False
+        free_dof_mask, f_ext = self._begin_elimination(free_dof_mask, f_ext)
 
         u_k = self.u.copy()
         u_start = u_k.copy()
@@ -2119,10 +2151,7 @@ class DynamicSolver3D:
                     if accelerator is not None:
                         accelerator.record(u_k, du_step)
                     u_k = u_trial
-                    for c in self.constraints:
-                        if getattr(c, "augmented_lagrange", False):
-                            c.update_augmented_multipliers(u_k, omega=augment_relaxation)
-                    self._update_contact_chatter_state(u_k)
+                    u_k = self._update_contact_state(u_k, augment_relaxation)
                     continue
 
             # If Anderson Acceleration is active, attempt accelerated trial step first
@@ -2140,10 +2169,7 @@ class DynamicSolver3D:
                     if r_aa_norm < r_norm or r_aa_norm <= max(1.2 * r_norm, 1e-4 * q, 1e-5):
                         u_k = u_aa
                         aa_accepted = True
-                        for c in self.constraints:
-                            if getattr(c, "augmented_lagrange", False):
-                                c.update_augmented_multipliers(u_k, omega=augment_relaxation)
-                        self._update_contact_chatter_state(u_k)
+                        u_k = self._update_contact_state(u_k, augment_relaxation)
                         continue
 
                 # AA trial rejected by safeguard: pop the unverified record
@@ -2159,10 +2185,7 @@ class DynamicSolver3D:
             if accelerator is not None and not aa_accepted:
                 accelerator.record(u_k - s * du, s * du)
 
-            for c in self.constraints:
-                if getattr(c, "augmented_lagrange", False):
-                    c.update_augmented_multipliers(u_k, omega=augment_relaxation)
-            self._update_contact_chatter_state(u_k)
+            u_k = self._update_contact_state(u_k, augment_relaxation)
 
         # Exhausted the equilibrium-iteration budget
         self.u = u_k
@@ -2376,7 +2399,7 @@ class DynamicSolver3D:
             # is actually needed.
             max_pen = 0.0
             for c in augmented_constraints:
-                _, _, stats = c.assemble(self.u)
+                _, _, stats = c.assemble(constraint_u(self.dof_map, c, self.u))
                 max_pen = max(max_pen, stats["max_penetration"])
 
             if max_pen < augment_tol:
@@ -2446,10 +2469,10 @@ class DynamicSolver3D:
         if f_ext is None:
             f_ext = np.zeros(self.num_dofs, dtype=np.float64)
 
-        check_constraint_dof_support(self.dof_map, self.constraints)
         free_dof_mask = np.ones(self.num_dofs, dtype=bool)
         if self.fixed_dofs:
             free_dof_mask[list(self.fixed_dofs.keys())] = False
+        free_dof_mask, f_ext = self._begin_elimination(free_dof_mask, f_ext)
 
         u_k = self.u.copy()
         u_start = u_k.copy()
@@ -2548,10 +2571,7 @@ class DynamicSolver3D:
                         break
                     s_sdi *= 0.5
                 if accepted_sdi:
-                    for c in self.constraints:
-                        if getattr(c, "augmented_lagrange", False):
-                            c.update_augmented_multipliers(u_k, omega=1.0)
-                    self._update_contact_chatter_state(u_k)
+                    u_k = self._update_contact_state(u_k, 1.0)
                     continue
 
             if r_norm > 1e4 and iter_count <= 4:
@@ -2570,10 +2590,7 @@ class DynamicSolver3D:
                 self._clear_contact_freeze()
                 return False, iter_count
             u_k = u_new
-            for c in self.constraints:
-                if getattr(c, "augmented_lagrange", False):
-                    c.update_augmented_multipliers(u_k, omega=1.0)
-            self._update_contact_chatter_state(u_k)
+            u_k = self._update_contact_state(u_k, 1.0)
 
         # Fallthrough check on stable state
         self.u = u_k
@@ -2681,6 +2698,8 @@ class DynamicSolver3D:
 
         max_step_iters = getattr(step, "max_iters", 80 if len(self.constraints) > 0 else 50)
         plan = self._lower_step(step, sys, T_total)
+        apply_interference = interference_schedule(step, getattr(step, "parent_model", None), self.constraints,
+                                                   self.num_nodes * 3)
         if restart is None and step_ti is not None and dynamic and step_ti.get("initial_acceleration", True):
             # Abaqus computes the initial acceleration at the start of every *DYNAMIC
             # step (INITIAL omitted); INITIAL=NO keeps the current one
@@ -2728,6 +2747,8 @@ class DynamicSolver3D:
 
             self._apply_plan_bcs(plan, t_next)
             f_ext = plan.f_ext(t_next, self.u)
+
+            apply_interference(t_next, T_total)
 
             # a dynamic integrator runs this same loop on the HHT effective system
             # (it used to run every step quasi-statically whatever the integrator)

@@ -29,7 +29,7 @@ def recover_2d_fields(
     mesh = solver.mesh
     n_nodes = len(mesh.nodes)
     nid_to_idx = mesh.node_id_to_index()
-    u = solver.u
+    u = solver.dof_map.gather_translational(solver.u)  # dim * node + d, whatever the global numbering
     elements_list = list(mesh.elements.values())
     n_elems = len(elements_list)
     node_labels = np.array(list(mesh.nodes.keys()), dtype=np.int32)
@@ -62,13 +62,10 @@ def recover_2d_fields(
 
     # 2. Reaction Force 'RF'
     if "RF" in requested_vars and hasattr(solver, "f_int") and getattr(solver, "f_int") is not None:
-        rf_arr = np.zeros((n_nodes, 2), dtype=np.float64)
-        if hasattr(solver, "fixed_dofs"):
-            for dof_idx in solver.fixed_dofs:
-                n_idx = dof_idx // 2
-                c_idx = dof_idx % 2
-                if n_idx < n_nodes and solver.f_int is not None:
-                    rf_arr[n_idx, c_idx] = solver.f_int[dof_idx]
+        reaction = np.zeros(solver.num_dofs)
+        fixed = list(getattr(solver, "fixed_dofs", ()))
+        reaction[fixed] = solver.f_int[fixed]
+        rf_arr = solver.dof_map.gather_translational(reaction).reshape(n_nodes, 2)
         res["RF"] = FieldOutput(
             name="RF",
             description="Reaction force",

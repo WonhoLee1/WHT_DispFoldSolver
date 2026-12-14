@@ -318,6 +318,8 @@ class _Binder:
         cls = type(c).__name__
         if cls == "Tie":
             self.surface_pair(w, c, c)
+            if c.tied_nset:
+                self.check(w + " TIED NSET", c, "node_region", c.tied_nset)
         elif cls in ("Coupling", "KinematicCoupling", "DistributingCoupling"):
             rp = getattr(c, "ref_point", None)
             if isinstance(rp, (str, int)) and not isinstance(rp, bool) and str(rp).strip():

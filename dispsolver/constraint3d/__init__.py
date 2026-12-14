@@ -11,10 +11,7 @@ from dispsolver.constraint3d.surface_contact3d_deformable import DeformableSurfa
 from dispsolver.constraint3d.surface_contact3d_s2s import SurfaceToSurfaceContactConstraint3D
 from dispsolver.constraint3d.dual_mortar_clipping3d import DualMortarClippedContactConstraint3D
 from dispsolver.constraint3d.nitsche_contact3d import NitscheContactConstraint3D
-from dispsolver.constraint3d.finite_sliding_mortar3d import (
-    FiniteSlidingDualMortar3D,
-    assemble_finite_sliding_mortar_numba,
-)
+from dispsolver.constraint3d.finite_sliding_mortar3d import FiniteSlidingDualMortar3D
 
 __all__ = [
     "SurfaceTieConstraint3D",
@@ -25,6 +22,5 @@ __all__ = [
     "DualMortarClippedContactConstraint3D",
     "NitscheContactConstraint3D",
     "FiniteSlidingDualMortar3D",
-    "assemble_finite_sliding_mortar_numba",
 ]
 

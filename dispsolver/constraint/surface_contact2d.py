@@ -13,6 +13,9 @@ from typing import Any, List, Tuple, Dict, Optional, Set
 import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix
 
+from dispsolver.constraint3d.augmentation import augment_multipliers, augmentation_violation
+from dispsolver.constraint3d.pressure_overclosure import HardLaw
+
 
 class SurfaceContactConstraint2D:
     """Penalty-based node-to-analytical-rigid-line frictionless contact in 2D.
@@ -56,7 +59,12 @@ class SurfaceContactConstraint2D:
         reference_node: Optional[Any] = None,
         ref_idx: Optional[int] = None,
         name: str = "Contact2D",
+        augmentation_tolerance: Optional[float] = None,
     ):
+        for option, value in (("friction", friction_coefficient), ("contact stabilization", stabilization_coefficient),
+                              ("chatter stabilization", chatter_stabilization)):
+            if value:
+                raise NotImplementedError(f"{name}: {option} is not implemented for 2D contact with a rigid line")
         self.name = name
         self.slave_node_ids = list(slave_node_ids)
         self.nid_to_idx = dict(nid_to_idx)
@@ -76,12 +84,9 @@ class SurfaceContactConstraint2D:
 
         self.penalty_stiffness = float(penalty_stiffness)
         self.strain_free_adjust = bool(strain_free_adjust)
-        self.stabilization_coefficient = float(stabilization_coefficient)
         self.augmented_lagrange = bool(augmented_lagrange)
-        self.law = law
-        self.chatter_stabilization = bool(chatter_stabilization)
-        self.hysteresis_band = float(hysteresis_band)
-        self.friction_coefficient = float(friction_coefficient)
+        self.augmentation_tolerance = augmentation_tolerance
+        self.law = law if law is not None else HardLaw(self.penalty_stiffness)
 
         # Store initial coordinates
         self.ref_coords = {}
@@ -100,6 +105,7 @@ class SurfaceContactConstraint2D:
 
         # Multiplier storage for Augmented Lagrangian
         self._lam = {nid: 0.0 for nid in self.slave_node_ids}
+        self.frozen_active_nodes: Optional[Set[int]] = None
 
     def _get_current_plane_point(self, u: np.ndarray) -> np.ndarray:
         if self.ref_idx is not None and len(u) > 2 * self.ref_idx + 1:
@@ -107,18 +113,26 @@ class SurfaceContactConstraint2D:
             return self.point_init + u_ref
         return self.point
 
-    def get_active_set(self, u: np.ndarray) -> frozenset:
-        """Return frozenset of penetrated slave node IDs for Severe Discontinuity Iteration tracking."""
-        active = []
+    def _penetrations(self, u: np.ndarray) -> Dict[int, float]:
         curr_pt = self._get_current_plane_point(u)
+        out = {}
         for nid, X0 in self.ref_coords.items():
             idx = self.nid_to_idx[nid]
-            u_node = u[2 * idx : 2 * idx + 2]
-            curr_pos = X0 + u_node
-            gap = float(np.dot(curr_pos - curr_pt, self.normal)) + self.initial_offsets[nid]
-            if gap < 0.0:
-                active.append(nid)
-        return frozenset(active)
+            out[nid] = -float(np.dot(X0 + u[2 * idx: 2 * idx + 2] - curr_pt, self.normal)) - self.initial_offsets[nid]
+        return out
+
+    def _force(self, nid: int, pen: float) -> Tuple[float, float]:
+        """(force, stiffness) of a slave node; (0, 0) when open. A node frozen by the solver's chatter
+        control stays closed: a multiplier update alone must not open it before u has followed."""
+        if self.augmented_lagrange:
+            f = self._lam[nid] + self.penalty_stiffness * pen
+            frozen = nid in (self.frozen_active_nodes or ())
+            return (f, self.penalty_stiffness) if f > 0.0 or frozen else (0.0, 0.0)
+        return self.law.evaluate(pen)
+
+    def get_active_set(self, u: np.ndarray) -> frozenset:
+        """Slave node IDs that carry a contact force (Severe Discontinuity Iteration tracking)."""
+        return frozenset(nid for nid, pen in self._penetrations(u).items() if any(self._force(nid, pen)))
 
     def assemble(self, u: np.ndarray) -> Tuple[csr_matrix, np.ndarray, Dict[str, Any]]:
         """Assemble contact stiffness and contact internal force vector for 2D system.
@@ -140,7 +154,6 @@ class SurfaceContactConstraint2D:
         data: List[float] = []
         f_c = np.zeros(n_dofs, dtype=np.float64)
 
-        curr_pt = self._get_current_plane_point(u)
         nx, ny = self.normal[0], self.normal[1]
         nn_T = np.array([
             [nx * nx, nx * ny],
@@ -153,20 +166,13 @@ class SurfaceContactConstraint2D:
 
         has_ref = (self.ref_idx is not None and (2 * self.ref_idx + 1 < n_dofs))
 
-        for nid, X0 in self.ref_coords.items():
+        for nid, pen in self._penetrations(u).items():
             idx = self.nid_to_idx[nid]
-            u_node = u[2 * idx : 2 * idx + 2]
-            curr_pos = X0 + u_node
-            gap = float(np.dot(curr_pos - curr_pt, self.normal)) + self.initial_offsets[nid]
-
-            # Contact is active when penetrating (gap < 0)
-            if gap < 0.0:
-                pen = -gap
+            f_mag, k_pen = self._force(nid, pen)
+            if f_mag or k_pen:  # zero stiffness with a force: a flat part of a tabular law
                 active_count += 1
                 max_pen = max(max_pen, pen)
 
-                k_pen = self.penalty_stiffness
-                f_mag = k_pen * pen
                 total_normal_force += f_mag
 
                 # Contact force pushes outward in +normal direction on slave node
@@ -214,23 +220,20 @@ class SurfaceContactConstraint2D:
             stats,
         )
 
-    def update_augmented_multipliers(self, u: np.ndarray, relaxation: float = 1.0) -> None:
-        """Update Augmented Lagrangian multipliers based on current penetration."""
+    def augmentation_residual(self, u: np.ndarray) -> float:
+        """Largest multiplier violation as a length (see constraint3d.augmentation)."""
+        return max((augmentation_violation(self._lam[nid], pen, self.penalty_stiffness)
+                    for nid, pen in self._penetrations(u).items()), default=0.0)
+
+    def update_augmented_multipliers(self, u: np.ndarray, omega: float = 1.0) -> Dict[str, float]:
+        """Called by the solver on accepted iterates only, never from assemble()."""
         if not self.augmented_lagrange:
-            return
-        for nid, X0 in self.ref_coords.items():
-            idx = self.nid_to_idx[nid]
-            u_node = u[2 * idx : 2 * idx + 2]
-            curr_pos = X0 + u_node
-            gap = float(np.dot(curr_pos - self.point, self.normal)) + self.initial_offsets[nid]
-            if gap < 0.0:
-                self._lam[nid] += relaxation * self.penalty_stiffness * (-gap)
-            else:
-                self._lam[nid] = 0.0
+            return {"max_penetration": 0.0, "max_lambda_change": 0.0}
+        return augment_multipliers(self._lam, self._penetrations(u), self.penalty_stiffness, omega)
 
     def capture_state(self) -> Dict[str, Any]:
         """Capture internal multiplier and freeze state for rollback/restart."""
-        fan = getattr(self, "frozen_active_nodes", None)
+        fan = self.frozen_active_nodes
         return {
             "_lam": {k: float(v) for k, v in self._lam.items()},
             "frozen_active_nodes": set(fan) if fan is not None else None,

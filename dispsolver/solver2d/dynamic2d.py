@@ -29,7 +29,9 @@ from dispsolver.solver2d.assembly_utils2d import (
     scatter_f_int_2d,
     scatter_f_node_mag_2d,
 )
-from dispsolver.model.dof_map import check_constraint_dof_support, refuse_inert_rotation
+from dispsolver.model.dof_map import constraint_to_global, constraint_u, refuse_inert_rotation
+from dispsolver.solver.elimination import EliminationMixin
+from dispsolver.constraint3d.augmentation import max_violation
 from dispsolver.solver.convergence import (
     compute_force_scale,
     compute_roundoff_floor,
@@ -55,7 +57,7 @@ _CR_WRAPPED_KERNELS_2D = _cr_wrapped_kernels(2)
 from dispsolver.model.element_catalog import KERNELS as _KERNEL_TABLE
 _KERNELS_2D = _KERNEL_TABLE[2]
 
-class DynamicSolver2D:
+class DynamicSolver2D(EliminationMixin):
     """Production 2D Non-Linear Newton-Raphson Finite Element Solver."""
 
     # implicit_dynamics.HHTIncrement while an HHT / Newmark increment runs: assemble_system
@@ -496,7 +498,11 @@ class DynamicSolver2D:
         """K and f_int of the system the Newton loop solves: the physical ones, or during an
         HHT / Newmark increment the dynamic effective ones (implicit_dynamics.HHTIncrement),
         or during a stabilized static increment the viscous stabilization ones.
-        self.f_int is always the physical internal force."""
+        self.f_int is the physical internal force; with eliminated DOFs (*RIGID BODY, solver/elimination.py)
+        it is the condensed one, i.e. the slave reactions sit on the reference node (RF, CM at the RP)."""
+        terms = self._elimination_terms(u_vec, dt)
+        if terms:
+            return self._assemble_eliminated(terms, u_vec, dt, return_error, update_state)
         res = self._assemble_physical(u_vec, dt=dt, return_error=return_error, update_state=update_state)
         if self._dyn_ctx is not None:
             return self._dyn_ctx.transform(res, u_vec)
@@ -691,12 +697,14 @@ class DynamicSolver2D:
             for c in self.constraints:
                 if hasattr(c, "bind_solver"):
                     c.bind_solver(self, dt)
+                u_con = constraint_u(self.dof_map, c, u_vec)
                 if hasattr(c, "reproject_deformed"):
-                    c.reproject_deformed(u_vec)
+                    c.reproject_deformed(u_con)
                 if hasattr(c, "assemble"):
-                    res = c.assemble(u_vec)
+                    res = c.assemble(u_con)
                     if len(res) == 3 and isinstance(res[1], tuple):
                         f_c, (r_c, c_c, d_c), _ = res
+                        f_c, r_c, c_c = constraint_to_global(self.dof_map, c, f_c, r_c, c_c)
                         f_int_global += f_c
                         _accum_node_mag(f_c)
                         if len(r_c) > 0:
@@ -705,14 +713,17 @@ class DynamicSolver2D:
                             data_extra.append(d_c)
                     elif len(res) == 3:
                         K_c, f_c, _ = res
+                        coo_c = K_c.tocoo() if hasattr(K_c, "tocoo") else coo_matrix(K_c)
+                        f_c, r_c, c_c = constraint_to_global(self.dof_map, c, f_c, coo_c.row, coo_c.col)
                         f_int_global += f_c
                         _accum_node_mag(f_c)
-                        coo_c = K_c.tocoo() if hasattr(K_c, "tocoo") else coo_matrix(K_c)
-                        if len(coo_c.row) > 0:
-                            rows_extra.append(coo_c.row)
-                            cols_extra.append(coo_c.col)
+                        if len(r_c) > 0:
+                            rows_extra.append(r_c)
+                            cols_extra.append(c_c)
                             data_extra.append(coo_c.data)
                 elif hasattr(c, "apply_penalty"):
+                    if not self.dof_map.is_uniform_translational:
+                        raise NotImplementedError(f"{type(c).__name__} does not support rotational DOFs in the model")
                     f_before = f_int_global.copy()
                     K_lil = csc_matrix((data_topo, (self.rows_topo, self.cols_topo)), shape=(self.num_dofs, self.num_dofs)).tolil()
                     c.apply_penalty(u_vec, f_int_global, K_lil)
@@ -804,7 +815,7 @@ class DynamicSolver2D:
         active = None
         for c in self.constraints:
             if hasattr(c, "get_active_set"):
-                s = c.get_active_set(u)
+                s = c.get_active_set(constraint_u(self.dof_map, c, u))
                 active = s if active is None else (active | s)
         return active if active is not None else frozenset()
 
@@ -839,6 +850,15 @@ class DynamicSolver2D:
             check_local_nodal=(self._dyn_ctx is None),
         )
 
+    def _update_multipliers(self, u: np.ndarray, omega: float) -> np.ndarray:
+        """Uzawa update at an iterate the Newton loop moved to. Returns the iterate with eliminated DOFs
+        (*RIGID BODY) at their exact values: contact reads positions from it directly."""
+        u = self._enforce_elimination(u)
+        for c in self.constraints:
+            if getattr(c, "augmented_lagrange", False) and hasattr(c, "update_augmented_multipliers"):
+                c.update_augmented_multipliers(constraint_u(self.dof_map, c, u), omega=omega)
+        return u
+
     def _freeze_lift_ok(
         self,
         u: np.ndarray,
@@ -848,6 +868,9 @@ class DynamicSolver2D:
         sdi: Dict[str, Any],
         r_tol: float,
     ) -> bool:
+        u = self._enforce_elimination(u)
+        if max_violation(self.constraints, self.dof_map.gather_translational(u)) > 1.0:  # multipliers not settled: equilibrium is not the solution yet
+            return False
         if not any(getattr(c, "frozen_active_nodes", None) is not None for c in self.constraints):
             return True
         self._clear_contact_freeze()
@@ -868,12 +891,13 @@ class DynamicSolver2D:
     def _accept_increment(
         self, u_acc: np.ndarray, branch: str, f_ext: np.ndarray, iters: int, dt: float
     ) -> None:
+        u_acc = self._enforce_elimination(u_acc)
         self.u = u_acc
         _, f_acc = self.assemble_system(u_acc, dt=dt, update_state=True)
         self._record_acceptance(branch, f_acc, f_ext, iters)
         for c in self.constraints:
             if hasattr(c, "commit_friction_state"):
-                c.commit_friction_state(u_acc)
+                c.commit_friction_state(constraint_u(self.dof_map, c, u_acc))
         self._clear_contact_freeze()
 
     def _record_acceptance(self, branch: str, f_acc: np.ndarray,
@@ -930,10 +954,10 @@ class DynamicSolver2D:
             else:
                 f_ext = np.zeros(self.num_dofs, dtype=np.float64)
 
-        check_constraint_dof_support(self.dof_map, self.constraints)
         free_dof_mask = np.ones(self.num_dofs, dtype=bool)
         if self.fixed_dofs:
             free_dof_mask[list(self.fixed_dofs.keys())] = False
+        free_dof_mask, f_ext = self._begin_elimination(free_dof_mask, f_ext)
 
         u_k = self.u.copy()
         u_start = u_k.copy()
@@ -1077,9 +1101,7 @@ class DynamicSolver2D:
                     if accelerator is not None:
                         accelerator.record(u_k, du)
                     u_k = u_trial
-                    for c in self.constraints:
-                        if getattr(c, "augmented_lagrange", False) and hasattr(c, "update_augmented_multipliers"):
-                            c.update_augmented_multipliers(u_k, omega=augment_relaxation)
+                    u_k = self._update_multipliers(u_k, augment_relaxation)
                     continue
 
             # If Anderson Acceleration is active, attempt accelerated trial step first
@@ -1096,9 +1118,7 @@ class DynamicSolver2D:
                     if r_aa_norm < r_norm or r_aa_norm <= max(1.2 * r_norm, 1e-4 * r_0_norm, 1e-5):
                         u_k = u_aa
                         aa_accepted = True
-                        for c in self.constraints:
-                            if getattr(c, "augmented_lagrange", False) and hasattr(c, "update_augmented_multipliers"):
-                                c.update_augmented_multipliers(u_k, omega=augment_relaxation)
+                        u_k = self._update_multipliers(u_k, augment_relaxation)
                         continue
 
                 accelerator.pop_last()
@@ -1138,9 +1158,7 @@ class DynamicSolver2D:
             if accelerator is not None and not aa_accepted:
                 accelerator.record(u_k - s * du, s * du)
 
-            for c in self.constraints:
-                if getattr(c, "augmented_lagrange", False) and hasattr(c, "update_augmented_multipliers"):
-                    c.update_augmented_multipliers(u_k, omega=augment_relaxation)
+            u_k = self._update_multipliers(u_k, augment_relaxation)
 
         self._last_n_sdi = int(sdi["sdi_iters"])
         self.u = u_k
@@ -1181,7 +1199,7 @@ class DynamicSolver2D:
 
             max_pen = 0.0
             for c in augmented_constraints:
-                _, _, stats = c.assemble(self.u)
+                _, _, stats = c.assemble(constraint_u(self.dof_map, c, self.u))
                 max_pen = max(max_pen, stats.get("max_penetration", 0.0))
 
             if max_pen < augment_tol:
@@ -1230,6 +1248,8 @@ class DynamicSolver2D:
 
         from dispsolver.solver.stabilization import apply_step_stabilization
         apply_step_stabilization(self, step)
+        if getattr(step, "contact_interferences", None):
+            raise NotImplementedError("*CONTACT INTERFERENCE is implemented for 3D analyses only")
 
         total_time = getattr(step, "time_period", 1.0)
         dt = getattr(step, "dt_init", 0.02)

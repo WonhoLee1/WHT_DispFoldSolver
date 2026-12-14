@@ -22,29 +22,38 @@ if TYPE_CHECKING:
     support="PARTIAL",
     params={
         "NAME": ParamSpec("NAME"),
-        "POSITION TOLERANCE": ParamSpec("POSITION TOLERANCE", type=float, default=0.0, aliases=["POSITION_TOLERANCE"]),
+        "POSITION TOLERANCE": ParamSpec("POSITION TOLERANCE", type=float, aliases=["POSITION_TOLERANCE"]),
+        "TIED NSET": ParamSpec("TIED NSET", aliases=["TIED_NSET"]),
         "ADJUST": ParamSpec("ADJUST", default="YES", choices=["YES", "NO"]),
-        "TYPE": ParamSpec("TYPE", supported=False),
+        "TYPE": ParamSpec("TYPE", default="SURFACE TO SURFACE", choices=["SURFACE TO SURFACE", "NODE TO SURFACE"]),
+        # rotational DOFs and shell thickness: the surfaces that can be tied (solid elements) have neither
+        "NO ROTATION": ParamSpec("NO ROTATION", type=bool, default=False, aliases=["NO_ROTATION"]),
+        "NO THICKNESS": ParamSpec("NO THICKNESS", type=bool, default=False, aliases=["NO_THICKNESS"]),
+        "CONSTRAINT RATIO": ParamSpec("CONSTRAINT RATIO", type=float, supported=False),
+        "CYCLIC SYMMETRY": ParamSpec("CYCLIC SYMMETRY", type=bool, supported=False),
     },
     rows=RowSpec(column_types=[str, str], min_columns=2, max_columns=2),
     description="Tie constraint between two surfaces",
 )
 def _handle_tie(reader: AbaqusInputReader, block: AbaqusKeywordBlock):
     name = block.params.get("name", f"TIE-{len(reader.model.root_assembly.ties) + 1}")
-    pos_tol = float(block.params.get("position tolerance", block.params.get("position_tolerance", 0.0)))
+    pos_tol = block.params.get("position tolerance", block.params.get("position_tolerance"))
     adjust = block.params.get("adjust", "yes").lower() == "yes"
-
-    master = None
-    slave = None
     pairs = []
     for line in block.data_lines:
         tokens = [t.strip() for t in line.split(",") if t.strip()]
         if len(tokens) >= 2:
             pairs.append((tokens[0], tokens[1]))
+    if not pairs:
+        raise ValueError("no data line 'secondary surface, main surface'")
 
     for i, (slave, master) in enumerate(pairs):
         tie_name = name if len(pairs) == 1 else f"{name}_{i + 1}"
-        reader.model.Tie(name=tie_name, master=master, slave=slave, positionTolerance=pos_tol, adjust=adjust)
+        reader.model.Tie(name=tie_name, master=master, slave=slave, adjust=adjust,
+                         positionTolerance=None if pos_tol is None else float(pos_tol),
+                         tiedNset=block.params.get("tied nset", block.params.get("tied_nset")),
+                         tieRotations=not ("no rotation" in block.params or "no_rotation" in block.params),
+                         constraint_enforcement=block.params.get("type", "SURFACE TO SURFACE"))
 
 
 @GLOBAL_KEYWORD_REGISTRY.register(
@@ -123,7 +132,7 @@ def _handle_surface_interaction(reader: AbaqusInputReader, block: AbaqusKeywordB
         "INTERACTION": ParamSpec("INTERACTION", default="DEFAULT"),
         "SMALL SLIDING": ParamSpec("SMALL SLIDING", type=bool, default=False, supported=True, aliases=["SMALL_SLIDING"]),
         "ADJUST": ParamSpec("ADJUST", supported=False),
-        "TYPE": ParamSpec("TYPE", supported=False),
+        "TYPE": ParamSpec("TYPE", default="NODE TO SURFACE", choices=["NODE TO SURFACE", "SURFACE TO SURFACE"]),
         "WEIGHT": ParamSpec("WEIGHT", supported=False),
         "TIED": ParamSpec("TIED", supported=False),
         "CPSET": ParamSpec("CPSET", supported=False),
@@ -136,6 +145,7 @@ def _handle_contact_pair(reader: AbaqusInputReader, block: AbaqusKeywordBlock):
     interaction = block.params.get("interaction", "DEFAULT")
     # Abaqus: *CONTACT PAIR is FINITE sliding unless SMALL SLIDING is given.
     sliding = "SMALL" if "small sliding" in block.params else "FINITE"
+    discretization = str(block.params.get("type") or "NODE TO SURFACE").upper().replace(" ", "_")
     if block.data_lines:
         for line in block.data_lines:
             parts = [p.strip() for p in line.split(",") if p.strip()]
@@ -143,7 +153,49 @@ def _handle_contact_pair(reader: AbaqusInputReader, block: AbaqusKeywordBlock):
                 slave, master = parts[0], parts[1]
                 name = f"CP_{slave}_{master}"
                 reader.model.ContactPair(name=name, main=master, secondary=slave, interactionProperty=interaction,
-                                         sliding=sliding)
+                                         sliding=sliding, discretization=discretization)
+
+
+@GLOBAL_KEYWORD_REGISTRY.register(
+    "CONTACT INTERFERENCE",
+    valid_contexts={KeywordContext.STEP},
+    aliases=["CONTACTINTERFERENCE"],
+    support="PARTIAL",
+    params={
+        "AMPLITUDE": ParamSpec("AMPLITUDE", default=None),
+        "OP": ParamSpec("OP", default="MOD", choices=["MOD", "NEW"]),
+        "SHRINK": ParamSpec("SHRINK", type=bool, default=False),
+        "TYPE": ParamSpec("TYPE", default="CONTACT PAIR"),
+    },
+    rows=RowSpec(min_columns=0, max_columns=6),
+    description="Overclosure allowed between contact pairs, removed over the step",
+)
+def _handle_contact_interference(reader: AbaqusInputReader, block: AbaqusKeywordBlock):
+    from dispsolver.constraint3d.interference import ContactInterference
+
+    kind = str(block.params.get("type") or "CONTACT PAIR").upper()
+    if kind != "CONTACT PAIR":
+        raise ValueError(f"*CONTACT INTERFERENCE: TYPE={kind} is not supported")
+    step = reader.current_step
+    shrink = "shrink" in block.params
+    if shrink and step.parent_step is not None and step.parent_step is not reader.model.initial_step:
+        raise ValueError("*CONTACT INTERFERENCE: SHRINK can be used in the first step only")
+    if str(block.params.get("op") or "MOD").upper() == "NEW":
+        step.removes_contact_interferences = True
+    for line in block.data_lines:
+        fields = [p.strip() for p in line.split(",")]
+        while fields and not fields[-1]:
+            fields.pop()
+        if not fields:
+            continue
+        if len(fields) < 2 or (not shrink and len(fields) < 3):
+            raise ValueError(f"*CONTACT INTERFERENCE: {line!r} needs a slave surface, a master surface and, "
+                             "without SHRINK, the reference allowable interference")
+        if len(fields) > 3:
+            raise ValueError("*CONTACT INTERFERENCE: a shift direction is not supported")
+        step.contact_interferences.append(ContactInterference(
+            slave=fields[0], master=fields[1], value=None if shrink else float(fields[2]),
+            amplitude=None if shrink else block.params.get("amplitude")))
 
 
 @GLOBAL_KEYWORD_REGISTRY.register(
@@ -159,6 +211,7 @@ def _handle_contact_pair(reader: AbaqusInputReader, block: AbaqusKeywordBlock):
             aliases=["PRESSURE_OVERCLOSURE", "PRESSURE-OVERCLOSURE"],
         ),
         "NO SEPARATION": ParamSpec("NO SEPARATION", supported=False),
+        "AUGMENTED LAGRANGE": ParamSpec("AUGMENTED LAGRANGE", type=bool, default=False),
     },
     description="Normal contact surface behavior and pressure-overclosure relationship",
 )
@@ -183,7 +236,9 @@ def _handle_surface_behavior(reader: AbaqusInputReader, block: AbaqusKeywordBloc
         raise ValueError("*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=EXPONENTIAL: expected 'c0, p0'")
     if po == "TABULAR" and any(len(r) < 2 for r in rows):
         raise ValueError("*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=TABULAR: expected 'pressure, overclosure' pairs")
-    prop.NormalBehavior(pressureOverclosure=po, table=[tuple(r) for r in rows] if rows else None)
+    prop.NormalBehavior(pressureOverclosure=po, table=[tuple(r) for r in rows] if rows else None,
+                        constraintEnforcementMethod="AUGMENTED_LAGRANGE" if "augmented lagrange" in block.params
+                        else "DEFAULT")
 
 
 

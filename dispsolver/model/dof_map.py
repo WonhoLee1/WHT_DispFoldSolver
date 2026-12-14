@@ -236,16 +236,21 @@ def inert_rotations_to_hold(dof_map: DofMap, dofs: np.ndarray, values: np.ndarra
     return held
 
 
-def check_constraint_dof_support(dof_map: DofMap, constraints: Iterable[Any]) -> None:
-    """Constraints and contacts that index ``dim * node + d`` address the wrong
-    DOFs once rotations shift the translational numbering: refuse them."""
-    if dof_map.is_uniform_translational:
-        return
-    stride = np.arange(dof_map.n_nodes * dof_map.dim).reshape(dof_map.n_nodes, dof_map.dim)
-    if np.array_equal(dof_map.transl_dofs, stride):
-        return
-    legacy = sorted({type(c).__name__ for c in constraints if not getattr(c, "supports_dof_map", False)})
-    if legacy:
-        raise NotImplementedError(
-            f"{legacy} do not support DofMap indexing, but rotational DOFs precede some solid nodes; "
-            "number the reference nodes after the solid nodes")
+def constraint_u(dof_map: DofMap, constraint: Any, u: np.ndarray) -> np.ndarray:
+    """The displacement vector in the numbering ``constraint`` uses: the global one if it declares
+    ``supports_dof_map``, else the translations alone at ``dim * node + d``."""
+    return u if getattr(constraint, "supports_dof_map", False) else dof_map.gather_translational(u)
+
+
+def constraint_to_global(dof_map: DofMap, constraint: Any, f: np.ndarray, rows: Any, cols: Any):
+    """(force, rows, cols) assembled from ``constraint_u`` in global DOF numbering."""
+    if dof_map.is_uniform_translational or getattr(constraint, "supports_dof_map", False):
+        return f, rows, cols
+    to_global = dof_map.transl_dofs.ravel()
+    rows, cols = to_global[np.asarray(rows, dtype=np.int64)], to_global[np.asarray(cols, dtype=np.int64)]
+    loaded = np.flatnonzero(f)
+    if np.any(rows < 0) or np.any(cols < 0) or np.any(to_global[loaded] < 0):
+        raise ValueError(f"{type(constraint).__name__} acts on a node that has no translational DOF")
+    f_global = np.zeros(dof_map.num_dofs)
+    f_global[to_global[loaded]] = f[loaded]
+    return f_global, rows, cols

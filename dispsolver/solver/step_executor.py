@@ -28,6 +28,7 @@ class StateCheckpoint:
     a: np.ndarray
     elem_sdvs: Optional[np.ndarray] = None
     energy_allsd: float = 0.0
+    constraint_states: List[Any] = field(default_factory=list)  # capture_state() per constraint, or None
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def restore_to_solver(self, solver: Any) -> None:
@@ -35,6 +36,9 @@ class StateCheckpoint:
         solver.u = self.u.copy()
         solver.v = self.v.copy()
         solver.a = self.a.copy()
+        for constraint, state in zip(getattr(solver, "constraints", ()), self.constraint_states):
+            if state is not None:
+                constraint.restore_state(state)
         if self.elem_sdvs is not None and hasattr(solver, "elem_sdvs"):
             solver.elem_sdvs = self.elem_sdvs.copy()
         if hasattr(solver, "energy_allsd"):
@@ -89,7 +93,9 @@ class MultiStepExecutor:
             v=self.solver.v.copy(),
             a=self.solver.a.copy(),
             elem_sdvs=sdvs.copy() if sdvs is not None else None,
-            energy_allsd=allsd
+            energy_allsd=allsd,
+            constraint_states=[c.capture_state() if hasattr(c, "capture_state") else None
+                               for c in self.solver.constraints],
         )
         self.checkpoints[step_name] = ckpt
         return ckpt

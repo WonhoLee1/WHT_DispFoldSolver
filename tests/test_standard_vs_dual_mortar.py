@@ -20,11 +20,8 @@ Test Coverage:
 import numpy as np
 import pytest
 
-from dispsolver.constraint3d.dual_mortar_clipping3d import (
-    DualMortarClippedContactConstraint3D,
-    _quad4_shape_functions,
-    _quad4_area_jacobian,
-)
+from dispsolver.constraint3d.dual_mortar_clipping3d import DualMortarClippedContactConstraint3D
+from dispsolver.constraint3d.surface_contact3d_s2s import _quad4_shape_functions, _quad4_area_jacobian
 from dispsolver.constraint3d.finite_sliding_mortar3d import (
     FiniteSlidingDualMortar3D,
 )

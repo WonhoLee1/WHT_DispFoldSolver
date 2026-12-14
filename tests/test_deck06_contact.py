@@ -118,16 +118,18 @@ def test_step1_accepted_state_is_in_equilibrium_without_freeze(method, scale):
 
 
 def test_step1_dual_mortar():
-    """Never converged before 2026-10-04 (three defects: random master
-    normals on the flush interface, force dropping quadrature points with
-    lambda_h < 0 while the tangent kept them -- K off by 71% --, and active
-    sets judged on stale clipping polygons). Now -6570.79 N at the default
-    stiffness (x10: -6698.49 N, 122 s; x100 still too slow -- the tangent
-    lacks the clipping-geometry derivative, ~3% vs a re-clipping FD)."""
-    r = _step1("DUAL_MORTAR")
-    assert r["ok"]
-    assert r["resid"] <= RESID_RTOL * abs(R_REF)
-    assert abs(r["rf"] - R_REF) <= 0.02 * abs(R_REF)
+    """The mortar penalty must reach the same stiff limit as Nitsche, a different formulation, and
+    must approach it as 1/k.  Measured 2026-12-14 (k = scale * 10 min(E/h), the Abaqus default):
+    x1 -6491.54, x3 -6637.53, x10 -6690.22, x100 -6710.98, x1000 -6712.52 N, 2-5 s each.
+    The default is 3.3% soft; that is the penalty compliance, not an assembly error."""
+    runs = {scale: _step1("DUAL_MORTAR", scale) for scale in (1.0, 10.0, 100.0)}
+    for r in runs.values():
+        assert r["ok"]
+        assert r["resid"] <= RESID_RTOL * abs(R_REF)
+    stiff = runs[100.0]["rf"]
+    assert abs(stiff - R_REF) <= 0.01 * abs(R_REF)
+    # rf(k) = limit + c/k: the x1 - x100 gap is (1 - 1/100) / (1/10 - 1/100) = 11 times the x10 - x100 gap
+    assert (runs[1.0]["rf"] - stiff) / (runs[10.0]["rf"] - stiff) == pytest.approx(11.0, rel=0.1)
 
 
 # ---------------------------------------------------------------------------

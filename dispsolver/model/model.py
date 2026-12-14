@@ -56,7 +56,8 @@ from dispsolver.model.interaction import (
 
 class _UnimplementedConstraint:
     """Stands in for a model constraint record that has no solver
-    implementation (no assemble(): *TIE, *RIGID BODY, *MPC records today).
+    implementation (no assemble(): *MPC records today; *RIGID BODY and *TIE
+    are eliminated exactly, see solver/elimination.py).
     The solver can be built and the model inspected, but the first assembly
     raises -- the record used to be skipped silently by the 2D solver and to
     crash with an AttributeError deep in the 3D Newton loop."""
@@ -94,6 +95,8 @@ class Model:
         self.constraints: Dict[str, Constraint] = CaseInsensitiveDict()
         self.contact_properties: Dict[str, ContactProperty] = CaseInsensitiveDict()
         self.contact_controls: Dict[str, ContactControl] = CaseInsensitiveDict()
+        # *CONTACT CONTROLS without MASTER/SLAVE/CPSET: penetration tolerances for every pair.
+        self.default_contact_control: Optional[ContactControl] = None
         self.contact_stabilizations: Dict[str, ContactStabilization] = CaseInsensitiveDict()
         self.analytical_rigid_surfaces: Dict[str, Any] = CaseInsensitiveDict()
         self.interactions: Dict[str, Any] = CaseInsensitiveDict()
@@ -542,7 +545,22 @@ class Model:
         elset: Optional[Any] = None,
         **kwargs
     ) -> RigidBody:
-        """Create and register a RigidBody constraint (*RIGID BODY in Abaqus)."""
+        """Create and register a RigidBody constraint (*RIGID BODY in Abaqus).
+
+        The slaves are eliminated exactly (u_s = u_RP + (R - I)(X_s - X_RP)). Options that would change
+        the model are refused, not ignored: ISOTHERMAL, POSITION=CENTER OF MASS; unknown keywords raise TypeError.
+        """
+        known = {"ref_point", "tie_nodes", "pin_nodes", "body_elements", "is_analytic", "isothermal", "position"}
+        unknown = sorted(set(kwargs) - known)
+        if unknown:
+            raise TypeError(f"RigidBody() got unexpected keyword argument(s) {unknown}")
+        if kwargs.get("isothermal"):
+            raise NotImplementedError(f"*RIGID BODY {name}: ISOTHERMAL is not implemented (thermal DOFs of a rigid body)")
+        position = kwargs.get("position")
+        if position is not None and str(position).upper().replace("_", " ").strip() not in ("INPUT", ""):
+            raise NotImplementedError(
+                f"*RIGID BODY {name}: POSITION={position} is not implemented (the reference point stays where it is given; "
+                f"only POSITION=INPUT)")
         rp = refPoint if refPoint is not None else kwargs.get("ref_point")
         tn = tieNset if tieNset is not None else kwargs.get("tie_nodes")
         pn = pinNset if pinNset is not None else kwargs.get("pin_nodes")
@@ -566,13 +584,17 @@ class Model:
         slave: Any,
         positionTolerance: Optional[float] = None,
         adjust: bool = True,
-        tieRotations: bool = False,
+        tieRotations: bool = True,
+        tiedNset: Optional[str] = None,
         **kwargs
     ) -> Tie:
-        """Create and register a Tie constraint (*TIE in Abaqus)."""
+        """Create and register a Tie constraint (*TIE in Abaqus). Omitted options take the Abaqus default."""
+        unknown = sorted(set(kwargs) - {"position_tolerance", "tie_rotations", "tied_nset", "constraint_enforcement"})
+        if unknown:
+            raise TypeError(f"Tie() got unexpected keyword argument(s) {unknown}")
         pos_tol = positionTolerance if positionTolerance is not None else kwargs.get("position_tolerance")
-        tie_rot = tieRotations if "tieRotations" in kwargs else kwargs.get("tie_rotations", False)
-        
+        tie_rot = kwargs.get("tie_rotations", tieRotations)
+
         tie = Tie(
             name=str(name),
             master=master,
@@ -580,6 +602,7 @@ class Model:
             position_tolerance=pos_tol,
             adjust=bool(adjust),
             tie_rotations=bool(tie_rot),
+            tied_nset=tiedNset if tiedNset is not None else kwargs.get("tied_nset"),
             constraint_enforcement=str(kwargs.get("constraint_enforcement", "SURFACE_TO_SURFACE"))
         )
         self.constraints[str(name)] = tie
@@ -865,7 +888,9 @@ class Model:
             secondary=secondary if secondary is not None else kwargs.get("slave"),
             sliding=str(sliding).upper(),
             constraint_enforcement=str(kwargs.get("constraint_enforcement", kwargs.get("constraintEnforcement", "PENALTY"))).upper(),
-            adjust=bool(kwargs.get("adjust", True))
+            adjust=bool(kwargs.get("adjust", True)),
+            discretization=kwargs.get("discretizationMethod", kwargs.get("discretization", "NODE_TO_SURFACE")),
+            contact_controls=kwargs.get("contactControls", kwargs.get("contact_controls")),
         )
         # the unresolved reference as written: the BIND pass (model/bind.py) checks it
         cp.interaction_property_ref = interactionProperty if isinstance(interactionProperty, str) else None

@@ -979,18 +979,33 @@ def test_s5_zero_moment_scale_uses_force_times_lever():
     assert field_residual_criteria_ok(residual=np.array([0.0, 0.0, 1.1]), **args) is False
 
 
-def test_s5_constraint_without_dofmap_support_is_refused_when_numbering_shifts():
-    model, _ = _make_2d_block_with_rp(rp_first=True)
-    solver, _ = model.create_solver2d()
+@pytest.mark.parametrize("dim", [2, 3])
+def test_s5_constraint_without_dofmap_support_acts_on_its_own_nodes_when_numbering_shifts(dim):
+    """Contact classes index dim*node+d; the solver maps that to the DofMap numbering (until P1-1 T4
+    such a model was refused)."""
+    model = _make_2d_block_with_rp(rp_first=True)[0] if dim == 2 else _cube3d_with_rp(rp_first=True)[0]
+    solver, _ = model.create_solver2d() if dim == 2 else model.create_solver3d()
+    dm = solver.dof_map
+    node, k = 2, 7.0e9
+    dof = dim * node + 1
 
-    class _LegacyTie:
+    class _Spring:
         def assemble(self, u):
-            z = np.zeros(0, dtype=np.int32)
-            return np.zeros(len(u)), (z, z, np.zeros(0)), False
+            assert len(u) == dim * solver.num_nodes
+            f = np.zeros(len(u))
+            f[dof] = k * u[dof]
+            return f, (np.array([dof]), np.array([dof]), np.array([k])), {}
 
-    solver.constraints.append(_LegacyTie())
-    with pytest.raises(NotImplementedError, match="DofMap"):
-        solver.solve_step()
+    u = np.arange(1.0, dm.num_dofs + 1.0) * 1e-6
+    K0, f0 = solver.assemble_system(u, dt=1.0)
+    solver.constraints.append(_Spring())
+    K1, f1 = solver.assemble_system(u, dt=1.0)
+    g = dm.transl_dofs[node, 1]
+    assert g != dof
+    df, dK = np.zeros(dm.num_dofs), np.zeros((dm.num_dofs, dm.num_dofs))
+    df[g], dK[g, g] = k * u[g], k
+    np.testing.assert_allclose(f1 - f0, df, atol=1e-9 * k * u[g])
+    np.testing.assert_allclose((K1 - K0).toarray(), dK, atol=1e-9 * k)
 
 
 def test_s5_emcs_refuses_mixed_dof_model():

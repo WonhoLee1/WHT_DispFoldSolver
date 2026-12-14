@@ -232,9 +232,11 @@ def _handle_contact_controls(reader: AbaqusInputReader, block: AbaqusKeywordBloc
 
     abs_pen = block.params.get("absolute penetration tolerance", block.params.get("absolute_penetration_tolerance"))
     rel_pen = block.params.get("relative penetration tolerance", block.params.get("relative_penetration_tolerance"))
-    pen_tol = float(abs_pen) if abs_pen is not None else (float(rel_pen) if rel_pen is not None else None)
+    main, secondary = block.params.get("master"), block.params.get("slave")
+    if (main is None) != (secondary is None):
+        raise ValueError("*CONTACT CONTROLS: MASTER and SLAVE identify a contact pair together; give both or neither.")
 
-    reader.model.ContactControl(
+    ctrl = reader.model.ContactControl(
         name=ctrl_name,
         stabilize=stabilize,
         factor=factor,
@@ -242,10 +244,20 @@ def _handle_contact_controls(reader: AbaqusInputReader, block: AbaqusKeywordBloc
         tangentFraction=tangent_fraction,
         rampDownFactor=ramp_down,
         clearance=clearance,
-        penetrationTolerance=pen_tol,
+        absolutePenetrationTolerance=abs_pen,
+        relativePenetrationTolerance=rel_pen,
         approach=bool(block.params.get("approach", False)),
         convergenceCheck=block.params.get("convergence check", block.params.get("convergence_check")),
     )
+    if abs_pen is not None or rel_pen is not None:
+        if main is not None:
+            ctrl.surfaces = (str(main).upper(), str(secondary).upper())
+        elif block.params.get("cpset") is not None:
+            reader.report("gap", "unsupported-feature",
+                          "*CONTACT CONTROLS, CPSET: contact pair sets are not supported, so the "
+                          "penetration tolerance on this keyword is not applied to any pair.", block)
+        else:
+            reader.model.default_contact_control = ctrl
 
 
 @GLOBAL_KEYWORD_REGISTRY.register(

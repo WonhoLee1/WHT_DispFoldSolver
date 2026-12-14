@@ -134,6 +134,31 @@ def representative_element_stiffness(
     return min(k_values)
 
 
+def representative_surface_stiffness(
+    mesh: Any,
+    materials: Optional[Dict[int, Any]],
+    face_owners: Dict[tuple, int],
+) -> Optional[float]:
+    """min(E / h) over the elements owning the contact faces (`face_owners`: face -> element
+    id), h = height of the element above its face: the pressure that shortens the softest
+    underlying element by one unit length.  Surface-to-surface classes need this force/length^3
+    quantity; `representative_element_stiffness` (force/length) is for nodal springs."""
+    values = []
+    for face, eid in face_owners.items():
+        elem = mesh.elements[eid]
+        corners = np.array([_get_node_coords(mesh, nid) for nid in face])
+        if len(corners) == 2:
+            t = corners[1] - corners[0]
+            normal = np.array([t[1], -t[0], 0.0])
+        else:
+            normal = np.cross(corners[2] - corners[0], corners[-1] - corners[1])
+        normal = normal / np.linalg.norm(normal)
+        nodes = np.array([_get_node_coords(mesh, nid) for nid in _get_elem_nodes(elem)])
+        height = float(np.max(np.abs((nodes - corners.mean(axis=0)) @ normal)))
+        values.append(_material_effective_E((materials or {}).get(getattr(elem, "pid", 0))) / height)
+    return min(values) if values else None
+
+
 def representative_element_length(mesh: Any, slave_node_ids) -> Optional[float]:
     """L_char = min over the slave nodes' parent elements of L_elem
     (same characteristic-length proxy as representative_element_stiffness,

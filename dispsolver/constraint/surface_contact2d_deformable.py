@@ -22,6 +22,9 @@ from typing import Any, Dict, List, Optional, Tuple, Set
 import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix
 
+from dispsolver.constraint3d.augmentation import augment_multipliers, augmentation_violation
+from dispsolver.constraint3d.pressure_overclosure import HardLaw
+
 
 class DeformableSurfaceContactConstraint2D:
     """2D Node-to-Segment Contact Constraint between two deformable bodies."""
@@ -41,17 +44,22 @@ class DeformableSurfaceContactConstraint2D:
         tangential_stiffness_ratio: float = 0.1,
         position_tolerance: float = 2.0,
         name: str = "DEFORMABLE_CONTACT_2D",
+        master_interior: Optional[Dict[Tuple[int, int], np.ndarray]] = None,
+        augmentation_tolerance: Optional[float] = None,
     ):
+        if chatter_stabilization:
+            raise NotImplementedError(f"{name}: chatter stabilization is not implemented for 2D contact")
         self.name = name
         self.slave_node_ids = list(slave_node_ids)
         self.master_segments = list(master_segments)
         self.nid_to_idx = dict(nid_to_idx)
         self.coords = coords[:, :2].copy()
         self.k_contact = float(penalty_stiffness)
-        self.law = law
+        self.law = law if law is not None else HardLaw(self.k_contact)
         self.augmented_lagrange = bool(augmented_lagrange)
-        self.chatter_stabilization = bool(chatter_stabilization)
-        self.hysteresis_band = float(hysteresis_band)
+        self.augmentation_tolerance = augmentation_tolerance
+        self.frozen_active_nodes: Optional[Set[int]] = None
+        self._master_interior = dict(master_interior or {})
         self.mu = float(friction_coefficient)
         self.k_t = self.k_contact * float(tangential_stiffness_ratio)
         self.position_tolerance = float(position_tolerance)
@@ -63,11 +71,11 @@ class DeformableSurfaceContactConstraint2D:
         # Incremental friction tracking: accumulated elastic slip per slave node
         self._elastic_slip: Dict[int, float] = {nid: 0.0 for nid in self.slave_node_ids}
         self._u_inc_start: Optional[np.ndarray] = None
-        self._gate_active: Dict[int, bool] = {nid: False for nid in self.slave_node_ids}
         self._lam: Dict[int, float] = {nid: 0.0 for nid in self.slave_node_ids}
 
     def _init_master_normals(self) -> None:
-        """Determine outward normal sign for master segments relative to slave body."""
+        """Outward normal sign of the master segments: away from the interior point of the owning element,
+        else (bare segments) towards the slave body."""
         for m1_nid, m2_nid in self.master_segments:
             if m1_nid not in self.nid_to_idx or m2_nid not in self.nid_to_idx:
                 continue
@@ -83,6 +91,12 @@ class DeformableSurfaceContactConstraint2D:
             tangent = seg_vec / L_seg
             # Standard clockwise 90-degree outward normal for CCW boundary elements: [tangent[1], -tangent[0]]
             n_raw = np.array([tangent[1], -tangent[0]], dtype=np.float64)
+
+            interior = self._master_interior.get((m1_nid, m2_nid))
+            if interior is not None:
+                inward = float(np.dot(np.asarray(interior)[:2] - xm1, n_raw))
+                self._master_signs[(m1_nid, m2_nid)] = -1.0 if inward > 0.0 else 1.0
+                continue
 
             # Find nearest slave node in reference geometry to detect outward orientation
             best_dot = 0.0
@@ -206,17 +220,38 @@ class DeformableSurfaceContactConstraint2D:
 
         return best_penetrating if best_penetrating is not None else best_open
 
+    def penetration(self, u: np.ndarray) -> Dict[int, float]:
+        """Penetration of each slave node that faces a master segment (negative: open)."""
+        normals = self._compute_nodal_normals(u)
+        pairs = {n: self._find_active_pair(u, n, nodal_normals=normals) for n in self.slave_node_ids}
+        return {n: -pair[2] for n, pair in pairs.items() if pair is not None}
+
+    def _force(self, nid: int, pen: float) -> Tuple[float, float]:
+        """(normal force, stiffness) of a slave node; (0, 0) when open. Under AL a node frozen by the
+        solver's chatter control stays closed until u has followed a multiplier update."""
+        if self.augmented_lagrange:
+            f = self._lam[nid] + self.k_contact * pen
+            frozen = nid in (self.frozen_active_nodes or ())
+            return (f, self.k_contact) if f > 0.0 or frozen else (0.0, 0.0)
+        return self.law.evaluate(pen)
+
     def get_active_set(self, u: np.ndarray) -> frozenset:
-        """Return set of currently active (penetrated) slave nodes for SDI tracking."""
-        active = set()
-        nodal_normals = self._compute_nodal_normals(u)
-        for s_nid in self.slave_node_ids:
-            res = self._find_active_pair(u, s_nid, nodal_normals=nodal_normals)
-            if res is not None:
-                _, _, gap, _, _, _, _ = res
-                if gap < 0.0:
-                    active.add(s_nid)
-        return frozenset(active)
+        """Slave nodes that carry a contact force (severe-discontinuity tracking)."""
+        return frozenset(n for n, pen in self.penetration(u).items() if any(self._force(n, pen)))
+
+    def augmentation_residual(self, u: np.ndarray) -> float:
+        """Largest multiplier violation as a length (see constraint3d.augmentation)."""
+        return max((augmentation_violation(self._lam[n], pen, self.k_contact)
+                    for n, pen in self.penetration(u).items()), default=0.0)
+
+    def update_augmented_multipliers(self, u: np.ndarray, omega: float = 1.0) -> Dict[str, float]:
+        """Called by the solver on accepted iterates only, never from assemble()."""
+        if not self.augmented_lagrange:
+            return {"max_penetration": 0.0, "max_lambda_change": 0.0}
+        pen = self.penetration(u)
+        for nid in self._lam.keys() - pen.keys():  # slid off the master surface
+            self._lam[nid] = 0.0
+        return augment_multipliers(self._lam, pen, self.k_contact, omega)
 
     def commit_friction_state(self, u: np.ndarray) -> None:
         """Commit friction slip state at converged increment boundary via radial return."""
@@ -234,12 +269,11 @@ class DeformableSurfaceContactConstraint2D:
                     self._elastic_slip[s_nid] = 0.0
                     continue
                 m1_nid, m2_nid, gap, _, tangent, xi, _ = res
-                if gap >= 0.0:
+                f_mag, k_n = self._force(s_nid, -gap)
+                if not (f_mag or k_n):
                     self._elastic_slip[s_nid] = 0.0
                     continue
-
-                penetration = -gap
-                f_mag = self.k_contact * penetration
+                f_mag = max(f_mag, 0.0)
 
                 s_idx = self.nid_to_idx[s_nid]
                 m1_idx = self.nid_to_idx[m1_nid]
@@ -297,16 +331,14 @@ class DeformableSurfaceContactConstraint2D:
 
             m1_nid, m2_nid, gap, normal, tangent, xi, _ = res
             penetration = -gap
-            if penetration <= 0.0:
+            f_mag, k_diag = self._force(s_nid, penetration)
+            if not (f_mag or k_diag):  # zero stiffness with a force: a flat part of a tabular law
                 continue
 
             n_active += 1
             if penetration > max_pen:
                 max_pen = penetration
 
-            # Normal compressive contact force magnitude: f_mag = k_contact * penetration
-            f_mag = self.k_contact * penetration
-            k_diag = self.k_contact
             total_fn += f_mag
 
             s_idx = self.nid_to_idx[s_nid]
@@ -331,7 +363,8 @@ class DeformableSurfaceContactConstraint2D:
 
                 d_s_rel = float(np.dot(dus - dum, tangent))
                 s_trial = self._elastic_slip.get(s_nid, 0.0) + d_s_rel
-                s_crit = (self.mu * f_mag / self.k_t) if self.k_t > 0.0 else 0.0
+                f_stick = self.mu * max(f_mag, 0.0)
+                s_crit = (f_stick / self.k_t) if self.k_t > 0.0 else 0.0
 
                 T = np.outer(tangent, tangent)
                 if abs(s_trial) <= s_crit:
@@ -341,8 +374,8 @@ class DeformableSurfaceContactConstraint2D:
                 else:
                     # Slip state: Coulomb limit traction with continuous secant tangent
                     sgn = 1.0 if s_trial > 0.0 else -1.0
-                    ft = self.mu * f_mag * sgn
-                    k_sec = (self.mu * f_mag) / max(abs(s_trial), s_crit)
+                    ft = f_stick * sgn
+                    k_sec = f_stick / max(abs(s_trial), s_crit)
                     Ktt = k_sec * T
 
                 f_t_2d = ft * tangent
@@ -385,18 +418,17 @@ class DeformableSurfaceContactConstraint2D:
         return K_c, f_c, stats
 
     def capture_state(self) -> Dict[str, Any]:
-        """Capture internal friction, multiplier, and gate state for rollback/restart."""
-        fan = getattr(self, "frozen_active_nodes", None)
+        """Capture internal friction, multiplier, and freeze state for rollback/restart."""
+        fan = self.frozen_active_nodes
         return {
             "_elastic_slip": {k: float(v) for k, v in self._elastic_slip.items()},
             "_u_inc_start": self._u_inc_start.copy() if self._u_inc_start is not None else None,
-            "_gate_active": {k: bool(v) for k, v in self._gate_active.items()},
             "_lam": {k: float(v) for k, v in self._lam.items()},
             "frozen_active_nodes": set(fan) if fan is not None else None,
         }
 
     def restore_state(self, state: Dict[str, Any]) -> None:
-        """Restore internal friction, multiplier, and gate state."""
+        """Restore internal friction, multiplier, and freeze state."""
         if not isinstance(state, dict):
             return
         if state.get("_elastic_slip") is not None:
@@ -404,8 +436,6 @@ class DeformableSurfaceContactConstraint2D:
         if "_u_inc_start" in state:
             u_st = state["_u_inc_start"]
             self._u_inc_start = u_st.copy() if u_st is not None else None
-        if state.get("_gate_active") is not None:
-            self._gate_active = {k: bool(v) for k, v in state["_gate_active"].items()}
         if state.get("_lam") is not None:
             self._lam = {k: float(v) for k, v in state["_lam"].items()}
         if "frozen_active_nodes" in state:

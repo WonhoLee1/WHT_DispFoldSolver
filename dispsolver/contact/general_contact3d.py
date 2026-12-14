@@ -242,7 +242,8 @@ class GeneralContact3D:
         self.elem_to_pid = elem_to_pid or {}
         self.materials = materials or {}
         self.contact_enforcement = str(contact_enforcement).upper()
-        self.augmented_lagrange = bool(augmented_lagrange)
+        if augmented_lagrange:
+            raise NotImplementedError("GeneralContact3D: augmented Lagrange enforcement is not implemented")
         self.face_labels = face_labels or {}
         self.face_to_instance = face_to_instance or {}
         self.face_to_part = face_to_part or {}

@@ -80,6 +80,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from dispsolver.constraint3d.surface_tie3d import _project_point_to_quad4
+from dispsolver.constraint3d.augmentation import (
+    augmentation_violation, mean_face_edge_length, resolve_augmentation_tolerance)
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
 
 
@@ -197,6 +199,7 @@ class SurfaceToSurfaceContactConstraint3D:
         position_tolerance: float = 2.0,
         augmented_lagrange: bool = False,
         name: str = "SURFACE_TO_SURFACE_CONTACT_3D",
+        augmentation_tolerance: Optional[float] = None,
     ):
         self.slave_faces = list(slave_faces)
         self.master_faces = list(master_faces)
@@ -213,6 +216,10 @@ class SurfaceToSurfaceContactConstraint3D:
         self.law = law if law is not None else HardLaw(self.k_contact)
         self.position_tolerance = float(position_tolerance)
         self.augmented_lagrange = bool(augmented_lagrange)
+        if self.augmented_lagrange and augmentation_tolerance is None:
+            augmentation_tolerance = resolve_augmentation_tolerance(  # this class is small-sliding
+                mean_face_edge_length(self.master_faces, coords, nid_to_idx), surface_to_surface=True)
+        self.augmentation_tolerance = augmentation_tolerance
         self.name = name
 
         # sec2.1: per-slave-face dual-basis matrix, built ONCE from
@@ -464,6 +471,11 @@ class SurfaceToSurfaceContactConstraint3D:
             (np.array(rows, dtype=np.int32), np.array(cols, dtype=np.int32), np.array(data, dtype=np.float64)),
             stats,
         )
+
+    def augmentation_residual(self, u: np.ndarray) -> float:
+        """Largest multiplier violation as a length (see constraint3d.augmentation)."""
+        return max((augmentation_violation(self._lam[nid], g, self.k_contact)
+                    for nid, g in self._compute_g_tilde(u).items()), default=0.0)
 
     def update_augmented_multipliers(self, u: np.ndarray, omega: float = 1.0) -> Dict[str, float]:
         """PDASS single-loop augmented Lagrangian (design doc sec2.4's

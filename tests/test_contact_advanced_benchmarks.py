@@ -30,11 +30,7 @@ from dispsolver.mesh2d.mesh2d import Mesh2D
 from dispsolver.solver3d.dynamic3d import DynamicSolver3D
 from dispsolver.solver3d.emcs_dynamic3d import EMCSSolver3D
 from dispsolver.solver3d.emcs_contact import EMCSContactConstraint3D
-from dispsolver.constraint3d.dual_mortar_clipping3d import (
-    DualMortarClippedContactConstraint3D,
-    clip_polygon_2d,
-    triangulate_convex_polygon,
-)
+from dispsolver.constraint3d.dual_mortar_clipping3d import DualMortarClippedContactConstraint3D
 from dispsolver.constraint.dual_mortar_contact import DualMortarContactConstraint2D
 from dispsolver.constraint3d.surface_contact3d import SurfaceContactConstraint3D
 from dispsolver.constraint3d.surface_contact3d_deformable import DeformableSurfaceContactConstraint3D

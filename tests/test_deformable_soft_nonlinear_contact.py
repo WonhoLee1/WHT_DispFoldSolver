@@ -37,13 +37,14 @@ import pytest
 from dispsolver.mesh3d import Mesh3D
 from dispsolver.solver3d.dynamic3d import DynamicSolver3D
 from dispsolver.model.set import GeneralSet
-from dispsolver.model.interaction import ContactProperty, ContactPair
+from dispsolver.model.interaction import ContactProperty, ContactControl, ContactPair
 from dispsolver.constraint3d.surface_contact3d_deformable import DeformableSurfaceContactConstraint3D
 from dispsolver.constraint3d.pressure_overclosure import NonlinearPenaltyLaw, LinearSoftLaw
 
 
 def _build_two_cube_deformable_contact(normal_behavior="HARD", penalty_form="LINEAR",
-                                        constraint_enforcement="PENALTY", **prop_kwargs):
+                                        constraint_enforcement="PENALTY", contact_controls=None,
+                                        model=None, **prop_kwargs):
     """Two stacked single-C3D8-element cubes, contact between the top
     cube's bottom face and the bottom cube's top face -- same geometry
     as test_augmented_lagrangian_contact.py's `_build_cube_contact`, but
@@ -103,9 +104,11 @@ def _build_two_cube_deformable_contact(normal_behavior="HARD", penalty_form="LIN
     pair = ContactPair(
         name="TOP_TO_BOTTOM", master=[bottom_cube_top_face], slave=slave_set,
         interaction_property=prop, constraint_enforcement=constraint_enforcement,
+        contact_controls=contact_controls,
     )
     k_rep = E * L
-    contact = pair.build_runtime_constraint(mesh, nid_to_idx, penalty_stiffness=0.1 * k_rep, materials={0: {"E": E, "nu": nu}})
+    contact = pair.build_runtime_constraint(mesh, nid_to_idx, penalty_stiffness=0.1 * k_rep,
+                                            materials={0: {"E": E, "nu": nu}}, model=model)
     solver.constraints.append(contact)
 
     for n in bottom_cube_bottom_nodes:
@@ -197,7 +200,11 @@ def test_augmented_lagrangian_now_wired_for_deformable_hard():
     normal_behavior it must now build with augmented_lagrange=True and
     show the same Uzawa-contraction pattern already verified for the
     rigid-plane sibling and for SurfaceToSurfaceContactConstraint3D."""
-    solver, contact, nid_to_idx = _build_two_cube_deformable_contact("HARD", "LINEAR", "AUGMENTED_LAGRANGE")
+    # The default tolerance is Abaqus's 0.1% of the face size; the 1e-8 floor asserted
+    # below has to be requested.
+    solver, contact, nid_to_idx = _build_two_cube_deformable_contact(
+        "HARD", "LINEAR", "AUGMENTED_LAGRANGE",
+        contact_controls=ContactControl(name="CC", stabilize=None, absolutePenetrationTolerance=1e-8))
     assert contact.augmented_lagrange is True
 
     top_top_nodes_dof = _top_face_z_dofs(solver)

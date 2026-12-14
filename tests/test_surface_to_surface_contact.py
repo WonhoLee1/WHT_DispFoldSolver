@@ -471,31 +471,20 @@ def test_dual_mortar_clipped_polygon_non_matching_patch_test():
     Polygon clipping creates exact intersection polygon, computes Wohlmuth dual basis,
     and assembles consistent contact forces without spurious oscillation.
     """
-    from dispsolver.constraint3d.dual_mortar_clipping3d import (
-        DualMortarClippedContactConstraint3D,
-        clip_polygon_2d,
-    )
+    from dispsolver.constraint3d.dual_mortar_clipping3d import DualMortarClippedContactConstraint3D
+    from dispsolver.contact.flat_bvh_tree3d import sutherland_hodgman_clip_quad4_numba
 
     # 1. Verify 2D clipping unit function
     # Subject: Master box [-0.5, 1.5] x [-0.5, 1.5]
     # Clip: Slave box [-1.0, 1.0] x [-1.0, 1.0]
     # Expected intersection: [-0.5, 1.0] x [-0.5, 1.0] (area = 1.5 * 1.5 = 2.25)
-    subj = [
-        np.array([-0.5, -0.5]),
-        np.array([ 1.5, -0.5]),
-        np.array([ 1.5,  1.5]),
-        np.array([-0.5,  1.5]),
-    ]
-    clip = [
-        np.array([-1.0, -1.0]),
-        np.array([ 1.0, -1.0]),
-        np.array([ 1.0,  1.0]),
-        np.array([-1.0,  1.0]),
-    ]
-    clipped = clip_polygon_2d(subj, clip)
-    assert len(clipped) == 4
-    xs = [p[0] for p in clipped]
-    ys = [p[1] for p in clipped]
+    subj = np.array([[-0.5, -0.5], [1.5, -0.5], [1.5, 1.5], [-0.5, 1.5]])
+    clip = np.array([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]])
+    xs, ys = np.zeros(16), np.zeros(16)
+    n = sutherland_hodgman_clip_quad4_numba(subj[:, 0].copy(), subj[:, 1].copy(), 4,
+                                            clip[:, 0].copy(), clip[:, 1].copy(), 4, xs, ys)
+    assert n == 4
+    xs, ys = xs[:n], ys[:n]
     assert min(xs) >= -0.5 - 1e-9 and max(xs) <= 1.0 + 1e-9
     assert min(ys) >= -0.5 - 1e-9 and max(ys) <= 1.0 + 1e-9
 

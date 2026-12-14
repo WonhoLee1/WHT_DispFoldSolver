@@ -90,6 +90,9 @@ class Step:
         self.boundary_conditions: Dict[str, StepStateEntry] = {}
         self.loads: Dict[str, StepStateEntry] = {}
         self.interactions: Dict[str, StepStateEntry] = {}
+        # *CONTACT INTERFERENCE of this step (constraint3d/interference.py); OP=NEW sets the flag
+        self.contact_interferences: List[Any] = []
+        self.removes_contact_interferences: bool = False
         self.predefined_fields: Dict[str, PredefinedField] = {}
         self.step_nsets: Dict[str, List[int]] = {}
         self.step_elsets: Dict[str, List[int]] = {}

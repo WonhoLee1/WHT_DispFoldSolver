@@ -8,6 +8,7 @@ import numpy as np
 from dispsolver.model.names import CaseInsensitiveDict
 from dispsolver.model.dof_map import DofMap, InactiveDofError
 
+from dispsolver.model.constraint import Tie
 from dispsolver.model.part import Part
 from dispsolver.model.instance import Instance
 from dispsolver.model.set import NodeSet, ElementSet, Surface, SetScope
@@ -626,8 +627,10 @@ class Assembly:
 
         # 5. Compile Constraints from Model and Assembly
         compiled_constraints: List[Any] = []
+        bind_view.elem_types, bind_view.elem_local_to_global = all_elem_types, elem_local_to_global
         if hasattr(model, "constraints"):
-            for cname, constraint in model.constraints.items():
+            # *TIE first: ADJUST moves nodes of global_coords, which the other constraints copy
+            for cname, constraint in sorted(model.constraints.items(), key=lambda kv: not isinstance(kv[1], Tie)):
                 bind = getattr(constraint, "bind", None)
                 if callable(bind):
                     bind_kwargs: Dict[str, Any] = {"sys": bind_view}
@@ -638,6 +641,8 @@ class Assembly:
                                                      else global_coords)
                         if "dof_map" in sig.parameters:
                             bind_kwargs["dof_map"] = dof_map
+                        if "model" in sig.parameters:
+                            bind_kwargs["model"] = model
                     except (TypeError, ValueError):
                         pass
                     try:
@@ -667,6 +672,8 @@ class Assembly:
                 if getattr(c, "supports_dof_map", False):
                     _, (r_idx, c_idx, vals), _ = c.assemble(zero)
                     stiffened[r_idx[(r_idx == c_idx) & (vals != 0.0)]] = True
+                    # a constraint that eliminates DOFs (exact, no penalty stiffness) names what it stiffens
+                    stiffened[np.asarray(getattr(c, "stiffened_dofs", lambda: [])(), dtype=np.int64)] = True
                 for gd, lever in getattr(c, "rotation_levers", lambda: [])():
                     dof_map.rot_lever[gd] = max(dof_map.rot_lever[gd], lever)
             dof_map.inert_dofs = np.flatnonzero(dof_map.field_mask("moment") & ~stiffened)

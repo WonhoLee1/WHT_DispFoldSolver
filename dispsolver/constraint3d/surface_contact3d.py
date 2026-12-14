@@ -38,6 +38,7 @@ bonded TIE (see the design doc §0 for the full comparison):
 from typing import Any, List, Tuple, Dict, Optional
 import numpy as np
 
+from dispsolver.constraint3d.augmentation import augmentation_violation, resolve_augmentation_tolerance
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
 
 
@@ -94,6 +95,7 @@ class SurfaceContactConstraint3D:
         friction_coefficient: float = 0.0,
         tangential_stiffness_ratio: float = 1.0,
         name: str = "SURFACE_CONTACT_3D",
+        augmentation_tolerance: Optional[float] = None,
     ):
         self.slave_node_ids = list(slave_node_ids)
         self.point = np.asarray(rigid_plane_point, dtype=np.float64)
@@ -228,6 +230,16 @@ class SurfaceContactConstraint3D:
         # now-passing (not xfail) convergence assertion.
         self.augmented_lagrange = bool(augmented_lagrange)
         self._lam: Dict[int, float] = {nid: 0.0 for nid in self.slave_node_ids}
+        if self.augmented_lagrange and augmentation_tolerance is None:
+            # A plane has no faces: measure the slave nodes' nearest-neighbor spacing.
+            x = self.coords[[self.nid_to_idx[n] for n in self.slave_node_ids]]
+            if len(x) < 2:
+                raise ValueError(f"SurfaceContactConstraint3D '{name}': augmentation_tolerance is required "
+                                 "with a single slave node (no spacing to scale the default with).")
+            d = np.linalg.norm(x[:, None] - x[None], axis=2)
+            np.fill_diagonal(d, np.inf)
+            augmentation_tolerance = resolve_augmentation_tolerance(float(np.mean(d.min(axis=1))))
+        self.augmentation_tolerance = augmentation_tolerance
 
         # Strain-free initial-overclosure adjustment (design doc §7): a
         # per-node additive offset so that gap0 - offset == 0 for any node
@@ -687,6 +699,16 @@ class SurfaceContactConstraint3D:
             s_crit = (self.mu * p_i / self.k_t) if self.k_t > 0.0 else 0.0
             shat_3d = (s1 / s_mag) * self.t1 + (s2 / s_mag) * self.t2
             self._anchor[s_nid] = xs - s_crit * shat_3d
+
+    def augmentation_residual(self, u: np.ndarray) -> float:
+        """Largest multiplier violation as a length (see constraint3d.augmentation)."""
+        worst = 0.0
+        for s_nid in self.slave_node_ids:
+            s_idx = self.nid_to_idx[s_nid]
+            xs = self.coords[s_idx] + u[3 * s_idx: 3 * s_idx + 3]
+            gap = float(np.dot(xs - self.point, self.normal)) - self._gap_offset[s_nid]
+            worst = max(worst, augmentation_violation(self._lam[s_nid], -gap, self.k_contact))
+        return worst
 
     def update_augmented_multipliers(self, u: np.ndarray, omega: float = 1.0) -> Dict[str, float]:
         """Outer augmented-Lagrangian cycle: called by

@@ -130,7 +130,10 @@ class ContactControl:
     tangent_fraction: float = 0.0
     ramp_down_factor: float = 0.0
     clearance: Optional[float] = None
-    penetration_tolerance: Optional[float] = None
+    penetration_tolerance: Optional[float] = None  # soft-law transition length, not the AL tolerance
+    absolute_penetration_tolerance: Optional[float] = None  # augmented Lagrange only (length)
+    relative_penetration_tolerance: Optional[float] = None  # augmented Lagrange only (ratio to face dimension)
+    surfaces: Optional[Tuple[str, str]] = None  # (MASTER, SLAVE) of a pair-specific *CONTACT CONTROLS
     approach: bool = False
     convergence_check: str = "STRICT"
 
@@ -149,6 +152,10 @@ class ContactControl:
         penetrationTolerance: Optional[float] = None,
         penetration_tolerance: Optional[float] = None,
         allowablePenetration: Optional[float] = None,
+        absolutePenetrationTolerance: Optional[float] = None,
+        absolute_penetration_tolerance: Optional[float] = None,
+        relativePenetrationTolerance: Optional[float] = None,
+        relative_penetration_tolerance: Optional[float] = None,
         approach: bool = False,
         convergenceCheck: Optional[str] = None,
         convergence_check: Optional[str] = None,
@@ -172,6 +179,14 @@ class ContactControl:
         if pen_tol is None:
             pen_tol = allowablePenetration if allowablePenetration is not None else kwargs.get("allowable_penetration")
         self.penetration_tolerance = float(pen_tol) if pen_tol is not None else None
+
+        from dispsolver.constraint3d.augmentation import check_penetration_tolerances
+        abs_tol = (absolutePenetrationTolerance if absolutePenetrationTolerance is not None
+                   else absolute_penetration_tolerance)
+        rel_tol = (relativePenetrationTolerance if relativePenetrationTolerance is not None
+                   else relative_penetration_tolerance)
+        self.absolute_penetration_tolerance, self.relative_penetration_tolerance = (
+            check_penetration_tolerances(abs_tol, rel_tol, f"ContactControl '{self.name}'"))
         self.approach = bool(kwargs.get("approach", approach))
 
 
@@ -699,6 +714,32 @@ def _master_face_interior_points(master_faces, mesh) -> Dict[tuple, np.ndarray]:
     return out
 
 
+def mortar_penalty_stiffness(owner: str, enforcement: str, prop: Optional["ContactProperty"], faces: list,
+                             mesh: Any, materials: Any, factor: float, explicit: Optional[float] = None) -> float:
+    """Pressure per penetration of a mortar contact: ``explicit``, else the slope of a linear
+    pressure-overclosure, else ``factor`` times the stiffness of the elements under ``faces``.  The mortar
+    classes implement the linear penalty p = k <penetration> only; anything else on the interaction
+    property is refused."""
+    prop = prop if prop is not None else ContactProperty(name="DEFAULT")
+    soft = prop.normal_behavior == "SOFT_LINEAR"
+    linear = soft or (prop.normal_behavior == "HARD" and prop.penalty_form != "NONLINEAR")
+    if not linear or prop.clearance_at_zero_pressure or prop.friction:
+        raise NotImplementedError(
+            f"{owner}: {enforcement} enforcement supports frictionless "
+            "hard or linear pressure-overclosure with zero clearance at zero pressure only")
+    if explicit is not None:
+        return float(explicit) * prop.stiffness_scale_factor
+    if soft and prop.linear_stiffness is not None:
+        return float(prop.linear_stiffness) * prop.stiffness_scale_factor
+    from dispsolver.constraint3d.contact_stiffness import representative_surface_stiffness
+
+    owners = _face_owner_elements(faces, mesh)
+    k_surface = representative_surface_stiffness(mesh, materials, owners) if owners else None
+    if k_surface is None:  # no element connectivity: no scale to derive a default from
+        k_surface = 1.0e7
+    return factor * k_surface * (prop.softness_scale if soft else 1.0) * prop.stiffness_scale_factor
+
+
 def _get_element_face_local_nodes(elem: Any, f_idx: int) -> Optional[Tuple[int, ...]]:
     """Return local node indices for face/edge f_idx based on element topology."""
     n_nodes = len(elem.node_ids)
@@ -1074,6 +1115,10 @@ class ContactPair:
         self.sliding = str(sliding).upper()
         enf = constraintEnforcement if constraintEnforcement is not None else constraint_enforcement
         self.constraint_enforcement = str(enf).upper()
+        self.discretization = str(
+            kwargs.get("discretizationMethod", kwargs.get("discretization", "NODE_TO_SURFACE"))).upper()
+        if self.discretization not in ("NODE_TO_SURFACE", "SURFACE_TO_SURFACE"):
+            raise ValueError(f"ContactPair '{self.name}': unknown discretization '{self.discretization}'")
         self.adjust = bool(adjust)
         self.create_step_name = str(createStepName if createStepName is not None else create_step_name)
 
@@ -1090,6 +1135,23 @@ class ContactPair:
     @contact_enforcement.setter
     def contact_enforcement(self, val: str) -> None:
         self.constraint_enforcement = str(val).upper()
+
+    def _augmentation_tolerances(self, model: Any) -> Tuple[Optional[float], Optional[float]]:
+        """(absolute, relative) penetration tolerance of the ContactControl that governs this
+        pair: its own one, else the deck's *CONTACT CONTROLS naming this MASTER/SLAVE, else the
+        deck's unscoped *CONTACT CONTROLS."""
+        ctrl = self.contact_controls
+        if isinstance(ctrl, str):
+            controls = getattr(model, "contact_controls", None) or {}
+            if ctrl not in controls:
+                raise ValueError(f"ContactPair '{self.name}': contact control '{ctrl}' is not defined in the model.")
+            ctrl = controls[ctrl]
+        if ctrl is None and model is not None:
+            names = tuple(str(getattr(s, "name", s)).upper() for s in (self.main, self.secondary))
+            scoped = [c for c in model.contact_controls.values() if c.surfaces == names]
+            ctrl = scoped[-1] if scoped else model.default_contact_control
+        return (getattr(ctrl, "absolute_penetration_tolerance", None),
+                getattr(ctrl, "relative_penetration_tolerance", None))
 
     def build_runtime_constraint(
         self,
@@ -1148,18 +1210,29 @@ class ContactPair:
         if prop is None:
             prop = ContactProperty(name="DEFAULT", normal_behavior="HARD", penalty_form="LINEAR")
 
+        # The interaction property may ask for another method than the pair's default
+        # (*SURFACE BEHAVIOR, AUGMENTED LAGRANGE).
+        enforcement = self.constraint_enforcement
+        method = prop.constraint_enforcement_method
+        if method not in ("DEFAULT", "PENALTY", "AUGMENTED_LAGRANGE"):
+            raise NotImplementedError(
+                f"ContactPair '{self.name}': constraint enforcement method '{method}' is not implemented")
+        if method == "AUGMENTED_LAGRANGE" and enforcement == "PENALTY":
+            enforcement = method
+        surface_to_surface = self.discretization == "SURFACE_TO_SURFACE"
+
         valid_behaviors = ("HARD", "SOFT_LINEAR", "SOFT_EXPONENTIAL", "SOFT_TABULAR")
         if prop.normal_behavior not in valid_behaviors:
             raise NotImplementedError(
                 f"ContactPair '{self.name}': normal_behavior='{prop.normal_behavior}' not implemented -- "
                 f"supported values are {valid_behaviors}."
             )
-        if self.constraint_enforcement == "AUGMENTED_LAGRANGE" and prop.normal_behavior != "HARD":
+        if enforcement == "AUGMENTED_LAGRANGE" and prop.normal_behavior != "HARD":
             raise NotImplementedError(
                 f"ContactPair '{self.name}': augmented Lagrangian enforcement only applies to "
                 f"HARD contact (Abaqus restriction) -- got normal_behavior='{prop.normal_behavior}'."
             )
-        if self.constraint_enforcement == "AUGMENTED_LAGRANGE" and prop.penalty_form == "NONLINEAR":
+        if enforcement == "AUGMENTED_LAGRANGE" and prop.penalty_form == "NONLINEAR":
             raise NotImplementedError(
                 f"ContactPair '{self.name}': augmented Lagrangian with penalty_form='NONLINEAR' "
                 "is not implemented -- use penalty_form='LINEAR' with AUGMENTED_LAGRANGE."
@@ -1183,6 +1256,9 @@ class ContactPair:
         from dispsolver.constraint3d.contact_stiffness import (
             representative_element_stiffness,
             representative_element_length,
+        )
+        from dispsolver.constraint3d.augmentation import (
+            mean_face_edge_length, resolve_augmentation_tolerance,
         )
         from dispsolver.constraint3d.pressure_overclosure import (
             HardLaw, NonlinearPenaltyLaw, LinearSoftLaw, ExponentialSoftLaw, TabularSoftLaw,
@@ -1217,7 +1293,18 @@ class ContactPair:
         L_char = representative_element_length(mesh, slave_node_ids)
         if L_char is None:
             L_char = 1.0
-        k_default_hard = 10.0 * k_ref
+        # Abaqus defaults, in units of the underlying element stiffness (Analysis User's Guide,
+        # "Contact Constraint Enforcement Methods"): linear penalty 10, augmented Lagrange 1000
+        stiffness_factor = 1000.0 if enforcement == "AUGMENTED_LAGRANGE" else 10.0
+        k_default_hard = stiffness_factor * k_ref
+
+        def _augmentation_tolerance(face_dimension) -> Optional[float]:
+            if enforcement != "AUGMENTED_LAGRANGE":
+                return None
+            absolute, relative = self._augmentation_tolerances(model)
+            return resolve_augmentation_tolerance(
+                face_dimension(), absolute=absolute, relative=relative,
+                surface_to_surface=surface_to_surface, finite_sliding=sliding_upper == "FINITE")
 
         def _resolve_delta() -> float:
             if getattr(self, "contact_controls", None) is not None:
@@ -1306,6 +1393,11 @@ class ContactPair:
         mu = prop.friction if prop is not None and prop.friction is not None else 0.0
         k_t_ratio = getattr(prop, "tangential_stiffness_ratio", 0.1) if prop is not None else 0.1
 
+        def _mortar_stiffness(slave_faces) -> float:
+            return mortar_penalty_stiffness(
+                f"ContactPair '{self.name}'", enforcement, prop, list(slave_faces) + list(master_faces),
+                mesh, materials, stiffness_factor, explicit=penalty_stiffness)
+
         if not is_rigid_master:
             master_faces = _resolve_master_faces(self.master, mesh, model=model, sys=sys_obj)
             if len(master_faces) == 0:
@@ -1317,20 +1409,24 @@ class ContactPair:
             elif master_faces and len(master_faces[0]) == 2:
                 is_2d = True
 
+            if surface_to_surface and is_2d and enforcement in ("PENALTY", "AUGMENTED_LAGRANGE"):
+                raise NotImplementedError(
+                    f"ContactPair '{self.name}': surface-to-surface {enforcement} contact is implemented in 3D only")
             if is_2d:
-                spec2 = resolve_contact(2, self.constraint_enforcement, sliding_upper,
+                spec2 = resolve_contact(2, enforcement, sliding_upper,
                                         bool(kwargs.get("nlgeom", True)))
                 check_spec_honored(spec2, f"ContactPair '{self.name}'")
                 if spec2.family == "mortar2d":
-                    m_type = "STANDARD" if self.constraint_enforcement == "STANDARD_MORTAR" else "DUAL"
-                    form = "nitsche" if self.constraint_enforcement == "NITSCHE" else "dual_mortar"
+                    m_type = "STANDARD" if enforcement == "STANDARD_MORTAR" else "DUAL"
+                    form = "nitsche" if enforcement == "NITSCHE" else "dual_mortar"
                     slave_faces = _resolve_master_faces(self.slave, mesh, model=model, sys=sys_obj)
                     return spec2.load()(
                         slave_segments=slave_faces,
                         master_segments=master_faces,
                         nid_to_idx=nid_to_idx,
                         coords=coords,
-                        penalty_stiffness=float(k_hard_for_augmented),
+                        penalty_stiffness=(_mortar_stiffness(slave_faces) if form == "dual_mortar"
+                                           else float(k_hard_for_augmented)),
                         formulation=form,
                         mortar_type=m_type,
                         name=self.name,
@@ -1344,15 +1440,19 @@ class ContactPair:
 
                         penalty_stiffness=float(k_hard_for_augmented),
                         law=law,
-                        augmented_lagrange=(self.constraint_enforcement == "AUGMENTED_LAGRANGE"),
+                        augmented_lagrange=(enforcement == "AUGMENTED_LAGRANGE"),
                         chatter_stabilization=bool(chatter_stabilization),
                         hysteresis_band=float(hysteresis_band),
                         friction_coefficient=float(mu),
                         tangential_stiffness_ratio=float(k_t_ratio),
                         name=self.name,
+                        master_interior=_master_face_interior_points(master_faces, mesh),
+                        augmentation_tolerance=_augmentation_tolerance(
+                            lambda: mean_face_edge_length(master_faces, coords, nid_to_idx)),
                     )
 
-            spec3 = resolve_contact(3, self.constraint_enforcement, sliding_upper,
+            clipped = surface_to_surface and enforcement in ("PENALTY", "AUGMENTED_LAGRANGE")
+            spec3 = resolve_contact(3, "DUAL_MORTAR" if clipped else enforcement, sliding_upper,
                                     bool(kwargs.get("nlgeom", True)))
             check_spec_honored(spec3, f"ContactPair '{self.name}'")
             # S2S Nitsche Dispatch
@@ -1373,7 +1473,7 @@ class ContactPair:
 
             # S2S Mortar Dispatch (DUAL_MORTAR or STANDARD_MORTAR)
             if spec3.family in ("mortar3d_finite", "mortar3d_small"):
-                m_type = "STANDARD" if self.constraint_enforcement == "STANDARD_MORTAR" else "DUAL"
+                m_type = "STANDARD" if enforcement == "STANDARD_MORTAR" else "DUAL"
                 slave_faces = _resolve_master_faces(self.slave, mesh, model=model, sys=sys_obj)
 
                 if spec3.family == "mortar3d_finite":
@@ -1382,10 +1482,13 @@ class ContactPair:
                         master_faces=master_faces,
                         nid_to_idx=nid_to_idx,
                         coords=coords,
-                        penalty_stiffness=float(k_hard_for_augmented),
+                        penalty_stiffness=_mortar_stiffness(slave_faces),
                         mortar_type=m_type,
                         name=self.name,
                         master_interior=_master_face_interior_points(master_faces, mesh),
+                        augmented_lagrange=enforcement == "AUGMENTED_LAGRANGE",
+                        augmentation_tolerance=_augmentation_tolerance(
+                            lambda: mean_face_edge_length(master_faces, coords, nid_to_idx)),
                     )
                 else:
                     return spec3.load()(
@@ -1393,9 +1496,13 @@ class ContactPair:
                         master_faces=master_faces,
                         nid_to_idx=nid_to_idx,
                         coords=coords,
-                        penalty_stiffness=float(k_hard_for_augmented),
+                        penalty_stiffness=_mortar_stiffness(slave_faces),
                         mortar_type=m_type,
                         name=self.name,
+                        master_interior=_master_face_interior_points(master_faces, mesh),
+                        augmented_lagrange=enforcement == "AUGMENTED_LAGRANGE",
+                        augmentation_tolerance=_augmentation_tolerance(
+                            lambda: mean_face_edge_length(master_faces, coords, nid_to_idx)),
                     )
 
             return spec3.load()(
@@ -1405,7 +1512,7 @@ class ContactPair:
                 coords=coords,
                 penalty_stiffness=float(k_hard_for_augmented),
                 law=law,
-                augmented_lagrange=(self.constraint_enforcement == "AUGMENTED_LAGRANGE"),
+                augmented_lagrange=(enforcement == "AUGMENTED_LAGRANGE"),
                 chatter_stabilization=bool(chatter_stabilization),
                 hysteresis_band=float(hysteresis_band),
                 friction_coefficient=float(mu),
@@ -1413,7 +1520,14 @@ class ContactPair:
                 name=self.name,
                 master_interior=_master_face_interior_points(master_faces, mesh),
                 sliding=sliding_upper,
+                augmentation_tolerance=_augmentation_tolerance(
+                    lambda: mean_face_edge_length(master_faces, coords, nid_to_idx)),
             )
+
+        if surface_to_surface:
+            warnings.warn(f"ContactPair '{self.name}': surface-to-surface discretization is not implemented against "
+                          "an analytical rigid surface; the pair is solved node-to-surface", UserWarning)
+            surface_to_surface = False  # read by _augmentation_tolerance
 
         is_2d = False
         if coords is not None and coords.shape[1] == 2:
@@ -1421,7 +1535,7 @@ class ContactPair:
         elif hasattr(mesh, "dim") and mesh.dim == 2:
             is_2d = True
 
-        spec_r = resolve_contact(2 if is_2d else 3, self.constraint_enforcement, sliding_upper,
+        spec_r = resolve_contact(2 if is_2d else 3, enforcement, sliding_upper,
                                  bool(kwargs.get("nlgeom", True)), master="rigid")
         check_spec_honored(spec_r, f"ContactPair '{self.name}'")
         if is_2d:
@@ -1448,7 +1562,7 @@ class ContactPair:
                 penalty_stiffness=float(k_hard_for_augmented),
                 strain_free_adjust=self.adjust,
                 stabilization_coefficient=float(stabilization_coefficient),
-                augmented_lagrange=(self.constraint_enforcement == "AUGMENTED_LAGRANGE"),
+                augmented_lagrange=(enforcement == "AUGMENTED_LAGRANGE"),
                 law=law,
                 chatter_stabilization=bool(chatter_stabilization),
                 hysteresis_band=float(hysteresis_band),
@@ -1456,6 +1570,7 @@ class ContactPair:
                 reference_node=ref_n,
                 ref_idx=ref_idx,
                 name=self.name,
+                augmentation_tolerance=_augmentation_tolerance(lambda: L_char),
             )
 
         return spec_r.load()(
@@ -1467,13 +1582,14 @@ class ContactPair:
             penalty_stiffness=float(k_hard_for_augmented),
             strain_free_adjust=self.adjust,
             stabilization_coefficient=float(stabilization_coefficient),
-            augmented_lagrange=(self.constraint_enforcement == "AUGMENTED_LAGRANGE"),
+            augmented_lagrange=(enforcement == "AUGMENTED_LAGRANGE"),
             law=law,
             chatter_stabilization=bool(chatter_stabilization),
             hysteresis_band=float(hysteresis_band),
             friction_coefficient=float(mu),
             tangential_stiffness_ratio=float(k_t_ratio),
             name=self.name,
+            augmentation_tolerance=_augmentation_tolerance(lambda: L_char),
         )
 
 
@@ -1565,7 +1681,7 @@ class GeneralContact:
         contactEnforcement: Optional[str] = None,
         normal_behavior: str = "HARD",
         normalBehavior: Optional[str] = None,
-        gamma: float = 1.0e8,
+        gamma: Optional[float] = None,
         skin: float = 0.05,
         **kwargs,
     ):
@@ -1587,7 +1703,8 @@ class GeneralContact:
         nb = normalBehavior if normalBehavior is not None else kwargs.get("normal_behavior", normal_behavior)
         self.normal_behavior = str(nb).upper()
 
-        self.gamma = float(kwargs.get("penalty_stiffness", gamma))
+        self.penalty_stiffness = kwargs.get("penalty_stiffness", gamma)  # None: derived where supported
+        self.gamma = 1.0e8 if self.penalty_stiffness is None else float(self.penalty_stiffness)
         self.skin = float(skin)
 
     def build_runtime_constraint(
@@ -1626,7 +1743,15 @@ class GeneralContact:
         explicit = self.included_pairs is not None
         gspec = resolve_contact(3, self.contact_enforcement, "SMALL", scope="general", explicit_pairs=explicit)
         check_spec_honored(gspec, f"GeneralContact '{self.name}'")
+        prop = self.interaction_property
+        if isinstance(prop, str):
+            prop = _resolve_contact_property(self, prop, model)
+        elif prop is None and getattr(self, "interaction_property_ref", None):
+            prop = _resolve_contact_property(self, self.interaction_property_ref, model)
         if self.contact_enforcement in ("DUAL_MORTAR", "STANDARD_MORTAR"):
+            if prop is None and self.normal_behavior != "HARD":
+                raise NotImplementedError(f"GeneralContact '{self.name}': {self.normal_behavior} with "
+                                          f"{self.contact_enforcement} needs an interaction property")
             pairs = list(self.included_pairs)
             if len(pairs) != 1:
                 raise NotImplementedError(
@@ -1647,9 +1772,13 @@ class GeneralContact:
                 master_faces=m_faces,
                 nid_to_idx=nid_to_idx,
                 coords=coords,
-                penalty_stiffness=self.gamma,
+                penalty_stiffness=mortar_penalty_stiffness(
+                    f"GeneralContact '{self.name}'", self.contact_enforcement, prop, s_faces + m_faces, mesh,
+                    getattr(sys_obj, "materials_by_pid", None) or kwargs.get("materials"), 10.0,
+                    explicit=self.penalty_stiffness),
                 mortar_type="STANDARD" if self.contact_enforcement == "STANDARD_MORTAR" else "DUAL",
                 name=self.name,
+                master_interior=_master_face_interior_points(m_faces, mesh),
             )
 
         # 1. 100% Automatic Gathering of Non-Tied Exterior Faces across all Part Instances
@@ -1677,11 +1806,6 @@ class GeneralContact:
                 L_char = float(np.median(edge_lens))
 
         # 2. Resolve Contact Law
-        prop = self.interaction_property
-        if isinstance(prop, str):
-            prop = _resolve_contact_property(self, prop, model)
-        elif prop is None and getattr(self, "interaction_property_ref", None):
-            prop = _resolve_contact_property(self, self.interaction_property_ref, model)
 
         law = None
         damping_coeff = None

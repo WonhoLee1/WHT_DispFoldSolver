@@ -40,6 +40,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from dispsolver.constraint3d.surface_tie3d import _project_point_to_quad4
+from dispsolver.constraint3d.augmentation import (
+    augmentation_violation, mean_face_edge_length, resolve_augmentation_tolerance)
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
 from dispsolver.constraint3d.contact_geometry import (MasterFaceLocator, contact_mode, face_signs,
                                                       normalize_sliding)
@@ -146,6 +148,7 @@ class DeformableSurfaceContactConstraint3D:
         consistent_friction_tangent: bool = False,
         master_interior: Optional[Dict[tuple, np.ndarray]] = None,
         sliding: str = "SMALL",
+        augmentation_tolerance: Optional[float] = None,
     ):
         self.master_interior = dict(master_interior or {})
         # Contact geometry configuration (contact_geometry.contact_mode):
@@ -216,6 +219,11 @@ class DeformableSurfaceContactConstraint3D:
         # self.slave_node_ids, since a candidate slave outside
         # position_tolerance never got paired and has no gap to augment).
         self.augmented_lagrange = bool(augmented_lagrange)
+        self.allowed_penetration: Dict[int, float] = {}
+        if self.augmented_lagrange and augmentation_tolerance is None:
+            augmentation_tolerance = resolve_augmentation_tolerance(
+                mean_face_edge_length(self.master_faces, self.coords, self.nid_to_idx))
+        self.augmentation_tolerance = augmentation_tolerance
         self._lam: Dict[int, float] = {p[0]: 0.0 for p in self.pairs}
         # Chattering gate state, keyed the same way as self._lam above
         # (by slave node id, built from self.pairs -- an unpaired
@@ -342,8 +350,17 @@ class DeformableSurfaceContactConstraint3D:
             n = sign * _quad4_normal(q0[0], q0[1], q0[2], q0[3], xi, eta)
         else:
             n = sign * _quad4_normal(q[0], q[1], q[2], q[3], xi, eta)
-        gap = float(np.dot(xs - xm_proj, n))
+        gap = float(np.dot(xs - xm_proj, n)) + self.allowed_penetration.get(s_nid, 0.0)
         return gap, n, (N1, N2, N3, N4), s_idx, m_idx
+
+    def penetration(self, u: np.ndarray) -> Dict[int, float]:
+        """Penetration per paired slave node, before subtracting the allowed one."""
+        return {s: self.allowed_penetration.get(s, 0.0) - self._current_gap_and_normal(u, s, f, xi, eta, sg)[0]
+                for s, f, xi, eta, sg in self.pairs}
+
+    def set_allowed_penetration(self, values: Dict[int, float]) -> None:
+        """Penetration tolerated per slave node (*CONTACT INTERFERENCE); absent nodes: 0."""
+        self.allowed_penetration = dict(values)
 
     def _friction_force_and_tangent(self, s_nid: int, xs: np.ndarray, q: List[np.ndarray],
                                      n: np.ndarray, p_i: float):
@@ -507,6 +524,7 @@ class DeformableSurfaceContactConstraint3D:
             "_anchor_eta": self._anchor_eta.copy() if hasattr(self, "_anchor_eta") and self._anchor_eta is not None else None,
             "_anchor_face": dict(getattr(self, "_anchor_face", {})),
             "pairs": list(self.pairs),
+            "allowed_penetration": dict(self.allowed_penetration),
             "frozen_active_nodes": set(fan) if fan is not None else None,
         }
 
@@ -514,6 +532,7 @@ class DeformableSurfaceContactConstraint3D:
         """Restore internal contact/friction states upon increment cutback."""
         if not isinstance(state, dict):
             return
+        self.allowed_penetration = dict(state.get("allowed_penetration", {}))  # absent in older restart files
         if state.get("_lam") is not None:
             self._lam = state["_lam"].copy()
         if state.get("_gate_active") is not None:
@@ -557,8 +576,11 @@ class DeformableSurfaceContactConstraint3D:
                 # unilateral variant stalled the Hertz roller INDENT step at
                 # t=0.0486 vs 0.1702, measured 2026-09-30). For HardLaw this
                 # is identical to the former expression.
-                f_mag, k_diag = self.law.evaluate(penetration)
-                if f_mag <= 0.0:
+                if self.augmented_lagrange:  # without the multiplier the Uzawa updates have no effect
+                    f_mag, k_diag = self._lam[s_nid] + self.k_contact * penetration, self.k_contact
+                else:
+                    f_mag, k_diag = self.law.evaluate(penetration)
+                if f_mag <= 0.0 and not self.augmented_lagrange:
                     h_open, k_open = self._law_opening()
                     f_mag = k_open * (penetration - h_open)
                     k_diag = k_open
@@ -762,6 +784,12 @@ class DeformableSurfaceContactConstraint3D:
             xi_new, eta_new, _dist, _proj = _project_point_to_quad4(new_anchor_point, q[0], q[1], q[2], q[3])
             self._anchor_xi[s_nid] = xi_new
             self._anchor_eta[s_nid] = eta_new
+
+    def augmentation_residual(self, u: np.ndarray) -> float:
+        """Largest multiplier violation as a length (see constraint3d.augmentation)."""
+        return max((augmentation_violation(self._lam[s], -self._current_gap_and_normal(u, s, f, xi, eta, sg)[0],
+                                           self.k_contact)
+                    for s, f, xi, eta, sg in self.pairs), default=0.0)
 
     def update_augmented_multipliers(self, u: np.ndarray, omega: float = 1.0) -> Dict[str, float]:
         """Near-verbatim port of SurfaceContactConstraint3D's own method

@@ -46,6 +46,203 @@ class RigidBody(Constraint):
     body_elements: Optional[Union[str, Any]] = None   # Elements belonging to rigid body
     is_analytic: bool = False
 
+    # Solver side: the slaves are ELIMINATED exactly (solver/elimination.py), never penalised:
+    #   u_s = u_RP + (R(theta_RP) - I) (X_s - X_RP)      R = exp([theta]x) with NLGEOM, theta x r without
+    # so a slave reaction lands on the reference node (RF, CM at the RP).
+    supports_dof_map = True  # indexes global DOFs through DofMap
+    _rp_idx: Optional[int] = field(default=None, repr=False)
+    _slave_indices: Optional[np.ndarray] = field(default=None, repr=False)
+    _tie_indices: Optional[np.ndarray] = field(default=None, repr=False)
+    _coords: Optional[np.ndarray] = field(default=None, repr=False)
+    _dim: int = field(default=3, repr=False)
+    _dof_map: Any = field(default=None, repr=False)
+    _nlgeom: bool = field(default=False, repr=False)
+    _bind_error: Optional[Exception] = field(default=None, repr=False)
+
+    def bind(self, nid_to_idx: dict, global_nsets: dict, node_local_to_global: dict, dim: int,
+             global_elsets: dict = None, elem_conn_0based: np.ndarray = None, sys: Any = None,
+             coords: Optional[np.ndarray] = None, dof_map: Any = None) -> bool:
+        """Resolve the reference node and the slave nodes through ``model.regions``.
+
+        A reference that does not resolve raises RegionError (the assembler reports it). Every
+        other refusal is kept in ``_bind_error`` and raised by ``elimination`` at the first solve,
+        because the assembler swallows any other exception raised here as "references do not
+        resolve", which would hide the real reason."""
+        from types import SimpleNamespace
+        from dispsolver.model.regions import describe, make_view, resolve_elem_region, resolve_node_region, resolve_single_node
+        if sys is None:
+            sys = make_view(nid_to_idx, global_nsets, node_local_to_global, global_elsets)
+        view = SimpleNamespace(**vars(sys))
+        view.elem_conn_0based = elem_conn_0based if elem_conn_0based is not None else np.zeros((0, 0), dtype=np.int64)
+        w = describe(self, f"constraint {self.name}")
+        self._bind_error = None
+        if self.ref_point is None or (isinstance(self.ref_point, str) and not self.ref_point.strip()):
+            self._bind_error = ValueError(f"{w}: a rigid body needs a reference node (REF NODE)")
+            return True
+        if not isinstance(self.ref_point, (str, int, np.integer)):
+            self._bind_error = NotImplementedError(
+                f"{w}: the reference point must be a node number or a one-node set name, got {self.ref_point!r}")
+            return True
+        ref_str = str(self.ref_point).strip()
+        rp_idx = resolve_single_node(view, ref_str, what=f"{w} reference node")
+        self._rp_idx = rp_idx
+        self._dim = int(dim)
+        self._dof_map = dof_map
+        self._coords = None if coords is None else np.asarray(coords, dtype=np.float64)[:, :dim].copy()
+        self._slave_indices = np.zeros(0, dtype=np.int64)
+        self._tie_indices = np.zeros(0, dtype=np.int64)
+
+        for label, region in (("TIE NSET", self.tie_nodes), ("PIN NSET", self.pin_nodes), ("ELSET", self.body_elements)):
+            if region is not None and not isinstance(region, str):
+                self._bind_error = NotImplementedError(
+                    f"{w}: {label} must be given as a set name, got {type(region).__name__}")
+                return True
+        tie, pin, elem_nodes = [], [], []
+        if self.tie_nodes is not None:
+            tie = resolve_node_region(view, self.tie_nodes, what=f"{w} TIE NSET").ravel().tolist()
+        if self.pin_nodes is not None:
+            pin = resolve_node_region(view, self.pin_nodes, what=f"{w} PIN NSET").ravel().tolist()
+        if self.body_elements is not None:
+            conn = np.asarray(view.elem_conn_0based)
+            eidx = resolve_elem_region(view, self.body_elements, what=f"{w} ELSET")
+            nodes = np.unique(conn[eidx].ravel()) if len(eidx) else np.zeros(0, dtype=np.int64)
+            elem_nodes = [int(n) for n in nodes if n >= 0]
+        slaves = sorted({int(n) for n in tie + pin + elem_nodes} - {rp_idx})
+        self._slave_indices = np.asarray(slaves, dtype=np.int64)
+        self._tie_indices = np.asarray(sorted({int(n) for n in tie + elem_nodes} - {rp_idx}), dtype=np.int64)
+        return True
+
+    def bind_solver(self, solver: Any, dt: float = 0.0) -> None:
+        """Synchronize geometric nonlinearity mode from the host solver."""
+        self._nlgeom = bool(getattr(solver, "nlgeom", False))
+
+    def _gdof(self, node_idx: int, label: int) -> int:
+        if self._dof_map is not None:
+            return int(self._dof_map.global_dof(node_idx, label, strict=False))
+        return int(node_idx) * self._dim + (label - 1) if 1 <= label <= self._dim else -1
+
+    def _rp_dofs(self) -> Tuple[List[int], List[int]]:
+        """Global DOFs of the reference node: (translations, rotations)."""
+        rot_labels = (6,) if self._dim == 2 else (4, 5, 6)
+        return ([self._gdof(self._rp_idx, d) for d in range(1, self._dim + 1)],
+                [self._gdof(self._rp_idx, d) for d in rot_labels])
+
+    def stiffened_dofs(self) -> List[int]:
+        """The reference node's DOFs: the condensed tangent stiffens all of them (see ``rotation_levers``)."""
+        if self._rp_idx is None:
+            return []
+        t, r = self._rp_dofs()
+        return [d for d in t + r if d >= 0]
+
+    def rotation_levers(self) -> List[tuple]:
+        """``(global rotational DOF, lever arm)`` pairs for the moment scale of the convergence test."""
+        if self._rp_idx is None or self._coords is None or self._slave_indices is None or not len(self._slave_indices):
+            return []
+        lever = float(np.max(np.linalg.norm(self._coords[self._slave_indices] - self._coords[self._rp_idx], axis=1)))
+        return [(d, lever) for d in self._rp_dofs()[1] if d >= 0]
+
+    def assemble(self, u_vec: np.ndarray) -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray], bool]:
+        """No force and no stiffness of its own: the constraint is enforced by elimination, not by a penalty."""
+        return (np.zeros(len(u_vec), dtype=np.float64),
+                (np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.float64)), False)
+
+    def elimination(self, u_vec: np.ndarray):
+        """``EliminationTerms`` of the slave translations at ``u_vec`` (see solver/elimination.py)."""
+        import scipy.sparse as sp
+        from dispsolver.solver.elimination import EliminationTerms
+        from dispsolver.solver.rigid_motion import _E, rotation_2d, rotation_3d_derivatives
+
+        if self._bind_error is not None:
+            raise self._bind_error
+        if self._rp_idx is None:
+            raise RuntimeError(f"rigid body {self.name!r} was not bound to a model")
+        if self.is_analytic:
+            raise NotImplementedError(
+                f"rigid body {self.name!r}: ANALYTICAL SURFACE bodies are not implemented; give ELSET, TIE NSET or PIN NSET")
+        if not len(self._slave_indices):
+            raise NotImplementedError(
+                f"rigid body {self.name!r} has no slave nodes (ELSET / TIE NSET / PIN NSET resolve to nothing); "
+                f"a body defined only by an analytical surface is not implemented")
+        if self._coords is None:
+            raise RuntimeError(f"rigid body {self.name!r} was bound without coordinates")
+        dim = self._dim
+        t_dofs, r_dofs = self._rp_dofs()
+        if min(t_dofs + r_dofs) < 0:
+            raise NotImplementedError(
+                f"rigid body {self.name!r}: reference node has no rotational degrees of freedom in this model")
+        if self._dof_map is not None:
+            rot = (4, 5, 6) if dim == 3 else (6,)
+            bad = [int(n) for n in self._tie_indices if any(self._gdof(int(n), lab) >= 0 for lab in rot)]
+            if bad:
+                raise NotImplementedError(
+                    f"rigid body {self.name!r}: TIE NSET / ELSET nodes carrying rotational DOFs (shell/beam nodes, "
+                    f"or reference nodes of other constraints) are not implemented; use PIN NSET for their translations")
+
+        n = len(u_vec)
+        slaves = self._slave_indices
+        m = dim * len(slaves)
+        slave_dofs = np.array([self._gdof(int(s), d) for s in slaves for d in range(1, dim + 1)], dtype=np.int64)
+        r = self._coords[slaves] - self._coords[self._rp_idx]                      # (ns, dim) lever arms
+        u_rp = np.asarray(u_vec)[t_dofs]
+        theta = np.asarray(u_vec)[r_dofs]
+        nl = bool(self._nlgeom)
+        ns = len(slaves)
+        rows, cols, vals = [], [], []
+
+        def _put(row_block: np.ndarray, col: int, comp_vals: np.ndarray) -> None:
+            rows.extend(row_block.tolist())
+            cols.extend([col] * len(row_block))
+            vals.extend(comp_vals.tolist())
+
+        row_of = lambda k: np.arange(ns) * dim + k                                 # rows of component k of every slave
+        for k in range(dim):                                                       # d u_s,k / d u_RP,k = 1
+            _put(row_of(k), t_dofs[k], np.ones(ns))
+
+        if dim == 2:
+            th = float(theta[0])
+            if nl:
+                R = rotation_2d(th)
+                c, s = np.cos(th), np.sin(th)
+                dR = np.array([[-s, -c], [c, -s]])
+                values = u_rp[None, :] + r @ (R - np.eye(2)).T
+                d_theta = r @ dR.T                                                 # (ns, 2): d u_s / d theta
+            else:
+                values = u_rp[None, :] + th * np.stack([-r[:, 1], r[:, 0]], axis=1)
+                d_theta = np.stack([-r[:, 1], r[:, 0]], axis=1)
+            for k in range(2):
+                _put(row_of(k), r_dofs[0], d_theta[:, k])
+            curvature = None
+            if nl:
+                R_, r_ = R, r
+
+                def curvature(f_slave: np.ndarray, _R=R_, _r=r_) -> sp.spmatrix:
+                    f = np.asarray(f_slave).reshape(-1, 2)
+                    val = -float(np.einsum("sk,sk->", f, _r @ _R.T))               # sum f . d2g/dth2, d2g/dth2 = -R r
+                    return sp.csr_matrix(([val], ([r_dofs[0]], [r_dofs[0]])), shape=(n, n))
+        else:
+            if nl:
+                R, dR, d2R = rotation_3d_derivatives(theta)
+            else:                                                                  # small rotation: R - I = [theta]x
+                dR = _E
+                R = np.eye(3) + np.tensordot(theta, _E, axes=(0, 0))
+            values = u_rp[None, :] + r @ (R - np.eye(3)).T
+            for j in range(3):
+                d_col = r @ dR[j].T                                                # (ns, 3): d u_s / d theta_j
+                for k in range(3):
+                    _put(row_of(k), r_dofs[j], d_col[:, k])
+            curvature = None
+            if nl:
+                def curvature(f_slave: np.ndarray, _d2R=d2R, _r=r) -> sp.spmatrix:
+                    f = np.asarray(f_slave).reshape(-1, 3)
+                    Q = f.T @ _r                                                   # sum_s f_s r_s^T
+                    H = np.einsum("ijab,ab->ij", _d2R, Q)
+                    rr, cc = np.meshgrid(r_dofs, r_dofs, indexing="ij")
+                    return sp.csr_matrix((H.ravel(), (rr.ravel(), cc.ravel())), shape=(n, n))
+
+        jac = sp.csr_matrix((vals, (rows, cols)), shape=(m, n))
+        return EliminationTerms(slave_dofs=slave_dofs, values=np.asarray(values).reshape(-1), jac=jac,
+                                curvature=curvature)
+
     def get_slave_node_ids(self, model: Any = None) -> List[int]:
         """Resolve slaved node IDs from tie_nodes, pin_nodes, or body_elements."""
         nodes: List[int] = []
@@ -83,6 +280,12 @@ class Tie(Constraint):
     Fuses two surfaces/sets together so that relative displacement is zero.
     Follows modern Abaqus/CAE standard terminology: 'main' and 'secondary'
     (with full backward compatibility for legacy 'master' and 'slave').
+
+    The secondary nodes are ELIMINATED exactly (solver/elimination.py): u_s = W u_m with the weights of
+    contact/tie_weights.py, fixed for the whole analysis. ``bind`` moves the tied nodes to X_s = W X_m
+    (ADJUST=YES, the Abaqus default): strain free, because it happens before the elements see the mesh, and
+    the condition for fixed weights to follow a finite rotation. Solid elements with linear facets only: no
+    rotational DOFs and no thickness, so NO ROTATION / NO THICKNESS change nothing.
     """
     main: Optional[Union[str, Any]] = None
     secondary: Optional[Union[str, Any]] = None
@@ -90,8 +293,14 @@ class Tie(Constraint):
     slave: Optional[Union[str, Any]] = None
     position_tolerance: Optional[float] = None
     adjust: bool = True
-    tie_rotations: bool = False
+    tie_rotations: bool = True
     constraint_enforcement: str = "SURFACE_TO_SURFACE"  # "NODE_TO_SURFACE" or "SURFACE_TO_SURFACE"
+    tied_nset: Optional[str] = None                      # ties these secondary nodes whatever their distance
+
+    supports_dof_map = True  # indexes global DOFs through DofMap
+    _slave_dofs: Optional[np.ndarray] = field(default=None, repr=False)
+    _jac: Any = field(default=None, repr=False)
+    _bind_error: Optional[Exception] = field(default=None, repr=False)
 
     def __post_init__(self):
         if self.main is None and self.master is not None:
@@ -106,6 +315,125 @@ class Tie(Constraint):
 
         if self.main is None or self.secondary is None:
             raise ValueError("Tie constraint requires both 'main' (or 'master') and 'secondary' (or 'slave').")
+        self.constraint_enforcement = str(self.constraint_enforcement).upper().replace(" ", "_")
+        if self.constraint_enforcement not in ("SURFACE_TO_SURFACE", "NODE_TO_SURFACE"):
+            raise ValueError(f"tie {self.name!r}: TYPE must be SURFACE TO SURFACE or NODE TO SURFACE, "
+                             f"got {self.constraint_enforcement}")
+        if self.position_tolerance is not None and self.tied_nset is not None:
+            raise ValueError(f"tie {self.name!r}: POSITION TOLERANCE and TIED NSET are mutually exclusive")
+        if self.position_tolerance is not None and not self.position_tolerance >= 0.0:
+            raise ValueError(f"tie {self.name!r}: POSITION TOLERANCE must be a distance >= 0, got {self.position_tolerance}")
+
+    # no force of its own: enforced by elimination, like the rigid body
+    assemble = RigidBody.assemble
+
+    def bind(self, nid_to_idx: dict, global_nsets: dict, node_local_to_global: dict, dim: int,
+             global_elsets: dict = None, elem_conn_0based: np.ndarray = None, sys: Any = None,
+             coords: Optional[np.ndarray] = None, dof_map: Any = None, model: Any = None) -> bool:
+        """Compute the weights and, with ADJUST=YES, move the tied nodes IN PLACE in ``coords`` (the array the
+        solver mesh is built from). Errors are raised by ``elimination``, as in RigidBody.bind."""
+        from dispsolver.model.regions import RegionError
+        self._bind_error = None
+        try:
+            self._bind_surfaces(sys, np.asarray(elem_conn_0based), coords, dof_map, model)
+        except RegionError:
+            raise
+        except Exception as exc:
+            self._bind_error = exc
+        return True
+
+    def _facets(self, region: Any, sys: Any, conn: np.ndarray, coords: np.ndarray, model: Any):
+        """(facets as tuples of node indices with outward normals, axisymmetric?) of an element-based surface,
+        or (None, False) when ``region`` is not one."""
+        from dispsolver.loads.integration import (
+            _2D_QUAD_EDGES, _2D_TRI_EDGES, _C3D4_FACES, _C3D6_FACES, _C3D8_FACES, _classify_element)
+        from dispsolver.model.interaction import _part_surface_owner
+        from dispsolver.model.step_plan import _surface_faces
+        faces = _surface_faces(region, sys, model)
+        if faces is None and "." not in str(region) and model is not None:
+            owner = _part_surface_owner(region, model)                  # bare name of the only instance's surface
+            faces = _surface_faces(f"{owner[0]}.{region}", sys, model) if owner else None
+        if faces is None:
+            return None, False
+        tables = ({"CPE4": _2D_QUAD_EDGES, "CAX4": _2D_QUAD_EDGES, "CPE3": _2D_TRI_EDGES} if coords.shape[1] == 2
+                  else {"C3D8": _C3D8_FACES, "C3D6": _C3D6_FACES, "C3D4": _C3D4_FACES})
+        out, kinds = [], set()
+        for gid, fid in faces:
+            etype, nodes = sys.elem_types[gid - 1], conn[gid - 1]
+            nodes = nodes[nodes >= 0]
+            kind = _classify_element(etype, len(nodes))
+            if kind not in tables:
+                raise NotImplementedError(
+                    f"tie {self.name!r}: surface {region!r} lies on {etype} elements; only solid elements with linear "
+                    f"facets can be tied (a quadratic facet's mid-side nodes would stay untied)")
+            facet = nodes[tables[kind][int(fid)]]
+            t = coords[facet[1]] - coords[facet[0]]
+            normal = np.array([t[1], -t[0]]) if len(t) == 2 else np.cross(t, coords[facet[2]] - coords[facet[0]])
+            outward = np.dot(normal, coords[facet].mean(axis=0) - coords[nodes].mean(axis=0)) > 0.0
+            out.append(tuple(int(n) for n in (facet if outward else facet[::-1])))
+            kinds.add(kind)
+        return out, "CAX4" in kinds
+
+    def _bind_surfaces(self, sys: Any, conn: np.ndarray, coords: np.ndarray, dof_map: Any, model: Any) -> None:
+        import warnings
+        import scipy.sparse as sp
+        from dispsolver.contact.tie_weights import tie_weights, typical_diagonal
+        from dispsolver.model.regions import resolve_node_region
+        w = f"tie {self.name!r}"
+        main, axisymmetric = self._facets(self.main, sys, conn, coords, model)
+        if main is None:
+            raise NotImplementedError(f"{w}: the main surface {self.main!r} is not element-based (*SURFACE, TYPE=ELEMENT); "
+                                      f"node-based main surfaces are not implemented")
+        secondary, _ = self._facets(self.secondary, sys, conn, coords, model)
+        candidates = (np.unique(np.concatenate(secondary)) if secondary is not None
+                      else resolve_node_region(sys, self.secondary, what=f"{w} secondary surface"))
+        if self.tied_nset is not None:
+            chosen = np.unique(resolve_node_region(sys, self.tied_nset, what=f"{w} TIED NSET"))
+            if not np.isin(chosen, candidates).all():
+                raise ValueError(f"{w}: TIED NSET {self.tied_nset!r} holds nodes that are not on the secondary surface")
+            candidates = chosen
+        # nodes shared by the two surfaces are already connected: Abaqus drops them from the secondary surface
+        candidates = np.setdiff1d(candidates, np.concatenate(main))
+        if not len(candidates):
+            raise ValueError(f"{w}: no secondary node to tie (all of them are shared with the main surface)")
+        rotating = np.union1d(candidates, np.concatenate(main))
+        if any(len(dof_map.active_labels(n)) > dof_map.dim for n in rotating):
+            raise NotImplementedError(f"{w}: surface nodes with rotational DOFs are not implemented")
+        tied, W, tolerance = tie_weights(
+            secondary, main, candidates, coords, tolerance=self.position_tolerance, axisymmetric=axisymmetric,
+            surface_to_surface=self.constraint_enforcement == "SURFACE_TO_SURFACE", tie_all=self.tied_nset is not None)
+        if not tied.any():
+            raise ValueError(f"{w}: no secondary node lies within the position tolerance {tolerance:.4g} of the main surface")
+        slaves, free = candidates[tied], candidates[~tied]
+        if len(free):
+            label = {sys.nid_to_idx[g]: f"{inst}.{n}" for (inst, n), g in sys.node_local_to_global.items()}
+            warnings.warn(f"{w}: {len(free)} of {len(candidates)} secondary nodes are outside the position tolerance "
+                          f"{tolerance:.4g}: not tied, they stay free: " + ", ".join(label[i] for i in free[:20])
+                          + (", ..." if len(free) > 20 else ""))
+        offset = np.linalg.norm(W @ coords - coords[slaves], axis=1)
+        if self.adjust:
+            coords[slaves] = W @ coords
+        elif offset.max() > 1e-6 * typical_diagonal(main, coords):
+            raise NotImplementedError(
+                f"{w}: ADJUST=NO with secondary nodes off the main surface (up to {offset.max():.4g}) needs an offset that "
+                f"rotates with the main surface, which is not implemented: close the gap or use ADJUST=YES")
+        dim = coords.shape[1]
+        rows = W.tocoo()
+        transl = dof_map.transl_dofs
+        self._slave_dofs = transl[slaves].ravel()
+        self._jac = sp.csr_matrix(
+            (np.repeat(rows.data, dim),
+             ((rows.row[:, None] * dim + np.arange(dim)).ravel(), transl[rows.col].ravel())),
+            shape=(len(slaves) * dim, dof_map.num_dofs))
+
+    def elimination(self, u_vec: np.ndarray):
+        """``EliminationTerms`` of the tied nodes: u_s = W u_m (see solver/elimination.py)."""
+        from dispsolver.solver.elimination import EliminationTerms
+        if self._bind_error is not None:
+            raise self._bind_error
+        if self._jac is None:
+            raise RuntimeError(f"tie {self.name!r} was not bound to a model")
+        return EliminationTerms(slave_dofs=self._slave_dofs, values=self._jac @ np.asarray(u_vec), jac=self._jac, mean=True)
 
 
 @dataclass
