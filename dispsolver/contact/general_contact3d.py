@@ -24,6 +24,7 @@ import numpy as np
 
 from dispsolver.contact.bvh_tree3d import DynamicBVHTree3D, AABB3D
 from dispsolver.contact.contact_surface import auto_detect_exterior_3d, ContactSurface3D
+from dispsolver.contact.nodal_output import NodalContactOutput, from_nodal_force
 from dispsolver.constraint3d.surface_tie3d import _project_point_to_quad4
 
 
@@ -446,6 +447,10 @@ class GeneralContact3D:
     def reproject_deformed(self, u: np.ndarray) -> None:
         """Update BVH collision hierarchy with deformed coordinates."""
         self.bvh.refit(u)
+
+    def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
+        """Contact state of the nodes of both surfaces (contact.nodal_output); the opening is not available."""
+        return from_nodal_force(self.faces, self.nid_to_idx, self.coords, u, self.assemble(u)[0], self.mu > 0.0)
 
     def get_active_set(self, u: np.ndarray) -> frozenset:
         """Return frozenset of participating node IDs currently in penetrating contact."""

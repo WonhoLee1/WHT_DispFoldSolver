@@ -338,6 +338,8 @@ class TestContactFieldAndEnergyVariables:
             strain_free_adjust=False,
         )
 
+        from dispsolver.model.dof_map import DofMap
+
         class DummySolver:
             def __init__(self, mesh, constraints):
                 self.mesh = mesh
@@ -349,6 +351,7 @@ class TestContactFieldAndEnergyVariables:
                 u[3 * 1 + 2] = -0.1  # node 2 z
                 self.u = u
                 self.f_int = np.zeros(24, dtype=np.float64)
+                self.dof_map = DofMap.uniform(8, 3)
 
         solver = DummySolver(mesh, [contact])
 

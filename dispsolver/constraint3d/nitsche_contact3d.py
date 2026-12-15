@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple, Set, Sequence
 import numpy as np
 
+from dispsolver.contact.nodal_output import NodalContactOutput, from_nodal_force
 from dispsolver.constraint3d.surface_tie3d import _project_point_to_quad4
 from dispsolver.constraint3d.contact_geometry import (MasterFaceLocator, contact_mode, face_signs,
                                                       normalize_sliding)
@@ -272,6 +273,10 @@ class NitscheContactConstraint3D:
                 "master_face": m_face,
                 "quad_points": quad_points,
             })
+
+    def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
+        """Contact state per slave node (contact.nodal_output); the opening is not available."""
+        return from_nodal_force(self.slave_faces, self.nid_to_idx, self.coords, u, self.assemble(u)[0])
 
     def get_active_set(self, u: np.ndarray) -> frozenset:
         """Return frozenset of slave node IDs that participate in active penetrating contact."""

@@ -122,13 +122,13 @@ def test_linear_pressure_overclosure_slope_is_the_mortar_stiffness(tmp_path):
     assert _base_reaction(executor) == pytest.approx(_force(1.0e-4, k), rel=2e-3)
 
 
-@pytest.mark.parametrize("behavior", [
-    ("*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=EXPONENTIAL", "0.001, 10.0"),
-    ("*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=HARD", "*FRICTION", "0.3"),
-], ids=["exponential", "friction"])
-def test_mortar_refuses_interaction_properties_it_does_not_implement(tmp_path, behavior):
-    with pytest.raises(NotImplementedError):
-        _solve(_model(tmp_path, behavior=behavior))
+@pytest.mark.parametrize("behavior, sliding, message", [
+    (("*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=EXPONENTIAL", "0.001, 10.0"), "", "pressure-overclosure"),
+    (("*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=HARD", "*FRICTION", "0.3"), ", SMALL SLIDING", "friction"),
+], ids=["exponential", "friction with small sliding"])
+def test_mortar_refuses_interaction_properties_it_does_not_implement(tmp_path, behavior, sliding, message):
+    with pytest.raises(NotImplementedError, match=message):
+        _solve(_model(tmp_path, behavior=behavior, pair=f"*CONTACT PAIR, INTERACTION=INT{sliding}"))
 
 
 def test_general_contact_class_refuses_augmented_lagrange():
@@ -275,7 +275,7 @@ def test_general_contact_mortar_uses_the_interaction_property():
     assert _general_mortar(soft).k_contact == pytest.approx(5.0)
     rough = ContactProperty(name="R")
     rough.TangentialBehavior(formulation="PENALTY", table=((0.3,),))
-    with pytest.raises(NotImplementedError, match="frictionless"):
+    with pytest.raises(NotImplementedError, match="friction with DUAL_MORTAR"):
         _general_mortar(rough)
 
 

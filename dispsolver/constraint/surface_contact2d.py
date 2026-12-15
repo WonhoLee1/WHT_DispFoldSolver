@@ -13,6 +13,7 @@ from typing import Any, List, Tuple, Dict, Optional, Set
 import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix
 
+from dispsolver.contact.nodal_output import NodalContactOutput, from_spring_forces
 from dispsolver.constraint3d.augmentation import augment_multipliers, augmentation_violation
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
 
@@ -68,6 +69,7 @@ class SurfaceContactConstraint2D:
         self.name = name
         self.slave_node_ids = list(slave_node_ids)
         self.nid_to_idx = dict(nid_to_idx)
+        self.coords = np.asarray(coords, dtype=np.float64)[:, :2]
         self.point = np.asarray(rigid_line_point, dtype=np.float64)[:2]
         self.point_init = self.point.copy()
         n_raw = np.asarray(rigid_line_normal, dtype=np.float64)[:2]
@@ -129,6 +131,13 @@ class SurfaceContactConstraint2D:
             frozen = nid in (self.frozen_active_nodes or ())
             return (f, self.penalty_stiffness) if f > 0.0 or frozen else (0.0, 0.0)
         return self.law.evaluate(pen)
+
+    def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
+        """Contact state per slave node (contact.nodal_output)."""
+        pen = self._penetrations(u)
+        force = np.array([self._force(nid, g)[0] for nid, g in pen.items()])
+        return from_spring_forces(self, u, list(pen), force, -np.array(list(pen.values())),
+                                  np.zeros(len(pen), dtype=bool), np.zeros((len(pen), 1)))
 
     def get_active_set(self, u: np.ndarray) -> frozenset:
         """Slave node IDs that carry a contact force (Severe Discontinuity Iteration tracking)."""

@@ -10,6 +10,7 @@ import numpy as np
 
 from dispsolver.material3d.numba_materials import material_dispatch_3d
 from dispsolver.output.variables import FieldPosition, FieldType
+from dispsolver.output.contact_fields import recover_contact_fields
 from dispsolver.output.field_data import FieldOutput
 
 _TET4_TYPES = {"C3D4", "C3D4_ANP", "ANP"}
@@ -255,94 +256,7 @@ def recover_3d_fields(
                 res["PEEQ"] = FieldOutput("PEEQ", "Equivalent plastic strain", FieldType.SCALAR, FieldPosition.CENTROID, peeq_data, elem_labels)
 
     # 4. Contact Variables: CPRESS, COPEN, CSHEAR, CSTATUS, CSLIP
-    need_cpress = "CPRESS" in requested_vars
-    need_copen = "COPEN" in requested_vars
-    need_cshear = "CSHEAR" in requested_vars
-    need_cstatus = "CSTATUS" in requested_vars
-    need_cslip = "CSLIP" in requested_vars
-
-    if need_cpress or need_copen or need_cshear or need_cstatus or need_cslip:
-        node_labels = np.array(list(mesh.nodes.keys()), dtype=np.int32)
-        cpress_data = np.zeros(n_nodes, dtype=np.float64)
-        copen_data = np.zeros(n_nodes, dtype=np.float64)
-        cstatus_data = np.zeros(n_nodes, dtype=np.float64)
-        cshear_data = np.zeros((n_nodes, 2), dtype=np.float64)
-        cslip_data = np.zeros((n_nodes, 2), dtype=np.float64)
-
-        if hasattr(solver, "constraints") and solver.constraints:
-            for c in solver.constraints:
-                # 1. SurfaceContactConstraint3D (Node-to-Rigid-Plane)
-                if hasattr(c, "slave_node_ids") and hasattr(c, "normal") and hasattr(c, "point") and hasattr(c, "_normal_pressure"):
-                    for s_nid in c.slave_node_ids:
-                        s_idx = c.nid_to_idx.get(s_nid, None)
-                        if s_idx is None or s_idx >= n_nodes:
-                            continue
-                        xs, p_i = c._normal_pressure(u, s_nid)
-                        gap_offset = c._gap_offset.get(s_nid, 0.0) if hasattr(c, "_gap_offset") else 0.0
-                        gap = float(np.dot(xs - c.point, c.normal)) - gap_offset
-                        copen_data[s_idx] = gap
-                        cpress_data[s_idx] = p_i
-                        if p_i <= 0.0:
-                            cstatus_data[s_idx] = 0.0
-                        else:
-                            is_slip = False
-                            if hasattr(c, "_friction_force_and_tangent") and getattr(c, "mu", 0.0) > 0.0:
-                                f_t_3d, Ktt, is_slip, s1, s2, s_mag = c._friction_force_and_tangent(s_nid, xs, p_i)
-                                t1 = getattr(c, "t1", np.array([1.0, 0.0, 0.0]))
-                                t2 = getattr(c, "t2", np.array([0.0, 1.0, 0.0]))
-                                cshear_data[s_idx, 0] = float(np.dot(f_t_3d, t1))
-                                cshear_data[s_idx, 1] = float(np.dot(f_t_3d, t2))
-                                cslip_data[s_idx, 0] = s1
-                                cslip_data[s_idx, 1] = s2
-                            cstatus_data[s_idx] = 2.0 if is_slip else 1.0
-
-                # 2. DeformableSurfaceContactConstraint3D (Node-to-Segment deformable)
-                elif hasattr(c, "_pairs") and hasattr(c, "_normal_pressure") and hasattr(c, "_current_gap_and_normal"):
-                    for pair in c._pairs:
-                        s_nid = pair[0]
-                        m_face = pair[1]
-                        xi, eta, sign = pair[2], pair[3], pair[4]
-                        s_idx = c.nid_to_idx.get(s_nid, None)
-                        if s_idx is None or s_idx >= n_nodes:
-                            continue
-                        xs, p_i = c._normal_pressure(u, s_nid, m_face, xi, eta, sign)
-                        gap, n, N_shape, _, _ = c._current_gap_and_normal(u, s_nid, m_face, xi, eta, sign)
-                        copen_data[s_idx] = gap
-                        cpress_data[s_idx] = p_i
-                        if p_i <= 0.0:
-                            cstatus_data[s_idx] = 0.0
-                        else:
-                            is_slip = False
-                            if getattr(c, "mu", 0.0) > 0.0:
-                                m_idx = [c.nid_to_idx[nid] for nid in m_face]
-                                q = [c.coords[i] + u[3 * i : 3 * i + 3] for i in m_idx]
-                                f_t_3d, Ktt, is_slip, s1, s2, s_mag, t1, t2 = c._friction_force_and_tangent(s_nid, xs, q, n, p_i)
-                                cshear_data[s_idx, 0] = float(np.dot(f_t_3d, t1))
-                                cshear_data[s_idx, 1] = float(np.dot(f_t_3d, t2))
-                                cslip_data[s_idx, 0] = s1
-                                cslip_data[s_idx, 1] = s2
-                            cstatus_data[s_idx] = 2.0 if is_slip else 1.0
-
-                # 3. Generic fallback
-                elif hasattr(c, "get_active_set"):
-                    active = c.get_active_set(u)
-                    for s_nid in active:
-                        idx = nid_to_idx.get(s_nid, None)
-                        if idx is not None and idx < n_nodes:
-                            if cstatus_data[idx] == 0.0:
-                                cstatus_data[idx] = 1.0
-
-        if need_cpress:
-            res["CPRESS"] = FieldOutput("CPRESS", "Contact pressure", FieldType.SCALAR, FieldPosition.NODES, cpress_data, node_labels, component_labels=("CPRESS",))
-        if need_copen:
-            res["COPEN"] = FieldOutput("COPEN", "Contact opening", FieldType.SCALAR, FieldPosition.NODES, copen_data, node_labels, component_labels=("COPEN",))
-        if need_cstatus:
-            res["CSTATUS"] = FieldOutput("CSTATUS", "Contact status (0=Open, 1=Stick, 2=Slip)", FieldType.SCALAR, FieldPosition.NODES, cstatus_data, node_labels, component_labels=("CSTATUS",))
-        if need_cshear:
-            res["CSHEAR"] = FieldOutput("CSHEAR", "Frictional shear stress", FieldType.VECTOR, FieldPosition.NODES, cshear_data, node_labels, component_labels=("CSHEAR1", "CSHEAR2"))
-        if need_cslip:
-            res["CSLIP"] = FieldOutput("CSLIP", "Contact slip", FieldType.VECTOR, FieldPosition.NODES, cslip_data, node_labels, component_labels=("CSLIP1", "CSLIP2"))
-
+    res.update(recover_contact_fields(solver, requested_vars, 3))
 
     return res
 

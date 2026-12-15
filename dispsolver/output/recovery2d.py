@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple, Sequence
 import numpy as np
 
 from dispsolver.output.variables import FieldPosition, FieldType
+from dispsolver.output.contact_fields import recover_contact_fields
 from dispsolver.output.field_data import FieldOutput
 
 
@@ -209,62 +210,7 @@ def recover_2d_fields(
                 res["PEEQ"] = FieldOutput("PEEQ", "Equivalent plastic strain", FieldType.SCALAR, FieldPosition.CENTROID, peeq_data, elem_labels)
 
     # 4. Contact Variables: CPRESS, COPEN, CSHEAR, CSTATUS, CSLIP
-    need_cpress = "CPRESS" in requested_vars
-    need_copen = "COPEN" in requested_vars
-    need_cshear = "CSHEAR" in requested_vars
-    need_cstatus = "CSTATUS" in requested_vars
-    need_cslip = "CSLIP" in requested_vars
-
-    if need_cpress or need_copen or need_cshear or need_cstatus or need_cslip:
-        cpress_data = np.zeros(n_nodes, dtype=np.float64)
-        copen_data = np.zeros(n_nodes, dtype=np.float64)
-        cstatus_data = np.zeros(n_nodes, dtype=np.float64)
-        cshear_data = np.zeros((n_nodes, 1), dtype=np.float64)
-        cslip_data = np.zeros((n_nodes, 1), dtype=np.float64)
-
-        if hasattr(solver, "constraints") and solver.constraints:
-            for c in solver.constraints:
-                if hasattr(c, "slave_node_ids") and hasattr(c, "normal") and hasattr(c, "ref_coords"):
-                    curr_pt = c._get_current_plane_point(u) if hasattr(c, "_get_current_plane_point") else getattr(c, "point", np.zeros(2))
-                    normal = c.normal
-                    for nid in c.slave_node_ids:
-                        idx = c.nid_to_idx.get(nid, None)
-                        if idx is None or idx >= n_nodes:
-                            continue
-                        X0 = c.ref_coords.get(nid, None)
-                        if X0 is None:
-                            continue
-                        u_node = u_arr[idx]
-                        curr_pos = X0 + u_node
-                        offset = c.initial_offsets.get(nid, 0.0) if hasattr(c, "initial_offsets") else 0.0
-                        gap = float(np.dot(curr_pos - curr_pt, normal)) + offset
-                        copen_data[idx] = gap
-                        if gap < 0.0:
-                            pen = -gap
-                            k_pen = getattr(c, "penalty_stiffness", 1e8)
-                            p_i = k_pen * pen
-                            cpress_data[idx] = p_i
-                            cstatus_data[idx] = 1.0  # Stick / closed
-                        else:
-                            cstatus_data[idx] = 0.0  # Open
-                elif hasattr(c, "get_active_set"):
-                    active = c.get_active_set(u)
-                    for nid in active:
-                        idx = nid_to_idx.get(nid, None)
-                        if idx is not None and idx < n_nodes:
-                            cstatus_data[idx] = 1.0
-
-        if need_cpress:
-            res["CPRESS"] = FieldOutput("CPRESS", "Contact pressure", FieldType.SCALAR, FieldPosition.NODES, cpress_data, node_labels, component_labels=("CPRESS",))
-        if need_copen:
-            res["COPEN"] = FieldOutput("COPEN", "Contact opening", FieldType.SCALAR, FieldPosition.NODES, copen_data, node_labels, component_labels=("COPEN",))
-        if need_cstatus:
-            res["CSTATUS"] = FieldOutput("CSTATUS", "Contact status (0=Open, 1=Stick, 2=Slip)", FieldType.SCALAR, FieldPosition.NODES, cstatus_data, node_labels, component_labels=("CSTATUS",))
-        if need_cshear:
-            res["CSHEAR"] = FieldOutput("CSHEAR", "Frictional shear stress", FieldType.SCALAR, FieldPosition.NODES, cshear_data.flatten(), node_labels, component_labels=("CSHEAR1",))
-        if need_cslip:
-            res["CSLIP"] = FieldOutput("CSLIP", "Contact slip", FieldType.SCALAR, FieldPosition.NODES, cslip_data.flatten(), node_labels, component_labels=("CSLIP1",))
-
+    res.update(recover_contact_fields(solver, requested_vars, 2))
 
     return res
 

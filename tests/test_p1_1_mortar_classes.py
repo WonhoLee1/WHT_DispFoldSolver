@@ -59,6 +59,28 @@ def test_uniform_penetration_gives_uniform_pressure(cls, geometry, mortar_type):
     np.testing.assert_allclose(np.cross(x + u.reshape(-1, 3), f).sum(axis=0), 0.0, atol=1e-9)
 
 
+@pytest.mark.parametrize("mortar_type", ["DUAL", "STANDARD"])
+@pytest.mark.parametrize("n, distort", [(1, 0.0), (3, 0.06)])
+@pytest.mark.parametrize("covered", [0.999, 0.7, 0.5, 0.1, 1e-3])
+@pytest.mark.parametrize("cls", CLASSES)
+def test_facets_hanging_over_the_master_edge_carry_pressure_times_covered_area(cls, covered, n, distort, mortar_type):
+    """The master ends at x = `covered` of the unit slave: the uniform pressure K * PEN acts on
+    that part only, with its resultant at the centroid of the part."""
+    master, fm = _grid(1, 1, 0.0, lx=2.0, ly=2.0)
+    c, x, ns = _build(cls, _grid(n, n, 0.1, up=False, distort=distort),
+                      (master + [covered - 2.0, -0.5, 0.0], fm), mortar_type=mortar_type)
+    u = np.zeros(x.size)
+    u[2:3 * ns:3] = -(0.1 + PEN)
+    f, _, stats = c.assemble(u)
+    f = np.asarray(f).reshape(-1, 3)
+    force = K * PEN * covered
+    assert stats["max_penetration"] == pytest.approx(PEN, rel=1e-8)
+    for side, sign in ((slice(None, ns), -1.0), (slice(ns, None), 1.0)):
+        assert sign * f[side, 2].sum() == pytest.approx(force, rel=1e-8)
+        assert sign * (x[side, 0] @ f[side, 2]) == pytest.approx(force * covered / 2, rel=1e-7)
+        assert sign * (x[side, 1] @ f[side, 2]) == pytest.approx(force / 2, rel=1e-7)
+
+
 @pytest.mark.parametrize("cls", CLASSES)
 def test_initial_overclosure_is_penetration_when_the_master_body_is_known(cls):
     """Surfaces already overlapping in the reference configuration: the side the master

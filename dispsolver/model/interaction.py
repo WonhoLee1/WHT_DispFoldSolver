@@ -276,6 +276,8 @@ class ContactProperty:
     name: str
     normal_behavior: str = "HARD"
     friction: Optional[float] = None
+    slip_tolerance: Optional[float] = None  # *FRICTION, SLIP TOLERANCE; None: the Abaqus default 0.005
+    elastic_slip: Optional[float] = None    # *FRICTION, ELASTIC SLIP (a length); overrides slip_tolerance
 
     # --- Scale-based auto-derivation (B.7) ---
     softness_scale: float = 1.0
@@ -462,26 +464,36 @@ class ContactProperty:
         Parameters
         ----------
         formulation : str
-            PENALTY | FRICTIONLESS
+            PENALTY | FRICTIONLESS; anything else is refused.
         table : Optional[Sequence[Tuple[float, ...]]]
             For PENALTY: ((friction_coeff, ), )
         fraction : Optional[float]
-            Alternative scalar friction coefficient.
+            With `table`, the Abaqus meaning: allowable elastic slip as a fraction of the characteristic
+            surface dimension (default 0.005). Without `table`, a scalar friction coefficient.
+        absoluteDistance (keyword) : Optional[float]
+            Allowable elastic slip as a length. Both are used by the finite-sliding 3D mortar classes.
 
         [ABAQUS PARITY & THEORETICAL DIVERGENCE SPECIFICATION]
         In Abaqus/Standard, non-zero friction introduces non-symmetric tangent stiffness
         terms when sliding occurs (|tau| = mu * p), which forces the use of non-symmetric
         solvers (unsymm=YES), doubling memory and solve time.
-        In WHT Solver, stick-slip tangential friction is regularized using a symmetric
+        The finite-sliding 3D mortar class uses the exact unsymmetric tangent. In the other
+        contact classes, stick-slip tangential friction is regularized using a symmetric
         projection tangent:
             K_tt = (mu * p / s_mag) * (T - s_hat (x) s_hat)
         preserving bit-level matrix symmetry (|K - K^T| = 0.0) during stick and radial return,
         maintaining high-speed symmetric PARDISO LLT Cholesky factorization.
         """
         form = str(formulation).upper()
+        if form not in ("FRICTIONLESS", "PENALTY"):
+            raise NotImplementedError(f"ContactProperty '{self.name}': TangentialBehavior formulation {form} "
+                                      "is not implemented (PENALTY or FRICTIONLESS)")
         if form == "FRICTIONLESS":
             self.friction = None
         else:
+            self.elastic_slip = kwargs.get("absoluteDistance")
+            if table is not None:
+                self.slip_tolerance = fraction
             if table is not None and len(table) > 0 and len(table[0]) > 0:
                 self.friction = float(table[0][0])
             elif fraction is not None:
@@ -715,17 +727,21 @@ def _master_face_interior_points(master_faces, mesh) -> Dict[tuple, np.ndarray]:
 
 
 def mortar_penalty_stiffness(owner: str, enforcement: str, prop: Optional["ContactProperty"], faces: list,
-                             mesh: Any, materials: Any, factor: float, explicit: Optional[float] = None) -> float:
+                             mesh: Any, materials: Any, factor: float, explicit: Optional[float] = None,
+                             friction: bool = False) -> float:
     """Pressure per penetration of a mortar contact: ``explicit``, else the slope of a linear
     pressure-overclosure, else ``factor`` times the stiffness of the elements under ``faces``.  The mortar
-    classes implement the linear penalty p = k <penetration> only; anything else on the interaction
-    property is refused."""
+    classes implement the linear penalty p = k <penetration> only, and friction (``friction``) in the
+    finite-sliding one; anything else on the interaction property is refused."""
     prop = prop if prop is not None else ContactProperty(name="DEFAULT")
     soft = prop.normal_behavior == "SOFT_LINEAR"
     linear = soft or (prop.normal_behavior == "HARD" and prop.penalty_form != "NONLINEAR")
-    if not linear or prop.clearance_at_zero_pressure or prop.friction:
+    if prop.friction and not friction:
+        raise NotImplementedError(f"{owner}: friction with {enforcement} enforcement is implemented for "
+                                  "finite-sliding 3D surface-to-surface contact only")
+    if not linear or prop.clearance_at_zero_pressure:
         raise NotImplementedError(
-            f"{owner}: {enforcement} enforcement supports frictionless "
+            f"{owner}: {enforcement} enforcement supports "
             "hard or linear pressure-overclosure with zero clearance at zero pressure only")
     if explicit is not None:
         return float(explicit) * prop.stiffness_scale_factor
@@ -738,6 +754,19 @@ def mortar_penalty_stiffness(owner: str, enforcement: str, prop: Optional["Conta
     if k_surface is None:  # no element connectivity: no scale to derive a default from
         k_surface = 1.0e7
     return factor * k_surface * (prop.softness_scale if soft else 1.0) * prop.stiffness_scale_factor
+
+
+def mortar_friction(prop: Optional["ContactProperty"]) -> Dict[str, float]:
+    """Friction arguments of the finite-sliding mortar class; unset ones keep the Abaqus defaults there."""
+    values = {"friction_coefficient": prop.friction, "slip_tolerance": prop.slip_tolerance,
+              "elastic_slip": prop.elastic_slip} if prop is not None else {}
+    return {key: float(value) for key, value in values.items() if value is not None}
+
+
+def _warn_elastic_slip_unused(owner: str, prop: Optional["ContactProperty"]) -> None:
+    if prop is not None and prop.friction and (prop.slip_tolerance or prop.elastic_slip):
+        warnings.warn(f"{owner}: SLIP TOLERANCE / ELASTIC SLIP is used by finite-sliding 3D mortar contact only; "
+                      "this contact class sticks with its own tangential stiffness", UserWarning)
 
 
 def _get_element_face_local_nodes(elem: Any, f_idx: int) -> Optional[Tuple[int, ...]]:
@@ -1153,7 +1182,19 @@ class ContactPair:
         return (getattr(ctrl, "absolute_penetration_tolerance", None),
                 getattr(ctrl, "relative_penetration_tolerance", None))
 
-    def build_runtime_constraint(
+    def build_runtime_constraint(self, mesh: Any, nid_to_idx: Dict[int, int], coords: Optional[np.ndarray] = None,
+                                 model: Any = None, **kwargs) -> Any:
+        """Resolve this CAE-level contact definition into a concrete runtime constraint."""
+        constraint = self._build_constraint(mesh, nid_to_idx, coords, model, **kwargs)
+        if not hasattr(constraint, "slave_faces") and not hasattr(constraint, "slave_segments"):
+            # One force per node: its contact pressure needs the area of the slave surface.
+            faces = _resolve_master_faces(self.slave, mesh, model=model, sys=kwargs.get("sys"))
+            if faces:
+                from dispsolver.contact.nodal_output import SlaveArea
+                constraint.slave_area = SlaveArea(faces, nid_to_idx, constraint.coords, self.sliding == "FINITE")
+        return constraint
+
+    def _build_constraint(
         self,
         mesh: Any,
         nid_to_idx: Dict[int, int],
@@ -1166,7 +1207,6 @@ class ContactPair:
         materials: Optional[Dict[int, Any]] = None,
         **kwargs,
     ) -> Any:
-        """Resolve this CAE-level contact definition into a concrete runtime constraint."""
         sliding_upper = str(self.sliding).upper()
         if sliding_upper not in ("SMALL", "FINITE"):
             raise NotImplementedError(
@@ -1393,10 +1433,10 @@ class ContactPair:
         mu = prop.friction if prop is not None and prop.friction is not None else 0.0
         k_t_ratio = getattr(prop, "tangential_stiffness_ratio", 0.1) if prop is not None else 0.1
 
-        def _mortar_stiffness(slave_faces) -> float:
+        def _mortar_stiffness(slave_faces, friction: bool = False) -> float:
             return mortar_penalty_stiffness(
                 f"ContactPair '{self.name}'", enforcement, prop, list(slave_faces) + list(master_faces),
-                mesh, materials, stiffness_factor, explicit=penalty_stiffness)
+                mesh, materials, stiffness_factor, explicit=penalty_stiffness, friction=friction)
 
         if not is_rigid_master:
             master_faces = _resolve_master_faces(self.master, mesh, model=model, sys=sys_obj)
@@ -1482,7 +1522,8 @@ class ContactPair:
                         master_faces=master_faces,
                         nid_to_idx=nid_to_idx,
                         coords=coords,
-                        penalty_stiffness=_mortar_stiffness(slave_faces),
+                        penalty_stiffness=_mortar_stiffness(slave_faces, friction=True),
+                        **mortar_friction(prop),
                         mortar_type=m_type,
                         name=self.name,
                         master_interior=_master_face_interior_points(master_faces, mesh),
@@ -1505,6 +1546,7 @@ class ContactPair:
                             lambda: mean_face_edge_length(master_faces, coords, nid_to_idx)),
                     )
 
+            _warn_elastic_slip_unused(f"ContactPair '{self.name}'", prop)
             return spec3.load()(
                 slave_node_ids=slave_node_ids,
                 master_faces=master_faces,
@@ -1538,6 +1580,7 @@ class ContactPair:
         spec_r = resolve_contact(2 if is_2d else 3, enforcement, sliding_upper,
                                  bool(kwargs.get("nlgeom", True)), master="rigid")
         check_spec_honored(spec_r, f"ContactPair '{self.name}'")
+        _warn_elastic_slip_unused(f"ContactPair '{self.name}'", prop)
         if is_2d:
             m_pt = np.asarray(self.master.point, dtype=np.float64)[:2] if hasattr(self.master, "point") else np.zeros(2)
             m_n = self.master.unit_normal()[:2] if hasattr(self.master, "unit_normal") else np.array([0.0, 1.0])

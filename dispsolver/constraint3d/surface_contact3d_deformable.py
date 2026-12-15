@@ -39,6 +39,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
+from dispsolver.contact.nodal_output import NodalContactOutput, from_spring_forces, tangent_frame
 from dispsolver.constraint3d.surface_tie3d import _project_point_to_quad4
 from dispsolver.constraint3d.augmentation import (
     augmentation_violation, mean_face_edge_length, resolve_augmentation_tolerance)
@@ -742,6 +743,21 @@ class DeformableSurfaceContactConstraint3D:
             if p_i <= 0.0:
                 return xs, q, n, 0.0
         return xs, q, n, p_i
+
+    def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
+        """Contact state per paired slave node (contact.nodal_output)."""
+        count = len(self.pairs)
+        force, gap = np.zeros(count), np.zeros(count)
+        sliding, shear = np.zeros(count, dtype=bool), np.zeros((count, 2))
+        for i, (nid, face, xi, eta, sign) in enumerate(self.pairs):
+            xs, q, n, force[i] = self._normal_pressure(u, nid, face, xi, eta, sign)
+            gap[i] = (self._current_gap_and_normal(u, nid, face, xi, eta, sign)[0]
+                      - self.allowed_penetration.get(nid, 0.0))
+            f_t = self._friction_force_and_tangent(nid, xs, q, n, force[i])[0]
+            # a committed sliding node sits exactly on the friction limit
+            sliding[i] = self.mu * force[i] > 0.0 and np.linalg.norm(f_t) >= self.mu * force[i] * (1.0 - 1e-9)
+            shear[i] = tangent_frame(n) @ f_t
+        return from_spring_forces(self, u, [pair[0] for pair in self.pairs], force, gap, sliding, shear)
 
     def get_friction_state(self, u: np.ndarray) -> frozenset:
         """Pure query (no side effects), mirrors get_active_set()'s own

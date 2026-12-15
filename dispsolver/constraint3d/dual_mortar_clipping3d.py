@@ -20,6 +20,7 @@ from dispsolver.constraint3d.surface_contact3d_s2s import (
     _quad4_shape_functions,
     _quad4_normal,
 )
+from dispsolver.contact.nodal_output import NodalContactOutput
 from dispsolver.constraint3d.surface_tie3d import _project_point_to_quad4
 from dispsolver.constraint3d.augmentation import (
     augment_multipliers, augmentation_violation, mean_face_edge_length, resolve_augmentation_tolerance)
@@ -207,6 +208,14 @@ class DualMortarClippedContactConstraint3D:
         frozen = self.frozen_active_nodes or ()
         p = {nid: self._lam[nid] + self.k_contact * g for nid, g in g_tilde.items()}
         return {nid: v if nid in frozen else max(0.0, v) for nid, v in p.items()}
+
+    def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
+        """Contact state per slave node (contact.nodal_output)."""
+        p, g = self._pressures(self._compute_g_tilde(u)), self.penetration(u)
+        ids = np.array(self._slave_nids)
+        return NodalContactOutput(ids, np.array([p[n] for n in self._slave_nids]),
+                                  np.where(self._D != 0.0, [-g[n] for n in self._slave_nids], np.nan),
+                                  np.zeros(len(ids), dtype=bool), np.zeros((len(ids), 2)))
 
     def get_active_set(self, u: np.ndarray) -> frozenset:
         """Closed slave nodes: tells the solver when a contact status changes."""

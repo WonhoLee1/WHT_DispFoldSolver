@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple, Set
 import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix
 
+from dispsolver.contact.nodal_output import NodalContactOutput, from_spring_forces, tangent_frame
 from dispsolver.constraint3d.augmentation import augment_multipliers, augmentation_violation
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
 
@@ -70,6 +71,8 @@ class DeformableSurfaceContactConstraint2D:
 
         # Incremental friction tracking: accumulated elastic slip per slave node
         self._elastic_slip: Dict[int, float] = {nid: 0.0 for nid in self.slave_node_ids}
+        # Slip summed over the increments in contact, on the tangent of contact.nodal_output.tangent_frame
+        self._total_slip: Dict[int, float] = {nid: 0.0 for nid in self.slave_node_ids}
         self._u_inc_start: Optional[np.ndarray] = None
         self._lam: Dict[int, float] = {nid: 0.0 for nid in self.slave_node_ids}
 
@@ -235,6 +238,26 @@ class DeformableSurfaceContactConstraint2D:
             return (f, self.k_contact) if f > 0.0 or frozen else (0.0, 0.0)
         return self.law.evaluate(pen)
 
+    def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
+        """Contact state per slave node that faces a main segment (contact.nodal_output)."""
+        normals = self._compute_nodal_normals(u)
+        pairs = {n: self._find_active_pair(u, n, nodal_normals=normals) for n in self.slave_node_ids}
+        pairs = {n: pair for n, pair in pairs.items() if pair is not None}
+        count = len(pairs)
+        force, gap = np.zeros(count), np.zeros(count)
+        sliding, shear = np.zeros(count, dtype=bool), np.zeros((count, 1))
+        x = u if self._u_inc_start is None else u - self._u_inc_start
+        for i, (nid, (m1, m2, gap[i], normal, tangent, xi, _)) in enumerate(pairs.items()):
+            force[i] = self._force(nid, -gap[i])[0]
+            if self.mu > 0.0 and force[i] > 0.0:
+                s, a, b = (self.nid_to_idx[n] for n in (nid, m1, m2))
+                du = x[2 * s: 2 * s + 2] - (1.0 - xi) * x[2 * a: 2 * a + 2] - xi * x[2 * b: 2 * b + 2]
+                trial, limit = self.k_t * (self._elastic_slip[nid] + float(du @ tangent)), self.mu * force[i]
+                sliding[i] = abs(trial) >= limit * (1.0 - 1e-9)  # a committed sliding node sits on the limit
+                shear[i] = np.clip(trial, -limit, limit) * (tangent_frame(normal) @ tangent)
+        slip = np.array([[self._total_slip[n]] for n in pairs]).reshape(count, 1) if self.mu > 0.0 else None
+        return from_spring_forces(self, u, list(pairs), force, gap, sliding, shear, slip)
+
     def get_active_set(self, u: np.ndarray) -> frozenset:
         """Slave nodes that carry a contact force (severe-discontinuity tracking)."""
         return frozenset(n for n, pen in self.penetration(u).items() if any(self._force(n, pen)))
@@ -268,7 +291,7 @@ class DeformableSurfaceContactConstraint2D:
                 if res is None:
                     self._elastic_slip[s_nid] = 0.0
                     continue
-                m1_nid, m2_nid, gap, _, tangent, xi, _ = res
+                m1_nid, m2_nid, gap, normal, tangent, xi, _ = res
                 f_mag, k_n = self._force(s_nid, -gap)
                 if not (f_mag or k_n):
                     self._elastic_slip[s_nid] = 0.0
@@ -285,6 +308,7 @@ class DeformableSurfaceContactConstraint2D:
                 dum = (1.0 - xi) * dum1 + xi * dum2
 
                 d_s_rel = float(np.dot(dus - dum, tangent))
+                self._total_slip[s_nid] += float(tangent_frame(normal)[0] @ (dus - dum))
                 s_trial = self._elastic_slip.get(s_nid, 0.0) + d_s_rel
                 s_crit = (self.mu * f_mag / self.k_t) if self.k_t > 0.0 else 0.0
 
@@ -422,6 +446,7 @@ class DeformableSurfaceContactConstraint2D:
         fan = self.frozen_active_nodes
         return {
             "_elastic_slip": {k: float(v) for k, v in self._elastic_slip.items()},
+            "_total_slip": dict(self._total_slip),
             "_u_inc_start": self._u_inc_start.copy() if self._u_inc_start is not None else None,
             "_lam": {k: float(v) for k, v in self._lam.items()},
             "frozen_active_nodes": set(fan) if fan is not None else None,
@@ -433,6 +458,8 @@ class DeformableSurfaceContactConstraint2D:
             return
         if state.get("_elastic_slip") is not None:
             self._elastic_slip = {k: float(v) for k, v in state["_elastic_slip"].items()}
+        if "_total_slip" in state:  # absent in older restart files
+            self._total_slip = dict(state["_total_slip"])
         if "_u_inc_start" in state:
             u_st = state["_u_inc_start"]
             self._u_inc_start = u_st.copy() if u_st is not None else None

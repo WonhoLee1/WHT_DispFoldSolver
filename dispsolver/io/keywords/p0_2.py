@@ -273,7 +273,10 @@ def _direct_coupling(reader: AbaqusInputReader, block: AbaqusKeywordBlock, kind:
     params={
         "ROUGH": ParamSpec("ROUGH", supported=False),
         "EXPONENTIAL DECAY": ParamSpec("EXPONENTIAL DECAY", aliases=["EXPONENTIAL_DECAY"], supported=False),
-        "SLIP TOLERANCE": ParamSpec("SLIP TOLERANCE", aliases=["SLIP_TOLERANCE"], supported=False),
+        "SLIP TOLERANCE": ParamSpec("SLIP TOLERANCE", aliases=["SLIP_TOLERANCE"]),
+        "ELASTIC SLIP": ParamSpec("ELASTIC SLIP", aliases=["ELASTIC_SLIP"]),
+        "LAGRANGE": ParamSpec("LAGRANGE", supported=False),
+        "TAUMAX": ParamSpec("TAUMAX", supported=False),
         "USER": ParamSpec("USER", supported=False),
     },
     rows=RowSpec(column_types=[float], min_columns=1, max_columns=5),
@@ -288,7 +291,15 @@ def _handle_friction(reader: AbaqusInputReader, block: AbaqusKeywordBlock):
         msg = "*FRICTION outside *SURFACE INTERACTION scope — skipped"
         reader.report("error", "bad-context", msg, block)
         return
-    reader.model.contact_properties[target].friction = float(rows[0][0])
+    prop = reader.model.contact_properties[target]
+    prop.friction = float(rows[0][0])
+    for keyword, attribute in (("slip tolerance", "slip_tolerance"), ("elastic slip", "elastic_slip")):
+        value = block.params.get(keyword, block.params.get(keyword.replace(" ", "_")))
+        if value not in (None, ""):
+            setattr(prop, attribute, float(value))
+    if len(rows) > 1 or any(v is not None for v in rows[0][1:]):
+        reader.report("error", "friction-dependence", "*FRICTION: the dependence of the coefficient on slip rate, "
+                      "pressure, temperature or field variables is not implemented; the first value is used", block)
 
 
 _ALL_CONTEXTS = frozenset({KeywordContext.GLOBAL, KeywordContext.PART, KeywordContext.ASSEMBLY,

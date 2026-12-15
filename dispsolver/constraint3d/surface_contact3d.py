@@ -40,6 +40,7 @@ import numpy as np
 
 from dispsolver.constraint3d.augmentation import augmentation_violation, resolve_augmentation_tolerance
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
+from dispsolver.contact.nodal_output import NodalContactOutput, from_spring_forces, tangent_frame
 
 
 class SurfaceContactConstraint3D:
@@ -653,6 +654,21 @@ class SurfaceContactConstraint3D:
             if p_i <= 0.0:
                 return xs, 0.0
         return xs, p_i
+
+    def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
+        """Contact state per slave node (contact.nodal_output)."""
+        count = len(self.slave_node_ids)
+        force, gap = np.zeros(count), np.zeros(count)
+        sliding, shear = np.zeros(count, dtype=bool), np.zeros((count, 2))
+        frame = tangent_frame(self.normal)
+        for i, nid in enumerate(self.slave_node_ids):
+            xs, force[i] = self._normal_pressure(u, nid)
+            gap[i] = float(np.dot(xs - self.point, self.normal)) - self._gap_offset[nid]
+            f_t = self._friction_force_and_tangent(nid, xs, force[i])[0]
+            # a committed sliding node sits exactly on the friction limit
+            sliding[i] = self.mu * force[i] > 0.0 and np.linalg.norm(f_t) >= self.mu * force[i] * (1.0 - 1e-9)
+            shear[i] = frame @ f_t
+        return from_spring_forces(self, u, self.slave_node_ids, force, gap, sliding, shear)
 
     def get_friction_state(self, u: np.ndarray) -> frozenset:
         """Pure query (no side effects), mirrors get_active_set()'s own

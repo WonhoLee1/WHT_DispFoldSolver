@@ -185,7 +185,7 @@ def test_finite_sliding_mortar_supports_standard_and_dual():
     # Dual
     fs_dual = FiniteSlidingDualMortar3D(
         slave_faces=[(1, 2, 3, 4)],
-        master_faces=[(5, 6, 7, 8)],
+        master_faces=[(8, 7, 6, 5)],
         nid_to_idx=nid_to_idx,
         coords=coords,
         mortar_type="DUAL",
@@ -196,7 +196,7 @@ def test_finite_sliding_mortar_supports_standard_and_dual():
     # Standard
     fs_std = FiniteSlidingDualMortar3D(
         slave_faces=[(1, 2, 3, 4)],
-        master_faces=[(5, 6, 7, 8)],
+        master_faces=[(8, 7, 6, 5)],
         nid_to_idx=nid_to_idx,
         coords=coords,
         mortar_type="STANDARD",

@@ -32,16 +32,17 @@ def test_wohlmuth_biorthogonality():
         [2.0, 1.5, 0.0],
         [0.0, 1.5, 0.0],
     ], dtype=np.float64)
+    facing = coords[::-1]  # same square, opposite normal: covers the slave facet completely
 
-    nid_to_idx = {1: 0, 2: 1, 3: 2, 4: 3}
+    nid_to_idx = {n: n - 1 for n in range(1, 9)}
     slave_faces = [(1, 2, 3, 4)]
-    master_faces = [(1, 2, 3, 4)]  # dummy
+    master_faces = [(5, 6, 7, 8)]
 
     contact = FiniteSlidingDualMortar3D(
         slave_faces=slave_faces,
         master_faces=master_faces,
         nid_to_idx=nid_to_idx,
-        coords=coords,
+        coords=np.vstack([coords, facing]),
     )
 
     A_f = contact._A_f[0]

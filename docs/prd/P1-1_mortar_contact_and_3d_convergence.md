@@ -7,7 +7,7 @@
 - **선행 패키지**: `P1-3` ✅ (`DofMap`, 커밋 `6e145c8`) — `S4`의 `*RIGID BODY` 회전 DOF가 이를 사용한다
 - **슬라이스 전략**: `Vertical Slice` (`S2`의 기하 커널 교체만 `Expand–Contract`: 신규 커널 병행 추가 → 접촉 클래스 이관 → 중복 구현 삭제)
 - **Seam 합의 상태**: `S1 승인 (2026-12-13, "권장으로 진행")`, `S2~S4 대기` — 해당 슬라이스 착수 직전에 합의를 받는다. 합의 전 슬라이스의 테스트·코드는 쓰지 않는다.
-- **상태**: `T1·T2·T3·T3b·T4(a~e)·T5·T6 구현·통합` (모두 미커밋). `T4`의 LM+PDASS(`R3(c)`)는 미구현, `T7`(Gate 4) 진행 중. 구현 기록은 `§3.1`~`§3.7`
+- **상태**: `T1·T2·T3·T3b·T4(a~e)·T5·T6 구현·통합` (커밋 `3b17138`). `T4`의 LM+PDASS(`R3(c)`)는 미구현, `T7`(Gate 4) 진행 중. 구현 기록은 `§3.1`~`§3.8`
 
 > 기록 원칙: `§2`의 수치는 2026-12-13에 직접 실행·grep으로 읽은 값이다. 직접 확인하지 못한 것은 "미확인"이라 쓴다.
 > 패키지 크기 경고: `MASTER_PLAN.md §4.3`의 `P1-1` 한 줄에는 서로 독립인 작업이 6개 들어 있다 (3D AL 계약, 기하 커널 통합, 집행기 3종, `*CONTACT INTERFERENCE`, Nitsche 정리, `*TIE`/`*RIGID BODY`). `§6`에서 가치 순으로 슬라이스를 나눈다.
@@ -78,7 +78,7 @@
 
 ---
 
-### 3.1 T1 구현 기록 (2026-12-13, 미커밋)
+### 3.1 T1 구현 기록 (2026-12-13, 커밋 `3b17138`)
 
 - **수락 게이트**: `DynamicSolver3D._freeze_lift_ok` 맨 앞에 `max_violation(constraints, u) > 1 → 거부`를 넣었다. 이 함수는 두 Newton 루프의 수락 지점 6곳 모두가 후보 `u`로 호출하므로 편집 한 곳이 양쪽에 적용된다. 위반량은 `max|max(0, λ+k·pen) − λ|/k`(길이), 기준은 구속의 `augmentation_tolerance`. 평형 허용치는 바꾸지 않았다.
 - **허용치**: `constraint3d/augmentation.py`. 상대 0.1%(유한 미끄럼 면-면 5%), 절대, 동시 지정 오류, 비양수·NaN 오류.
@@ -89,7 +89,7 @@
 - **반복 비용(2-큐브 픽스처, max_iters=120, plain/hooks)**: 기본 1e-2 → 18/19회, 1e-3 → 26/28, 1e-5 → 44/45, 1e-8 → 69/71. 모두 수렴하고 관통은 허용치 이하. `solve_step` 기본 `max_iters=25`, hooks 기본 50이므로 **기본 허용치보다 조이면 반복 한도를 넘어 `converged=False`(컷백)가 될 수 있다** — 선형 수축(0.765/회)이 원인이며 쌍대 Newton 가속기(`T1b`)의 근거다.
 - **테스트**: `tests/test_p1_1_al_contract.py` 17건(Red 확인 후 Green). 기존 `test_augmented_lagrangian_now_wired_for_deformable_hard`는 단언 `1e-8` 불변, 픽스처에 절대 허용치 요청 추가.
 
-### 3.2 T2 구현 기록 — 단일 면-면 커널 (2026-12-13, 미커밋)
+### 3.2 T2 구현 기록 — 단일 면-면 커널 (2026-12-13, 커밋 `3b17138`)
 
 - **신규 파일만 추가(Expand)**: `dispsolver/contact/mortar_kernel3d.py`의 `mortar_coupling(slave_faces, master_faces, x, search_distance, basis)` → `D, M, gap, normals, weight, area`. 슬레이브 면 중심 법선 평면에 투영 → 기존 Numba 클립·역사상 재사용 → 부채꼴 분할 7점(5차) 적분. 삼각형·사각형 혼합, DUAL(피복 영역 기준 쌍직교)·STANDARD 기저. 후보쌍은 `FlatBVHTree3D`이며 버퍼가 차면 키워서 다시 찾는다(잘림 방지).
 - **테스트**: `tests/test_p1_1_mortar_kernel.py` 25건. 변형(mutation) 10종을 모두 검출(1차에는 4종이 살아남아 테스트를 보강). 해석해: 비정합 면의 선형장 재현, 상수 압력의 일관 절점하중(양면), 부분 겹침 면적, 90°·임의 회전 불변, 길이 단위 불변.
@@ -105,17 +105,17 @@
   원인은 미확정(가설): 마스터 꼭짓점을 슬레이브 **매개변수 공간**으로 역사상한 뒤 자르기 때문에, 전자는 역사상 값이 ±2로 잘리고(`surface_tie3d.py:79-80`) 후자는 찌그러진 면 바깥에서 다른 근으로 간다. 커널은 물리 평면에서 자르므로 해당 경로가 없다.
 - **초기 관통 부호**: 두 클래스를 `master_interior` 없이 만들면 처음부터 관통한 면을 **열린 틈으로 읽어 접촉력이 0**이다(위 비교에서 관통 0.01 → −0.01). `ContactPair`는 대미끄럼 클래스에만 `master_interior`를 넘기므로 소미끄럼 Mortar 경로에 남아 있다. `T3`/`T4`에서 해소 대상.
 
-### 3.3 T3 구현 기록 — Mortar 클래스 이관 (2026-12-13, 미커밋)
+### 3.3 T3 구현 기록 — Mortar 클래스 이관 (2026-12-13, 커밋 `3b17138`)
 
 - 두 클래스의 겹침 다각형·적분점 생성을 `mortar_kernel3d.facet_overlaps`로 교체하고 중복 `clip_polygon_2d`/`triangulate_convex_polygon` 2벌을 삭제했다. 힘·접선 조립 코드는 유지했다. `tests/test_p1_1_mortar_classes.py` 18건(이관 전 11건 실패 → 전부 통과).
-- 쌍대 기저: 소미끄럼은 피복 영역 기준. 대미끄럼은 완전 피복 면만 적분점과 같은 구적으로 다시 계산하고, 부분 피복 면은 종전의 전체 면 기저를 유지한다.
+- 쌍대 기저: 소미끄럼은 피복 영역 기준. 대미끄럼은 완전 피복 면만 적분점과 같은 구적으로 다시 계산하고, 부분 피복 면은 종전의 전체 면 기저를 유지했다(§3.8에서 피복 영역 기준으로 교체).
 - 적분은 7점(5차)이다. 3점으로는 $\int N_aN_b$(4차)가 부정확해 기존 직교성 테스트가 깨졌다.
 - 소미끄럼 클래스와 `GeneralContact`의 Mortar 경로에 `master_interior`를 전달해, 초기 관통을 열린 틈으로 읽던 결함을 해소했다.
 - **발견(HEAD부터 존재, `R7` 위반)**: 대미끄럼 클래스의 접선은 유한차분과 **43~110%** 어긋난다. 이관 전후 값이 같다. 경계선 적분(`use_contour_integral`) 항이 슬레이브 면 자신의 모서리까지 더하는 것이 큰 원인으로, 이 항을 끄면 시험한 6개 형상 모두에서 4~19%로 준다. 나머지는 법선·가중치 미분 누락이다(추정). `T3b`에서 정확한 접선으로 교체한다. 소미끄럼 클래스는 2~4%(법선 회전 미분 생략, 코드에 문서화된 근사).
 
 - T1~T3 시점 스냅샷의 전체 스위트(3분할, 2026-12-14): 2200 passed / 20 failed. 실패 목록은 기준선 20건과 같다(새 실패 0, 해소 0).
 
-### 3.4 T3b 구현 기록 — 두 Mortar 클래스의 정확 접선 (2026-12-14, 미커밋, `R7`)
+### 3.4 T3b 구현 기록 — 두 Mortar 클래스의 정확 접선 (2026-12-14, 커밋 `3b17138`, `R7`)
 
 - **대미끄럼(`FiniteSlidingDualMortar3D`)**: 면 쌍 적분을 24개 좌표로 복소 스텝 미분하고 희소 연쇄법칙으로 조립한다. 유한차분 대비 오차는 HEAD 43~110%에서 1e-6 미만이 됐다.
 - 경계선 적분 항(`use_contour_integral`)은 유한차분과 맞지 않는 항으로 확인돼 삭제했다. Python 대체 경로와 `assemble_finite_sliding_mortar_numba`도 삭제했다.
@@ -124,7 +124,7 @@
 - **삭제한 테스트 2건**: `test_popp_leibniz_boundary_variation_contour_integral`(틀린 항을 고정하던 테스트), `test_numba_jit_assembly_parity`(비교할 두 번째 경로가 없어짐).
 - 검증: `tests/test_p1_1_mortar_classes.py`의 유한차분 접선 테스트와 강체 회전 불변 테스트(두 클래스 공통).
 
-### 3.5 T4 구현 기록 — 집행기와 간섭 (2026-12-14, 미커밋)
+### 3.5 T4 구현 기록 — 집행기와 간섭 (2026-12-14, 커밋 `3b17138`)
 
 - **(a) 자동 강성**: Mortar 페널티는 $k = s\cdot\min(E/h)\cdot$ scale이며 단위는 압력/길이다. 종전 기본값은 블록 크기 0.05에서 힘이 76배 작았다.
 - **(b) 침묵 무시 제거**: Mortar의 지수·표·비선형 법칙, 마찰, 0이 아닌 간극은 `NotImplementedError`다. `SOFT_LINEAR`는 입력한 기울기를 쓴다.
@@ -146,13 +146,13 @@
   - 스텝 체크포인트가 접촉 승수·허용 관통을 저장하지 않았다. 이제 저장한다.
   - 대미끄럼 클래스의 `get_active_set`이 절대 문턱(1e-4, 1e-7)을 써서 작은 압력의 접촉을 열린 것으로 보고했다. 힘이 있으면 닫힌 것으로 본다.
   - 삼각형 면(사면체·쐐기 요소)은 두 Mortar 클래스에서 종전에도 `IndexError`로 죽었다. 생성 시점에 `NotImplementedError`로 거부한다(미지원 유지).
-  - 실측: 면이 마스터 가장자리를 벗어날 때 힘은 덮인 면적과 함께 연속으로 0이 된다(급변 없음). 다만 **일부만 덮인 면**은 전체 면 기저를 써서 힘이 이상값(압력 x 덮인 면적)과 다르다. 단일 면, 균일 관통에서 절반이 덮이면 DUAL 1.56배, STANDARD 0.63배. 덮인 부분의 쌍대 기저가 필요하며 남은 과제다.
+  - 실측: 면이 마스터 가장자리를 벗어날 때 힘은 덮인 면적과 함께 연속으로 0이 된다(급변 없음). **일부만 덮인 면**은 2026-12-16에 해결했다(§3.8).
   - 미확인: Riks·모달·양해법과 `*RIGID BODY`·`*CONTACT INTERFERENCE`의 조합.
   - 남김: `solve_step_augmented`/`solve_augmented_step`의 `augment_tol`은 쌍의 허용치와 별개인 절대값이다(벤치마크에서만 호출).
 
 ### 3.6 T6 구현 기록 — `*RIGID BODY` (2026-12-14, 브랜치 `worktree-agent-ac01251978913aa77`, 커밋 `b1bac7d`)
 
-- 2026-12-14에 master 작업 트리로 합쳤다(미커밋, 충돌 없음).
+- 2026-12-14에 master 작업 트리로 합쳤다(커밋 `3b17138`, 충돌 없음).
 - **통합 중 발견한 결함**: Newton 반복의 `u`에는 슬레이브의 새 위치가 없어서(조립 함수 안에서만 반영) AL 승수 갱신과 수락 판정이 지난 증분의 위치를 봤다. 그 결과 강체로 누르는 AL 접촉이 승수 없이 순수 페널티 값으로 수락됐다(9.995, 정답 10.0). 두 Newton 루프가 공유하는 `_update_contact_state`와 `_freeze_lift_ok`에서 슬레이브를 먼저 강제하도록 고쳤다. 테스트: `test_augmented_lagrange_contact_under_a_rigid_body`.
 - **RP 번호 제약 해제**: `DofMap`을 모르는 구속에는 풀이기가 병진 자유도만 모은 벡터를 주고 힘·접선을 전역 번호로 옮긴다(`dof_map.constraint_u`, `constraint_to_global`). 기준 노드가 둘 이상이거나 솔리드 절점보다 앞에 있어도 접촉을 쓸 수 있다. 종전의 거부 검사 `check_constraint_dof_support`는 없앴고, 그 거부를 요구하던 `P1-3` 테스트는 올바른 DOF에 작용하는지 보는 테스트로 바꿨다.
 - `solver/elimination.py`의 `elimination(u) -> EliminationTerms` 계약을 `T5` `*TIE`($u_s = D^{-1}M u_m$)가 그대로 쓴다.
@@ -173,6 +173,16 @@
   - 주 면 가장자리를 허용치보다 더 벗어난 종속 절점이 외삽 가중치(-0.4, 1.4)로 묶였다. 이제 경고하고 자유로 둔다.
   - 남김: 체크포인트 뒤에 만들어진 접촉의 승수는 되돌리지 않는다. 3D 변형체 노드-면 접촉의 `CPRESS` 출력이 0이다(`recovery3d.py`가 없는 이름 `_pairs`를 찾음, 기존 결함). 기본 `C3D8`은 큰 처짐에서 내력의 모멘트 평형이 2% 어긋난다(`C3D8_FBAR`는 0, 기존 특성).
 - **테스트**: `tests/test_p1_1_tie.py` 63건. `test_tie_without_solver_implementation_fails_at_solve_not_silently`는 전제(미구현)가 사라져 허용치 밖 쌍이 오류를 내는지 보는 테스트로 바꿨다.
+
+### 3.8 일부만 덮인 면의 기저 (2026-12-16)
+
+- **결함**: 종속 면이 주 면의 가장자리를 벗어나면 힘이 `압력 x 덮인 면적`과 달랐다. 가중 기저 `A`와 `D`를 면 전체로 적분했기 때문이다. 절반이 덮인 단일 면에서 DUAL 1.56배, STANDARD 0.63배였다. 2D `DualMortarContactConstraint2D`도 같은 결함이 있었다.
+- **수정**: `A = D M^-1`, `D_a = int N_a`를 **덮인 부분에서만** 적분한다(Cichosz & Bischoff 2011, Popp 등 2013). `ΣΨ = 1`과 `∫Ψ_a = D_a`가 유지되어 균일 관통의 압력과 합력 위치가 정확하다. 3D 접선은 기저의 변화까지 미분한다. 질량 행렬이 특이해지는 가는 띠(조건수 1e10 초과)만 `A = I`를 쓴다.
+- **2D에서 함께 고친 것**: 보간한 쌍대 압력이 음수인 적분점을 버려 힘이 접선과 맞지 않던 것, `total_normal_force`가 힘이 아니라 절점 압력의 합이던 것, 상태 복원 뒤 기저가 갱신되지 않을 수 있던 것.
+- **테스트**: 덮인 비율 0.999~0.001의 힘·합력 위치(3D 두 클래스 x 기저 2종 x 메시 2종, 2D는 100%까지). 수정 전 3D 대미끄럼 20건 실패. 기대값은 그대로 두고 입력만 고친 기존 테스트 2건: 주 면이 종속 면 자신이거나 같은 방향을 향해 접촉이 성립하지 않던 것(`test_wohlmuth_biorthogonality`, `test_finite_sliding_mortar_supports_standard_and_dual`).
+- **남음**: 2D 대미끄럼 접선은 법선·구간 경계·기저의 변화를 뺀 근사다(종전과 같음, `P1-2`).
+
+- **접촉 출력(`CPRESS` 등)은 믿을 수 없다(코드 확인, 기존 결함, `P1-2`에서 설계)**: mortar 클래스와 3D 변형체 노드-면은 `CPRESS`·`COPEN`이 항상 0이고, 절점 스프링 클래스는 압력이 아니라 힘을 낸다. 2D는 AL 승수와 압력-침투 법칙을 무시한다(`output/recovery2d.py`·`recovery3d.py`가 클래스 이름 대신 속성 유무로 분기). 접촉 클래스가 절점별 압력·간격·상태를 직접 내는 공통 계약이 필요하다.
 
 ---
 
@@ -205,12 +215,12 @@
 
 | 슬라이스 ID | 단계 구분 | 선행 | 전달 행위 | 대상 시임 | Red→Green 상태 |
 |---|---|---|---|---|---|
-| **T1** | `Slice` | None | 3D AL 수락·승수 갱신 계약: 승수 고정점(길이 허용치) 수락 게이트를 두 Newton 루프의 공유 헬퍼로 추가, 실패 테스트 해소 | `S1` | `Green, 미커밋` |
-| **T2** | `Expand` | None | 단일 면-면 기하 커널 신규 추가(`FlatBVHTree3D` 승격 포함) + Puso–Laursen/90° 회전 테스트 | `S2` | `Green, 미커밋` |
-| **T3** | `Migrate` | `T2` | Mortar 클래스(소변형·대미끄럼)를 신규 커널로 이관, 중복 클립 구현 삭제(`Contract`) | `S2` | `Green, 미커밋 (T3b 포함)` |
-| **T4** | `Slice` | `T2` | 집행기 3종 정리, 자동 $k_n$ 재정의(`s≈10`, 연질측), `GeneralContact3D` 침묵 무시 해소, `*CONTACT INTERFERENCE` | `S3` | `a~e Green, 미커밋; LM+PDASS 미구현` |
-| **T5** | `Slice` | `P1-3` | `Model` `*TIE`($T^TKT$ 응축) 연결, 강체면 타이 포함 | `S4` | `Green, 작업 트리에 통합, 미커밋` |
-| **T6** | `Slice` | `P1-3` | `Model` `*RIGID BODY` 운동학적 소거(RP 회전 포함), 2D·3D | `S4` | `Green, 작업 트리에 통합, 미커밋` |
+| **T1** | `Slice` | None | 3D AL 수락·승수 갱신 계약: 승수 고정점(길이 허용치) 수락 게이트를 두 Newton 루프의 공유 헬퍼로 추가, 실패 테스트 해소 | `S1` | `Green, 3b17138` |
+| **T2** | `Expand` | None | 단일 면-면 기하 커널 신규 추가(`FlatBVHTree3D` 승격 포함) + Puso–Laursen/90° 회전 테스트 | `S2` | `Green, 3b17138` |
+| **T3** | `Migrate` | `T2` | Mortar 클래스(소변형·대미끄럼)를 신규 커널로 이관, 중복 클립 구현 삭제(`Contract`) | `S2` | `Green, 3b17138 (T3b 포함)` |
+| **T4** | `Slice` | `T2` | 집행기 3종 정리, 자동 $k_n$ 재정의(`s≈10`, 연질측), `GeneralContact3D` 침묵 무시 해소, `*CONTACT INTERFERENCE` | `S3` | `a~e Green, 3b17138; LM+PDASS 미구현` |
+| **T5** | `Slice` | `P1-3` | `Model` `*TIE`($T^TKT$ 응축) 연결, 강체면 타이 포함 | `S4` | `Green, 3b17138` |
+| **T6** | `Slice` | `P1-3` | `Model` `*RIGID BODY` 운동학적 소거(RP 회전 포함), 2D·3D | `S4` | `Green, 3b17138` |
 | **T7** | `Contract & Gate 4` | `T1~T6` | 2축 `code-review`, 전체 회귀 A/B, `MASTER_PLAN.md §5` 갱신 | `S1..S4` | `진행 중` |
 
 ---
@@ -247,4 +257,9 @@
 
 ### 8.2 실측 결과
 
-*(Gate 2 합의 및 슬라이스 실행 후 기록)*
+**전체 회귀 (2026-12-16, 기준선은 `P1-3` 종료 시점의 실패 21건)**
+
+- 커밋 `3b17138`: 2365 passed / 21 failed. 해소 1건(`test_augmented_lagrangian_now_wired_for_deformable_hard`), 새 실패 1건(`test_p2_output_vars.py::...::test_contact_field_output_recovery_3d`). 새 실패는 출력이 `DofMap`으로 절점 변위를 모으는데 테스트의 가짜 풀이기에 `DofMap`이 없던 것이고, 가짜 풀이기에 추가해 해소했다(기대값 불변).
+- `§3.8`과 `P1-2` T1·T2·T4를 더한 트리: 2513 passed / 20 failed / 24 skipped / 26 xfailed(새 실패 0, 실패 20건은 모두 기준선에 있던 것).
+- `python -m verification.run_all --changed bf0b0d9`: 13개 중 12개 통과. 실패는 Gulati 2점 굽힘 하나이고 `bf0b0d9`부터 있던 것이다(오차 30.17 %, 값 같음).
+- **남음**: LM+PDASS(`R3(c)`), `§8.1`의 미결정 항목(3, 4). `test_deck06_contact::test_increment_log_records_real_increments`는 기준선부터 실패하며 원인은 분석하지 않았다.

@@ -14,8 +14,11 @@ Features:
 2. Exact 1D line segmentation / clipping for non-matching meshes with dissimilar
    element densities (e.g. coarse slave on fine master or vice versa).
 3. Weak gap aggregation and diagonal static condensation (D_global):
-   D_a = sum_{s touching a} L_s / 2
-   g_tilde_a = (1 / D_a) sum_{s touching a} int psi_a * g_n * (L_s / 2) dxi
+   D_a = sum_{s touching a} int N_a ds
+   g_tilde_a = (1 / D_a) sum_{s touching a} int psi_a * g_n ds
+   All integrals cover only the part of the segment that overlaps the master; there
+   psi = D_s M_s^-1 N, which is item 1 when the whole segment is covered
+   (Cichosz & Bischoff 2011, CMAME 200, 1317-1332).
 4. Sum of Rank-1 outer products consistent tangent stiffness:
    K_c = sum_{a in Active} (k_c / D_a) * b_a (x) b_a^T
    Preserves symmetry, positive semi-definiteness, and locality.
@@ -28,6 +31,8 @@ Features:
 from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple, Set
 import numpy as np
+
+from dispsolver.contact.nodal_output import NodalContactOutput, from_nodal_force
 
 
 def _line2_shape_functions(xi: float) -> Tuple[float, float]:
@@ -117,7 +122,6 @@ class DualMortarContactConstraint2D:
 
         # Global diagonal condensation factor per slave node D_global[nid]
         self.D_global: Dict[int, float] = {}
-        self._build_reference_mortar_matrices()
 
         # Discretized contact segments with 1D exact clipping
         self.segments: List[Dict[str, Any]] = []
@@ -134,18 +138,27 @@ class DualMortarContactConstraint2D:
         all_slave_nids = sorted(set(nid for s in self.slave_segments for nid in s))
         self._lam: Dict[int, float] = {nid: 0.0 for nid in all_slave_nids}
 
-    def _build_reference_mortar_matrices(self) -> None:
-        """Compute D_global[nid] = sum_{segments} L_s / 2 for each slave node."""
-        self.D_global = {}
-        for s1, s2 in self.slave_segments:
-            i1 = self.nid_to_idx[s1]
-            i2 = self.nid_to_idx[s2]
-            p1 = self.coords[i1, :2]
-            p2 = self.coords[i2, :2]
-            L_s = float(np.linalg.norm(p2 - p1))
-            D_half = 0.5 * L_s
-            self.D_global[s1] = self.D_global.get(s1, 0.0) + D_half
-            self.D_global[s2] = self.D_global.get(s2, 0.0) + D_half
+    def _update_mortar_basis(self) -> None:
+        """Multiplier basis psi = A N of every slave segment on its covered part, and D_global."""
+        n = len(self.slave_segments)
+        M, length = np.zeros((n, 2, 2)), np.zeros(n)
+        for seg in self.segments:
+            for qp in seg["quad_points"]:
+                N = np.array(_line2_shape_functions(qp["xi_s"]))
+                M[seg["slave_seg_idx"]] += qp["w"] * np.outer(N, N)
+        D = M.sum(axis=2)
+        self._basis = np.tile(np.eye(2), (n, 1, 1))
+        if self.mortar_type != "STANDARD":
+            for s in np.flatnonzero(D.sum(axis=1) > 0.0):
+                if np.linalg.cond(M[s]) < 1e10:  # else a sliver of overlap: psi = N keeps the force balance
+                    self._basis[s] = D[s][:, None] * np.linalg.inv(M[s])
+        self.D_global = {nid: 0.0 for s in self.slave_segments for nid in s}
+        for s, nids in enumerate(self.slave_segments):
+            p = [self.coords[self.nid_to_idx[nid], :2] for nid in nids]
+            length[s] = np.linalg.norm(p[1] - p[0])
+            for nid, d in zip(nids, D[s]):
+                self.D_global[nid] += float(d)
+        self._uncovered = 1e-12 * float(length.mean())  # D_a below this: round-off, the node is off the master
 
     def reproject_deformed(self, u: np.ndarray) -> None:
         """Dynamic re-clipping on deformed configuration under finite sliding."""
@@ -280,16 +293,12 @@ class DualMortarContactConstraint2D:
             s_nodes = self.slave_segments[seg["slave_seg_idx"]]
             for nid in s_nodes:
                 self._segments_touching_node.setdefault(nid, []).append(seg)
+        self._update_mortar_basis()
 
-    def _eval_mortar_shape_functions(self, xi: float) -> Tuple[float, float]:
-        """Evaluate multiplier test functions psi_1, psi_2 at xi in [-1, 1].
-
-        - DUAL:     Wohlmuth biorthogonal dual shape functions ((1 - 3*xi)/2, (1 + 3*xi)/2).
-        - STANDARD: Standard linear Lagrange shape functions ((1 - xi)/2, (1 + xi)/2).
-        """
-        if self.mortar_type == "STANDARD":
-            return _line2_shape_functions(xi)
-        return _line2_dual_shape_functions(xi)
+    def _eval_mortar_shape_functions(self, s_idx: int, xi: float) -> Tuple[float, float]:
+        """Multiplier functions psi_1, psi_2 of slave segment `s_idx` at xi in [-1, 1]."""
+        psi = self._basis[s_idx] @ _line2_shape_functions(xi)
+        return float(psi[0]), float(psi[1])
 
     def _compute_g_tilde(self, u: np.ndarray) -> Dict[int, float]:
         """Compute aggregated weak gap g_tilde_a for each slave node a.
@@ -310,7 +319,7 @@ class DualMortarContactConstraint2D:
             for qp in seg["quad_points"]:
                 Ns1, Ns2 = _line2_shape_functions(qp["xi_s"])
                 Nm1, Nm2 = _line2_shape_functions(qp["xi_m"])
-                psi1, psi2 = self._eval_mortar_shape_functions(qp["xi_s"])
+                psi1, psi2 = self._eval_mortar_shape_functions(seg["slave_seg_idx"], qp["xi_s"])
 
                 xs = (
                     Ns1 * (self.coords[idx_s[0], :2] + u[2 * idx_s[0] : 2 * idx_s[0] + 2])
@@ -328,7 +337,7 @@ class DualMortarContactConstraint2D:
                 gap_numerator[s_nodes[1]] += psi2 * penetration_q * w
 
         return {
-            nid: (gap_numerator[nid] / self.D_global[nid] if self.D_global[nid] > 0.0 else 0.0)
+            nid: (gap_numerator[nid] / self.D_global[nid] if self.D_global[nid] > self._uncovered else 0.0)
             for nid in self.D_global
         }
 
@@ -342,6 +351,19 @@ class DualMortarContactConstraint2D:
                 pi = self.k_contact * g
             p[nid] = max(0.0, pi)
         return p
+
+    def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
+        """Contact state per slave node (contact.nodal_output)."""
+        self.reproject_deformed(u)
+        if self.formulation == "nitsche":
+            return from_nodal_force(self.slave_segments, self.nid_to_idx, np.asarray(self.coords)[:, :2], u,
+                                    self.assemble(u)[0])
+        g = self._compute_g_tilde(u)
+        p = self._node_pressures(g)
+        return NodalContactOutput(
+            np.array(list(g)), np.array([p[n] for n in g]),
+            np.array([-v if self.D_global[n] > self._uncovered else np.nan for n, v in g.items()]),
+            np.zeros(len(g), dtype=bool), np.zeros((len(g), 1)))
 
     def get_active_set(self, u: np.ndarray) -> frozenset:
         """Return the set of active slave node IDs."""
@@ -408,7 +430,7 @@ class DualMortarContactConstraint2D:
             for nid, pi in p.items():
                 if pi > 0.0:
                     n_active += 1
-                    total_normal_force += pi
+                    total_normal_force += pi * self.D_global[nid]
                     if g_tilde[nid] > max_penetration:
                         max_penetration = g_tilde[nid]
 
@@ -429,12 +451,9 @@ class DualMortarContactConstraint2D:
                 for qp in seg["quad_points"]:
                     Ns1, Ns2 = _line2_shape_functions(qp["xi_s"])
                     Nm1, Nm2 = _line2_shape_functions(qp["xi_m"])
-                    psi1, psi2 = self._eval_mortar_shape_functions(qp["xi_s"])
+                    psi1, psi2 = self._eval_mortar_shape_functions(seg["slave_seg_idx"], qp["xi_s"])
 
-                    lam_h = p1 * psi1 + p2 * psi2
-                    if lam_h <= 0.0:
-                        continue
-
+                    lam_h = p1 * psi1 + p2 * psi2  # may be negative at a point: the nodal p_a are the pressures
                     w = qp["w"]
                     n = qp["n"]
 
@@ -451,7 +470,7 @@ class DualMortarContactConstraint2D:
                 if pi <= 0.0:
                     continue
                 D_i = self.D_global[nid]
-                if D_i <= 0.0:
+                if D_i <= self._uncovered:
                     continue
 
                 # Compute coupling vector b_i for active node nid
@@ -466,7 +485,7 @@ class DualMortarContactConstraint2D:
                     for qp in seg["quad_points"]:
                         Ns1, Ns2 = _line2_shape_functions(qp["xi_s"])
                         Nm1, Nm2 = _line2_shape_functions(qp["xi_m"])
-                        psi1, psi2 = self._eval_mortar_shape_functions(qp["xi_s"])
+                        psi1, psi2 = self._eval_mortar_shape_functions(seg["slave_seg_idx"], qp["xi_s"])
                         psi_i = psi1 if is_local_0 else psi2
                         if psi_i == 0.0:
                             continue
@@ -687,6 +706,7 @@ class DualMortarContactConstraint2D:
                 s_nodes = self.slave_segments[seg["slave_seg_idx"]]
                 for nid in s_nodes:
                     self._segments_touching_node.setdefault(nid, []).append(seg)
+            self._update_mortar_basis()
         if "frozen_active_nodes" in state:
             fan = state["frozen_active_nodes"]
             self.frozen_active_nodes = set(fan) if fan is not None else None
