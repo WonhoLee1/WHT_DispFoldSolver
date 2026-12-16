@@ -15,10 +15,12 @@ give the same vectors by construction.
 
 Semantics (unchanged from the former per-solver code unless noted):
   * BC: ``UserFunctionBC`` per node; displacement BC = target * amplitude(t);
-    without an amplitude a STATIC/QUASISTATIC step ramps from the step-start
-    displacement, ``u0 + (target - u0) * clamp(t / time_period)``; other
-    procedures apply the target at once.
-  * CLOAD: nodal, times the Abaqus STATIC default ramp (no amplitude).
+    without an amplitude the step's default variation applies: RAMP from the
+    step-start displacement, ``u0 + (target - u0) * clamp(t / time_period)``,
+    or STEP, the target at once.
+  * Loads without an amplitude: the same default variation, RAMP from zero.
+  * The default variation is ``step.amplitude`` (*STEP, AMPLITUDE=), else the
+    Abaqus procedure default: RAMP for STATIC/QUASISTATIC, STEP otherwise.
   * Pressure (element face P1.. on an elset, or an element-based surface):
     integrated through ``dispsolver.loads.face_pressure_forces``. With
     NLGEOM on it is a follower load integrated on X + u (u = the
@@ -38,6 +40,7 @@ import numpy as np
 
 from dispsolver.loads import body_force_weights, face_pressure_forces, load_type
 from dispsolver.model.dof_map import DofMap, inert_rotations_to_hold, refuse_inert_rotation, resolve_bc_targets
+from dispsolver.model.step import validate_step_procedure
 from dispsolver.model.regions import (
     describe as _describe,
     node_ids_of,
@@ -52,14 +55,22 @@ def _is_static(step: Any) -> bool:
     return str(getattr(step, "procedure", "STATIC")).upper() in _STATIC_PROCS
 
 
+def _ramps_by_default(step: Any) -> bool:
+    """Whether loads and BCs without an amplitude ramp over the step."""
+    amplitude = getattr(step, "amplitude", None)
+    if amplitude is not None:
+        return str(amplitude).upper() == "RAMP"
+    return _is_static(step)
+
+
 def _clamp_ramp(t: float, period: float) -> float:
     return min(max(t / max(period, 1e-12), 0.0), 1.0)
 
 
 def _load_ramp(step: Any, load: Any, t: float, period: float) -> float:
-    """Abaqus default amplitude: a load without AMPLITUDE= ramps linearly over
-    a STATIC step and is applied at once otherwise."""
-    if getattr(load, "amplitude", None) is None and _is_static(step):
+    """Default variation (*STEP, AMPLITUDE= or the procedure's own) of a load
+    without an amplitude; 1 when the load has one."""
+    if getattr(load, "amplitude", None) is None and _ramps_by_default(step):
         return _clamp_ramp(t, period)
     return 1.0
 
@@ -165,12 +176,12 @@ class _DispBC:
     def __init__(self, bc: Any, label: str, dofs: np.ndarray, targets: np.ndarray,
                  amp: Any, step: Any):
         self.bc, self.label, self.dofs, self.targets, self.amp = bc, label, dofs, targets, amp
-        self.static = _is_static(step)
+        self.ramps = _ramps_by_default(step)
 
     def prescribed(self, t: float, u0: Optional[np.ndarray], total_time: float):
         if self.amp is not None:
             return self.dofs, self.targets * self.amp.evaluate(t, step_time=t, total_time=total_time)
-        if self.static:
+        if self.ramps:
             s = _clamp_ramp(t, total_time)
             base = u0[self.dofs] if u0 is not None else np.zeros(len(self.dofs))
             return self.dofs, base + (self.targets - base) * s
@@ -321,6 +332,7 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
     """
     if total_time is None:
         total_time = getattr(step, "time_period", 1.0)
+    validate_step_procedure(step)
     nid_map = mesh.node_id_to_index()
     coords = np.asarray(mesh.nodes_array(), dtype=np.float64)
     dof_map = getattr(sys, "dof_map", None) if sys is not None else None

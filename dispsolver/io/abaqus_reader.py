@@ -26,7 +26,7 @@ from dispsolver.model.model import Model
 from dispsolver.model.part import Part
 from dispsolver.model.instance import Instance
 from dispsolver.model.material import Material
-from dispsolver.model.step import Step
+from dispsolver.model.step import Step, UNSUPPORTED_PROCEDURE_KEYWORDS
 
 
 # Keywords that only request printed/file output, restart files or solver
@@ -279,6 +279,12 @@ class AbaqusInputReader:
                 block.keyword = canon
                 return spec, canon
             self.unsupported_keyword(canon, block)
+            if (self.context == KeywordContext.STEP and self.current_step is not None
+                    and canon in UNSUPPORTED_PROCEDURE_KEYWORDS):
+                self.current_step.record_refused_procedure(
+                    f"*{canon}", Loc.of(block) or block.location,
+                    "unsupported analysis procedure", procedure_name=canon,
+                )
             return None, canon
         # Not in the Keywords Guide: a gap, like an undocumented parameter --
         # Abaqus accepts some undocumented input, so this is not proof the deck

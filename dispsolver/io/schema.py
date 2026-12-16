@@ -621,6 +621,23 @@ def _param_specs(schema: Type[Schema]) -> list:
             for s in schema._fields]
 
 
+def _note_refused_step_procedure(reader, cls, block, reason: str) -> None:
+    """A refused *STATIC / *DYNAMIC / *STEP option leaves the step without a valid
+    procedure; record it on current_step so solver creation / step lowering refuses
+    with the procedure name, step name, and deck location rather than solving static."""
+    step = getattr(reader, "current_step", None)
+    if step is None or not hasattr(step, "record_refused_procedure"):
+        return
+    import re
+    params = ", ".join(k.upper() if v in (None, "", True, "yes", "YES") else f"{k.upper()}={v}"
+                       for k, v in block.params.items())
+    label = f"*{cls.name}" + (f", {params}" if params else "")
+    clean = re.sub(r"^(Error processing keyword )?\*[^:]*?:\d+:? ?", "", reason).strip()
+    if clean.startswith("(") and clean.endswith(")"):
+        clean = clean[1:-1].strip()
+    step.record_refused_procedure(label, Loc.of(block) or block.location, clean)
+
+
 def _note_refused_definition(reader, cls, block, reason: str) -> None:
     """A keyword inside a *MATERIAL that the reader refused leaves the material without that
     definition; record it on the Material so a later 'nothing to compute it with' error can
@@ -678,15 +695,21 @@ def keyword(name: str, *, support: str = "FULL", contexts=None, aliases=(), desc
                 records = run_keyword(cls, block, ctx, report)
             except Exception as exc:
                 _note_refused_definition(reader, cls, block, str(exc))
+                if cls.name in ("STATIC", "DYNAMIC"):
+                    _note_refused_step_procedure(reader, cls, block, str(exc))
                 if cls.closes_with:
                     reader.skip_scope(cls.name, cls.closes_with, block)
                 raise
             if not any(not isinstance(r, Note) for r in records):
                 _note_refused_definition(reader, cls, block, reasons[-1] if reasons else "")
+                if cls.name in ("STATIC", "DYNAMIC"):
+                    _note_refused_step_procedure(reader, cls, block, reasons[-1] if reasons else "")
             if cls.closes_with and not any(not isinstance(r, Note) for r in records):
                 reader.skip_scope(cls.name, cls.closes_with, block)
             for rec in records:
                 apply_record(reader, rec)
+            if cls.name == "STEP" and reasons:
+                _note_refused_step_procedure(reader, cls, block, reasons[-1])
 
         GLOBAL_KEYWORD_REGISTRY.register(cls.name, valid_contexts=ctxs, aliases=list(aliases),
                                          description=description or (cls.__doc__ or ""),
