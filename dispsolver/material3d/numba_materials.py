@@ -564,6 +564,16 @@ def _interp_tabular_hardening(eqps: float, n_pts: int, table_sy: np.ndarray, tab
     return sy, H
 
 
+@njit(fastmath=False, cache=True)
+def _is_valid_material_input(detF: float, E_voigt: np.ndarray) -> bool:
+    """Reject inverted or non-finite kinematic inputs before fastmath divisions."""
+    if not (detF > 0.0) or not np.isfinite(detF):
+        return False
+    for i in range(6):
+        if not np.isfinite(E_voigt[i]):
+            return False
+    return True
+
 
 @njit(fastmath=True, cache=True)
 def material_dispatch_3d(
@@ -600,8 +610,8 @@ def material_dispatch_3d(
     sdv_new = sdv_prev.copy()
     error_flag = 0
 
-    if detF <= 0.0:
-        error_flag = 1  # Element Inverted (Negative Volume)
+    if not _is_valid_material_input(detF, E_voigt):
+        error_flag = 1  # Element Inverted or Non-Finite Kinematics
         return S_voigt, C_mat, sdv_new, error_flag
 
     if mat_type == MAT_LINEAR_ELASTIC:
