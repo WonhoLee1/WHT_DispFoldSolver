@@ -240,3 +240,11 @@ class AdaptivePowerSoftLaw:
         dp_dh = self.k_target * (xi ** (self.power - 1.0))
         return float(p), float(dp_dh)
 
+
+SOFT_PRESSURE_LAWS = (LinearSoftLaw, ExponentialSoftLaw, TabularSoftLaw)
+
+
+def is_pressure_soft_law(law) -> bool:
+    """True when `law` returns stress [pressure] rather than nodal force."""
+    return isinstance(law, SOFT_PRESSURE_LAWS)
+

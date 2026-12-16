@@ -449,8 +449,43 @@ class GeneralContact3D:
         self.bvh.refit(u)
 
     def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
-        """Contact state of the nodes of both surfaces (contact.nodal_output); the opening is not available."""
-        return from_nodal_force(self.faces, self.nid_to_idx, self.coords, u, self.assemble(u)[0], self.mu > 0.0)
+        """Contact state of the nodes of both surfaces (contact.nodal_output); the opening is not available.
+        A node slides when all closed contact points of its facets do."""
+        force = self.assemble(u)[0]
+        slipping = self.get_friction_state(u)
+        closed: Dict[Tuple[int, ...], np.ndarray] = {}
+        sliding: Set[int] = set()
+        sticking: Set[int] = set()
+        for key, na, nb in self._closed_points(u):
+            face_a, face_b = tuple(self.faces[key[0]]), tuple(self.faces[key[1]])
+            closed[face_a], closed[face_b] = nb, na
+            (sliding if key in slipping else sticking).update(face_a + face_b)
+        return from_nodal_force(self.faces, closed, self.nid_to_idx, self.coords, u, force, sliding - sticking)
+
+    def _closed_points(self, u: np.ndarray):
+        """(face a, face b, point) of every contact point under pressure, and the unit normals of both faces."""
+        def corners_and_normal(face):
+            q = [self.coords[i] + u[3 * i : 3 * i + 3] for i in (self.nid_to_idx[n] for n in face)]
+            n = _quad4_normal(*q) if len(q) == 4 else np.cross(q[1] - q[0], q[2] - q[0])
+            return q, n / (np.linalg.norm(n) + 1e-14)
+
+        for a, b in self._filter_candidate_pairs(self.bvh.query_self_contact()):
+            (qa, na), (qb, nb) = corners_and_normal(self.faces[a]), corners_and_normal(self.faces[b])
+            if na @ nb > -0.3:
+                continue
+            shapes = ([_quad4_shape_functions(xi, eta) for xi, eta, _ in _GAUSS2X2] if len(qa) == 4
+                      else [(1.0 / 3.0,) * 3])
+            for k, N in enumerate(shapes):
+                x = sum(w * q for w, q in zip(N, qa))
+                if len(qb) == 4:
+                    *at, _, foot = _project_point_to_quad4(x, *qb)
+                    inside = all(-1.05 <= c <= 1.05 for c in at)
+                else:
+                    *at, _, foot = _project_point_to_tri3(x, *qb)
+                    inside = all(-0.05 <= c <= 1.05 for c in at)
+                depth = -float((x - foot) @ nb)
+                if inside and (self.law.evaluate(depth)[0] if self.law is not None else depth) > 0.0:
+                    yield (a, b, k), na, nb
 
     def get_active_set(self, u: np.ndarray) -> frozenset:
         """Return frozenset of participating node IDs currently in penetrating contact."""
@@ -678,37 +713,35 @@ class GeneralContact3D:
                 K_tt = np.zeros((3, 3), dtype=np.float64)
                 if self.mu > 0.0 and p_total > 0.0:
                     key = (fa_idx, fb_idx, qp_idx)
-                    if key not in self._anchors:
-                        self._anchors[key] = proj_coord
+                    if key in self._anchors:
+                        if len_b == 4:
+                            xi_a, eta_a = self._anchors[key]
+                            Na_m = _quad4_shape_functions(xi_a, eta_a)
+                            x_anchor = sum(Na_m[k] * qb[k] for k in range(4))
+                        else:
+                            u_a, v_a, w_a = self._anchors[key]
+                            x_anchor = u_a * qb[0] + v_a * qb[1] + w_a * qb[2]
 
-                    if len_b == 4:
-                        xi_a, eta_a = self._anchors[key]
-                        Na_m = _quad4_shape_functions(xi_a, eta_a)
-                        x_anchor = sum(Na_m[k] * qb[k] for k in range(4))
-                    else:
-                        u_a, v_a, w_a = self._anchors[key]
-                        x_anchor = u_a * qb[0] + v_a * qb[1] + w_a * qb[2]
+                        d = x_qp - x_anchor
+                        s_t = d - float(np.dot(d, nb)) * nb
+                        t1, t2 = _tangent_basis(nb)
+                        s1 = float(np.dot(s_t, t1))
+                        s2 = float(np.dot(s_t, t2))
+                        s_mag = float(np.hypot(s1, s2))
+                        k_t_pair = self.k_t * mod_scale
+                        s_crit = (self.mu * p_total / k_t_pair) if k_t_pair > 0.0 else 0.0
+                        T = np.outer(t1, t1) + np.outer(t2, t2)
 
-                    d = x_qp - x_anchor
-                    s_t = d - float(np.dot(d, nb)) * nb
-                    t1, t2 = _tangent_basis(nb)
-                    s1 = float(np.dot(s_t, t1))
-                    s2 = float(np.dot(s_t, t2))
-                    s_mag = float(np.hypot(s1, s2))
-                    k_t_pair = self.k_t * mod_scale
-                    s_crit = (self.mu * p_total / k_t_pair) if k_t_pair > 0.0 else 0.0
-                    T = np.outer(t1, t1) + np.outer(t2, t2)
+                        if s_mag <= s_crit or s_mag < 1e-14:
+                            ft1, ft2 = k_t_pair * s1, k_t_pair * s2
+                            K_tt = k_t_pair * T
+                        else:
+                            ft1 = self.mu * p_total * (s1 / s_mag)
+                            ft2 = self.mu * p_total * (s2 / s_mag)
+                            shat = (s1 / s_mag) * t1 + (s2 / s_mag) * t2
+                            K_tt = (self.mu * p_total / s_mag) * (T - np.outer(shat, shat))
 
-                    if s_mag <= s_crit or s_mag < 1e-14:
-                        ft1, ft2 = k_t_pair * s1, k_t_pair * s2
-                        K_tt = k_t_pair * T
-                    else:
-                        ft1 = self.mu * p_total * (s1 / s_mag)
-                        ft2 = self.mu * p_total * (s2 / s_mag)
-                        shat = (s1 / s_mag) * t1 + (s2 / s_mag) * t2
-                        K_tt = (self.mu * p_total / s_mag) * (T - np.outer(shat, shat))
-
-                    f_t = ft1 * t1 + ft2 * t2
+                        f_t = ft1 * t1 + ft2 * t2
 
                 # Contact force: Slave receives -f_vec, Master receives +f_vec
                 # f_vec = p_total * nb - f_t (f_t opposes slave relative sliding)
@@ -880,6 +913,7 @@ class GeneralContact3D:
 
         self.bvh.refit(u)
         candidate_pairs = self._filter_candidate_pairs(self.bvh.query_self_contact())
+        active_keys: Set[Tuple[int, int, int]] = set()
 
         for fa_idx, fb_idx in candidate_pairs:
             face_a = self.faces[fa_idx]
@@ -940,6 +974,7 @@ class GeneralContact3D:
                     continue
 
                 key = (fa_idx, fb_idx, qp_idx)
+                active_keys.add(key)
                 if key not in self._anchors:
                     if len_b == 4:
                         self._anchors[key] = (xi_m, eta_m)
@@ -969,6 +1004,9 @@ class GeneralContact3D:
                     else:
                         u_new, v_new, w_new, _, _ = _project_point_to_tri3(new_anchor_pt, *qb)
                         self._anchors[key] = (u_new, v_new, w_new)
+
+        for stale_key in [k for k in self._anchors if k not in active_keys]:
+            self._anchors.pop(stale_key, None)
 
     def update_augmented_multipliers(self, u: np.ndarray, omega: float = 1.0) -> None:
         """Compatibility hook for Augmented Lagrange or PDASS multipliers."""

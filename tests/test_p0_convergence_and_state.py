@@ -7,6 +7,7 @@ from __future__ import annotations
 import pickle
 import warnings
 import numpy as np
+from scipy.sparse import issparse
 
 from dispsolver.mesh2d.mesh2d import Mesh2D
 from dispsolver.model.contact_catalog import catalog_class_paths, verify_state_contract
@@ -21,6 +22,10 @@ def _assert_state_equal(a, b) -> None:
     assert type(a) is type(b), f"Type mismatch: {type(a)} vs {type(b)}"
     if isinstance(a, np.ndarray):
         assert np.array_equal(a, b)
+    elif issparse(a):
+        assert a.shape == b.shape
+        for part in ("data", "indices", "indptr"):
+            assert np.array_equal(getattr(a, part), getattr(b, part))
     elif isinstance(a, dict):
         assert set(a.keys()) == set(b.keys())
         for k in a:
@@ -120,9 +125,10 @@ def test_dynamic2d_honors_solution_control_and_strict_residual():
     assert solver.last_accept["r_norm"] < 1e-4
 
 
-def test_contact_catalog_all_9_classes_state_contract_and_roundtrip():
-    """All 9 ContactCatalog classes must pass verify_state_contract and pickle roundtrip."""
+def test_contact_catalog_classes_state_contract_and_roundtrip():
+    """Every ContactCatalog class passes verify_state_contract and a pickle roundtrip."""
     from dispsolver.constraint.dual_mortar_contact import DualMortarContactConstraint2D
+    from dispsolver.constraint.finite_sliding_mortar2d import FiniteSlidingMortar2D
     from dispsolver.constraint.surface_contact2d import SurfaceContactConstraint2D
     from dispsolver.constraint.surface_contact2d_deformable import DeformableSurfaceContactConstraint2D
     from dispsolver.constraint3d.dual_mortar_clipping3d import DualMortarClippedContactConstraint3D
@@ -132,7 +138,6 @@ def test_contact_catalog_all_9_classes_state_contract_and_roundtrip():
     from dispsolver.constraint3d.surface_contact3d_deformable import DeformableSurfaceContactConstraint3D
     from dispsolver.contact.general_contact3d import GeneralContact3D
 
-    assert len(catalog_class_paths()) == 9
     assert verify_state_contract() == []
 
     # Minimal 2D coords/map
@@ -150,6 +155,7 @@ def test_contact_catalog_all_9_classes_state_contract_and_roundtrip():
 
     instances = [
         DualMortarContactConstraint2D([(1, 2)], [(3, 4)], m2, c2, augmented_lagrange=True),
+        FiniteSlidingMortar2D([(1, 2)], [(4, 3)], m2, c2, augmented_lagrange=True, friction_coefficient=0.2),
         SurfaceContactConstraint2D([1, 2], np.array([0.0, 0.0]), np.array([0.0, 1.0]), m2, c2, augmented_lagrange=True),
         DeformableSurfaceContactConstraint2D([1, 2], [(3, 4)], m2, c2, friction_coefficient=0.2),
         DualMortarClippedContactConstraint3D([s_face], [m_face], m3, c3, augmented_lagrange=True),
@@ -160,6 +166,7 @@ def test_contact_catalog_all_9_classes_state_contract_and_roundtrip():
         GeneralContact3D(faces=[s_face, m_face], coords=c3, nid_to_idx=m3),
     ]
 
+    assert {f"{type(c).__module__}.{type(c).__name__}" for c in instances} == set(catalog_class_paths())
     for obj in instances:
         # Mutate representative state before snapshot
         obj.frozen_active_nodes = {1, 2}
@@ -195,5 +202,5 @@ if __name__ == "__main__":
     test_element_catalog_hybrid_no_spurious_warning()
     test_local_nodal_scaling_stiffness_contrast_and_frame_invariance()
     test_dynamic2d_honors_solution_control_and_strict_residual()
-    test_contact_catalog_all_9_classes_state_contract_and_roundtrip()
+    test_contact_catalog_classes_state_contract_and_roundtrip()
     print("All P0 convergence & contact state contract checks passed.")

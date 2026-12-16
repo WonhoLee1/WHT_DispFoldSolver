@@ -40,7 +40,14 @@ import numpy as np
 
 from dispsolver.constraint3d.augmentation import augmentation_violation, resolve_augmentation_tolerance
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
-from dispsolver.contact.nodal_output import NodalContactOutput, from_spring_forces, tangent_frame
+from dispsolver.contact.nodal_output import (
+    NodalContactOutput,
+    area_change_triplets,
+    from_spring_forces,
+    nodal_pressure_areas,
+    node_area_value,
+    tangent_frame,
+)
 
 
 class SurfaceContactConstraint3D:
@@ -295,7 +302,9 @@ class SurfaceContactConstraint3D:
         s1, s2, s_mag)."""
         if self.mu <= 0.0 or p_i <= 0.0:
             return np.zeros(3), np.zeros((3, 3)), False, 0.0, 0.0, 0.0
-        anchor = self._anchor[s_nid]
+        anchor = self._anchor.get(s_nid)
+        if anchor is None:
+            return np.zeros(3), np.zeros((3, 3)), False, 0.0, 0.0, 0.0
         d = xs - anchor
         s1 = float(np.dot(d, self.t1))
         s2 = float(np.dot(d, self.t2))
@@ -426,10 +435,17 @@ class SurfaceContactConstraint3D:
         max_penetration = 0.0
         n_active = 0
         total_normal_force_mag = 0.0
+        areas = nodal_pressure_areas(self, u)
+        area_grads = (
+            self.slave_area.area_gradients(u)
+            if (areas is not None and getattr(self.slave_area, "_current", False))
+            else {}
+        )
 
         for s_nid in self.slave_node_ids:
             s_idx = self.nid_to_idx[s_nid]
             xs = self.coords[s_idx] + u[3 * s_idx: 3 * s_idx + 3]
+            area = node_area_value(areas, s_idx)
 
             gap = float(np.dot(xs - self.point, self.normal)) - self._gap_offset[s_nid]
             penetration = -gap
@@ -472,7 +488,8 @@ class SurfaceContactConstraint3D:
                 # `gap>=0: continue` branch exactly when c0=0, plus
                 # nonlinear-penalty and every soft law through the same
                 # interface.
-                f_mag, k_diag = self.law.evaluate(penetration)
+                p_val, dp_val = self.law.evaluate(penetration)
+                f_mag, k_diag = p_val * area, dp_val * area
                 if f_mag <= 0.0:
                     continue
 
@@ -607,6 +624,19 @@ class SurfaceContactConstraint3D:
                     cols.append(3 * s_idx + d2)
                     data.append(k_val)
 
+            if area_grads and area > 0.0 and p_i > 0.0:
+                p_raw = p_i / area
+                if self.mu > 0.0 and _is_slip and s_mag > 0.0:
+                    shat_3d = (s1 / s_mag) * self.t1 + (s2 / s_mag) * self.t2
+                    dir_vec = self.normal - self.mu * shat_3d
+                else:
+                    dir_vec = self.normal
+                if s_idx in area_grads:
+                    r, c, v = area_change_triplets(area_grads[s_idx], 3 * s_idx + np.arange(3), -p_raw * dir_vec)
+                    rows.extend(r)
+                    cols.extend(c)
+                    data.extend(v)
+
             if self.c_stab > 0.0:
                 self._prev_gap[s_nid] = gap
 
@@ -628,7 +658,7 @@ class SurfaceContactConstraint3D:
             stats,
         )
 
-    def _normal_pressure(self, u: np.ndarray, s_nid: int):
+    def _normal_pressure(self, u: np.ndarray, s_nid: int, areas: Optional[np.ndarray] = None):
         """Recompute (xs, p_i) for one node -- the SAME normal pressure
         assemble()'s active branch would use for this node before c_stab
         (design doc dev_log/contact_friction_precise_design_20260916.md
@@ -636,7 +666,8 @@ class SurfaceContactConstraint3D:
         independently"). Reused by get_friction_state()/
         commit_friction_state() so they agree with assemble() exactly,
         without re-deriving assemble()'s own branch logic a third time.
-        p_i=0.0 means inactive (mirrors every f_mag<=0.0 continue above)."""
+        p_i=0.0 means inactive (mirrors every f_mag<=0.0 continue above).
+        areas: nodal_pressure_areas(self, u), for a caller that loops over the nodes."""
         s_idx = self.nid_to_idx[s_nid]
         xs = self.coords[s_idx] + u[3 * s_idx: 3 * s_idx + 3]
         gap = float(np.dot(xs - self.point, self.normal)) - self._gap_offset[s_nid]
@@ -650,10 +681,19 @@ class SurfaceContactConstraint3D:
             if p_i <= 0.0:
                 return xs, 0.0
         else:
-            p_i, _ = self.law.evaluate(penetration)
+            if areas is None:
+                areas = nodal_pressure_areas(self, u)
+            area = node_area_value(areas, s_idx)
+            p_val, _ = self.law.evaluate(penetration)
+            p_i = p_val * area
             if p_i <= 0.0:
                 return xs, 0.0
         return xs, p_i
+
+    def _area_argument(self, u: np.ndarray) -> Dict[str, np.ndarray]:
+        """`areas` for _normal_pressure, computed once per loop over the slave nodes; empty if the law needs none."""
+        areas = nodal_pressure_areas(self, u)
+        return {} if areas is None else {"areas": areas}
 
     def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
         """Contact state per slave node (contact.nodal_output)."""
@@ -661,8 +701,9 @@ class SurfaceContactConstraint3D:
         force, gap = np.zeros(count), np.zeros(count)
         sliding, shear = np.zeros(count, dtype=bool), np.zeros((count, 2))
         frame = tangent_frame(self.normal)
+        area_argument = self._area_argument(u)
         for i, nid in enumerate(self.slave_node_ids):
-            xs, force[i] = self._normal_pressure(u, nid)
+            xs, force[i] = self._normal_pressure(u, nid, **area_argument)
             gap[i] = float(np.dot(xs - self.point, self.normal)) - self._gap_offset[nid]
             f_t = self._friction_force_and_tangent(nid, xs, force[i])[0]
             # a committed sliding node sits exactly on the friction limit
@@ -679,8 +720,9 @@ class SurfaceContactConstraint3D:
         if self.mu <= 0.0:
             return frozenset()
         slipping = set()
+        area_argument = self._area_argument(u)
         for s_nid in self.slave_node_ids:
-            xs, p_i = self._normal_pressure(u, s_nid)
+            xs, p_i = self._normal_pressure(u, s_nid, **area_argument)
             if p_i <= 0.0:
                 continue
             _f_t, _Ktt, is_slip, _s1, _s2, _s_mag = self._friction_force_and_tangent(s_nid, xs, p_i)
@@ -705,9 +747,14 @@ class SurfaceContactConstraint3D:
         No-op if friction is disabled."""
         if self.mu <= 0.0:
             return
+        area_argument = self._area_argument(u)
         for s_nid in self.slave_node_ids:
-            xs, p_i = self._normal_pressure(u, s_nid)
+            xs, p_i = self._normal_pressure(u, s_nid, **area_argument)
             if p_i <= 0.0:
+                self._anchor.pop(s_nid, None)
+                continue
+            if s_nid not in self._anchor:
+                self._anchor[s_nid] = xs.copy()
                 continue
             _f_t, _Ktt, is_slip, s1, s2, s_mag = self._friction_force_and_tangent(s_nid, xs, p_i)
             if not is_slip:

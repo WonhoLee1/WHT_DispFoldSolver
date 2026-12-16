@@ -43,6 +43,7 @@ C_MORTAR3D_FINITE = _P3 + "finite_sliding_mortar3d.FiniteSlidingDualMortar3D"
 C_RIGID3D = _P3 + "surface_contact3d.SurfaceContactConstraint3D"
 C_DEF2D = _P2 + "surface_contact2d_deformable.DeformableSurfaceContactConstraint2D"
 C_MORTAR2D = _P2 + "dual_mortar_contact.DualMortarContactConstraint2D"
+C_MORTAR2D_FINITE = _P2 + "finite_sliding_mortar2d.FiniteSlidingMortar2D"
 C_RIGID2D = _P2 + "surface_contact2d.SurfaceContactConstraint2D"
 C_GENERAL3D = "dispsolver.contact.general_contact3d.GeneralContact3D"
 
@@ -94,9 +95,12 @@ def _table() -> Dict[Tuple, Tuple[str, str, bool, bool, str]]:
                 C_DEF2D, "node_to_segment2d", sl == "FINITE", True,
                 "2D classes always track the contact point in the current configuration (finite sliding)")
         for enf in ("NITSCHE",) + _MORTAR:
-            t[_key(2, "pair", "deformable", enf, sl, None)] = (
-                C_MORTAR2D, "mortar2d", sl == "FINITE", True,
-                "2D classes always track the contact point in the current configuration (finite sliding)")
+            if sl == "FINITE" and enf in _MORTAR:
+                t[_key(2, "pair", "deformable", enf, sl, None)] = (C_MORTAR2D_FINITE, "mortar2d_finite", True, True, "")
+            else:
+                t[_key(2, "pair", "deformable", enf, sl, None)] = (
+                    C_MORTAR2D, "mortar2d", sl == "SMALL", True,
+                    "segments are paired in the reference configuration (small sliding)")
         # ---- analytical rigid master (penalty / augmented Lagrange only)
         for enf in ("PENALTY", "AUGMENTED_LAGRANGE"):
             t[_key(3, "pair", "rigid", enf, sl, None)] = (

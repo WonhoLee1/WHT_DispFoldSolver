@@ -20,6 +20,7 @@ except ImportError:
     from scipy.sparse.linalg import spsolve as pardiso_spsolve
     HAS_PARDISO = False
 
+from dispsolver.solver.pardiso_manager import is_numerically_symmetric
 try:
     from dispsolver.solver.pardiso_manager import PardisoNonlinearSolver, PARDISO_AVAILABLE as _PARDISO_MGR_AVAILABLE
 except Exception:
@@ -567,26 +568,14 @@ class DynamicSolver3D(EliminationMixin):
         return pardiso_spsolve(K_bc, r_bc)
 
     @staticmethod
-    def _is_symmetric(K) -> bool:
-        """Numerical symmetry test for the mtype="auto" Pardiso path, which
-        otherwise assumes SPD (mtype=2) and factors only the UPPER triangle
-        -- an unsymmetric tangent (e.g. the consistent Coulomb friction
-        block, 18.6% asymmetric on the Hertz roller deck) would be silently
-        replaced by its upper-triangle symmetrization. Scaled by the largest
-        OFF-diagonal entry because apply_boundary_conditions() puts a 1e15
-        penalty on the diagonal of prescribed DOFs."""
-        from scipy.sparse import diags
-        K = K.tocsr()
-        off = K - diags(K.diagonal())
-        scale = abs(off).max() if off.nnz else 0.0
-        if scale == 0.0:
-            return True
-        # bool(): this used to return numpy.bool_, and the Pardiso mtype
-        # resolver tests `is_symmetric is False` -- never true for np.False_,
-        # so every UNSYMMETRIC tangent was sent to the SPD path, failed
-        # Cholesky (error -4) and was silently refactored as symmetric
-        # indefinite (mtype -2) from its upper triangle only.
-        return bool(abs(K - K.T).max() <= 1e-10 * scale)
+    def _is_symmetric(K, tol: float = 1e-10) -> bool:
+        """Numerical symmetry test for the mtype="auto" Pardiso path.
+
+        Delegates to the shared entry-wise diagonal-scaled check in
+        ``dispsolver.solver.pardiso_manager.is_numerically_symmetric`` so that
+        stiff boundary/penalty rows do not mask asymmetry in soft rows.
+        """
+        return is_numerically_symmetric(K, tol=tol)
 
     def close(self):
         """Release the Pardiso solver's native MKL memory (factorization

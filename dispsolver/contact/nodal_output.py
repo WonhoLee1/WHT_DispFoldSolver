@@ -15,7 +15,7 @@ Analysis User's Guide, "About Contact Pairs in Abaqus/Standard"):
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Collection, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -83,14 +83,102 @@ class SlaveArea:
 
     def __init__(self, faces: Sequence[Sequence[int]], nid_to_idx: Dict[int, int], coords: np.ndarray, current: bool):
         self._groups, self._coords, self._current = _by_size(faces, nid_to_idx), coords, bool(current)
+        self._reference: Optional[np.ndarray] = None  # the constant areas of small sliding, from the first call
 
     def __call__(self, u: np.ndarray) -> np.ndarray:
         """Area per node index; 0 for nodes of no facet."""
+        if self._reference is not None:
+            return self._reference
         x = _moved(self._coords, u) if self._current else np.asarray(self._coords, dtype=float)
         area = np.zeros(len(x))
         for nodes in self._groups:
             np.add.at(area, nodes, np.linalg.norm(facet_node_areas(nodes, x), axis=2))
+        if not self._current:
+            area.flags.writeable = False
+            self._reference = area
         return area
+
+    def area_gradients(self, u: np.ndarray) -> Dict[int, Dict[int, np.ndarray]]:
+        """Exact derivative d(A_s)/d(x_v) per slave node index `s` and vertex `v`.
+
+        Empty dict when `self._current` is False (SMALL sliding uses constant reference areas).
+        """
+        grads: Dict[int, Dict[int, np.ndarray]] = {}
+        if not self._current:
+            return grads
+        x = _moved(self._coords, u)
+        for nodes in self._groups:
+            k = nodes.shape[1]
+            pairs = np.stack([np.repeat(nodes, k, axis=1), np.tile(nodes, (1, k))], axis=2).reshape(-1, 2)
+            unique, where = np.unique(pairs, axis=0, return_inverse=True)
+            total = np.zeros((len(unique), x.shape[1]))
+            np.add.at(total, where.ravel(), _facet_area_gradients(nodes, x).reshape(-1, x.shape[1]))
+            for (s, v), g in zip(unique.tolist(), total):
+                row = grads.setdefault(s, {})
+                row[v] = row[v] + g if v in row else g
+        return grads
+
+
+def _facet_area_gradients(nodes: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """d|A_a|/dx_m per facet (F, k, k, dim), A_a = facet_node_areas; 0 where A_a vanishes."""
+    p = x[nodes]
+    k = p.shape[1]
+    if k == 2:
+        d = p[:, 1] - p[:, 0]
+        g = 0.5 * d * _inverse(np.linalg.norm(d, axis=1))[:, None]
+        return np.repeat(np.stack([-g, g], axis=1)[:, None], 2, axis=1)
+    a = facet_node_areas(nodes, x)  # refuses other facets
+    unit = a * _inverse(np.linalg.norm(a, axis=2))[..., None]
+    if k == 3:
+        e1, e2, n = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0], unit[:, 0]
+        g = np.stack([np.cross(e1 - e2, n), np.cross(e2, n), np.cross(-e1, n)], axis=1) / 6.0
+        return np.repeat(g[:, None], 3, axis=1)
+    corner = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]], dtype=float)
+    out = np.zeros((len(p), 4, 4, 3))
+    for xi, eta in corner / np.sqrt(3.0):
+        N = 0.25 * (1 + xi * corner[:, 0]) * (1 + eta * corner[:, 1])
+        d_xi = 0.25 * corner[:, 0] * (1 + eta * corner[:, 1])
+        d_eta = 0.25 * corner[:, 1] * (1 + xi * corner[:, 0])
+        c_xi = np.cross(np.einsum("m,fmi->fi", d_xi, p)[:, None], unit)
+        c_eta = np.cross(np.einsum("m,fmi->fi", d_eta, p)[:, None], unit)
+        out += N[None, :, None, None] * (d_xi[:, None] * c_eta[:, :, None] - d_eta[:, None] * c_xi[:, :, None])
+    return out
+
+
+def _inverse(length: np.ndarray) -> np.ndarray:
+    return np.divide(1.0, length, out=np.zeros_like(length), where=length >= 1e-14)
+
+
+def area_change_triplets(gradient: Dict[int, np.ndarray], dofs: np.ndarray, force_per_area: np.ndarray):
+    """(rows, cols, data) of -d f/d u from the change of a node's area: ``gradient`` is one entry of
+    SlaveArea.area_gradients and ``force_per_area`` the derivative of the force on ``dofs``, sign included."""
+    vertices = np.fromiter(gradient, dtype=np.int64, count=len(gradient))
+    g = np.array(list(gradient.values()))
+    dim = g.shape[1]
+    block = force_per_area[None, :, None] * g[:, None, :]
+    cols = np.broadcast_to((dim * vertices[:, None] + np.arange(dim))[:, None, :], block.shape)
+    rows = np.broadcast_to(np.asarray(dofs)[None, :, None], block.shape)
+    keep = block != 0.0
+    return rows[keep].tolist(), cols[keep].tolist(), block[keep].tolist()
+
+
+def nodal_pressure_areas(constraint: Any, u: np.ndarray) -> Optional[np.ndarray]:
+    """Tributary slave nodal areas when `constraint.law` is a pressure soft law and `slave_area` is set."""
+    from dispsolver.constraint3d.pressure_overclosure import is_pressure_soft_law
+
+    if not is_pressure_soft_law(getattr(constraint, "law", None)):
+        return None
+    slave_area = getattr(constraint, "slave_area", None)
+    if slave_area is None:
+        return None
+    return slave_area(u)
+
+
+def node_area_value(areas: Optional[np.ndarray], idx: int) -> float:
+    """Positive tributary area at node index `idx`, or unit area 1.0 fallback."""
+    if areas is not None and areas[idx] > 0.0:
+        return float(areas[idx])
+    return 1.0
 
 
 def from_spring_forces(constraint: Any, u: np.ndarray, node_ids: Sequence[int], force: np.ndarray,
@@ -106,28 +194,29 @@ def from_spring_forces(constraint: Any, u: np.ndarray, node_ids: Sequence[int], 
     return NodalContactOutput(ids, force / area, opening, sliding, shear_force / area[:, None], slip)
 
 
-def from_nodal_force(faces: Sequence[Sequence[int]], nid_to_idx: Dict[int, int], coords: np.ndarray, u: np.ndarray,
-                     internal_force: np.ndarray, friction: bool = False) -> NodalContactOutput:
-    """Output of a class that integrates tractions without nodal pressures: the assembled (internal) force of
-    each node over the area of its facets that face the force.  Exact for a uniform pressure."""
+def from_nodal_force(faces: Sequence[Sequence[int]], closed: Dict[Tuple[int, ...], np.ndarray], nid_to_idx: Dict[int, int],
+                     coords: np.ndarray, u: np.ndarray, internal_force: np.ndarray,
+                     sliding: Collection[int] = ()) -> NodalContactOutput:
+    """Output, at the nodes of `faces`, of a class that integrates tractions without nodal pressures: the
+    assembled (internal) force of each node over the area of its closed facets.  Exact for a uniform pressure.
+
+    closed: the facets with a closed contact point, each with the normal of the opposite surface there (it
+    points to the facet, so it tells the outward side whatever the node order).  sliding: node numbers whose
+    friction is at its limit."""
     x = _moved(coords, u)
-    dim = x.shape[1]
     f = np.asarray(internal_force)[: x.size].reshape(x.shape)
-    size = np.linalg.norm(f, axis=1)
     area = np.zeros_like(x)
-    for nodes in _by_size(faces, nid_to_idx):
-        a = facet_node_areas(nodes, x)
-        along = np.einsum("fai,fai->fa", a, f[nodes])
-        facing = np.abs(along) > 0.5 * np.linalg.norm(a, axis=2) * size[nodes]
-        np.add.at(area, nodes, np.where(facing, np.sign(along), 0.0)[:, :, None] * a)
+    for face, normal in closed.items():
+        nodes, = _by_size([face], nid_to_idx)
+        a = facet_node_areas(nodes, x)[0]
+        np.add.at(area, nodes[0], -np.sign(a.sum(axis=0) @ normal) * a)
     ids = np.array(sorted({n for face in faces for n in face}), dtype=np.int64)
     idx = np.array([nid_to_idx[n] for n in ids], dtype=np.int64)
     A = np.linalg.norm(area[idx], axis=1)
     n = area[idx] / np.where(A > 0.0, A, 1.0)[:, None]
     traction = f[idx] / np.where(A > 0.0, A, np.inf)[:, None]
     pressure = np.einsum("ai,ai->a", traction, n)
-    shear = np.zeros((len(ids), dim - 1))
-    if friction:
-        for a in np.flatnonzero(pressure > 0.0):  # the contact normal points into the body
-            shear[a] = tangent_frame(-n[a]) @ traction[a]
-    return NodalContactOutput(ids, pressure, np.full(len(ids), np.nan), np.zeros(len(ids), dtype=bool), shear)
+    shear = np.zeros((len(ids), x.shape[1] - 1))
+    for a in np.flatnonzero(pressure > 0.0):  # the contact normal points into the body
+        shear[a] = tangent_frame(-n[a]) @ traction[a]
+    return NodalContactOutput(ids, pressure, np.full(len(ids), np.nan), np.isin(ids, list(sliding)), shear)

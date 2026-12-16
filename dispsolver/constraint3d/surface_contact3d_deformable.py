@@ -39,7 +39,14 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
-from dispsolver.contact.nodal_output import NodalContactOutput, from_spring_forces, tangent_frame
+from dispsolver.contact.nodal_output import (
+    NodalContactOutput,
+    area_change_triplets,
+    from_spring_forces,
+    nodal_pressure_areas,
+    node_area_value,
+    tangent_frame,
+)
 from dispsolver.constraint3d.surface_tie3d import _project_point_to_quad4
 from dispsolver.constraint3d.augmentation import (
     augmentation_violation, mean_face_edge_length, resolve_augmentation_tolerance)
@@ -289,18 +296,6 @@ class DeformableSurfaceContactConstraint3D:
                     xm = N[0] * q[0] + N[1] * q[1] + N[2] * q[2] + N[3] * q[3]
                     g = float(np.dot(xs - xm, _quad4_normal(q[0], q[1], q[2], q[3], xi, eta)))
                     sign = 1.0 if g >= 0.0 else -1.0
-            if s_nid not in self._anchor_face:
-                self._anchor_face[s_nid] = face
-                self._anchor_xi[s_nid], self._anchor_eta[s_nid] = xi, eta
-            elif self._anchor_face[s_nid] != face:
-                # Re-express the friction anchor (a material point of the old
-                # face) on the new face, so stick history survives the switch.
-                qa = [xs_all[self.nid_to_idx[nn]] for nn in self._anchor_face[s_nid]]
-                Na = _quad4_shape_functions(self._anchor_xi[s_nid], self._anchor_eta[s_nid])
-                xa = Na[0] * qa[0] + Na[1] * qa[1] + Na[2] * qa[2] + Na[3] * qa[3]
-                axi, aeta, _, _ = _project_point_to_quad4(xa, q[0], q[1], q[2], q[3])
-                self._anchor_face[s_nid] = face
-                self._anchor_xi[s_nid], self._anchor_eta[s_nid] = axi, aeta
             new_pairs.append((s_nid, face, xi, eta, sign))
         self.pairs = new_pairs
 
@@ -363,21 +358,35 @@ class DeformableSurfaceContactConstraint3D:
         """Penetration tolerated per slave node (*CONTACT INTERFERENCE); absent nodes: 0."""
         self.allowed_penetration = dict(values)
 
+    def _anchor_face_coords(
+        self, u: Optional[np.ndarray], s_nid: int, m_face: tuple, q: List[np.ndarray]
+    ) -> List[np.ndarray]:
+        """Current coordinates of the 4 vertices of `s_nid`'s committed anchor face."""
+        anchor_face = self._anchor_face.get(s_nid)
+        if anchor_face is None or tuple(anchor_face) == tuple(m_face) or u is None:
+            return q
+        return [
+            self.coords[self.nid_to_idx[nn]] + u[3 * self.nid_to_idx[nn]: 3 * self.nid_to_idx[nn] + 3]
+            for nn in anchor_face
+        ]
+
     def _friction_force_and_tangent(self, s_nid: int, xs: np.ndarray, q: List[np.ndarray],
-                                     n: np.ndarray, p_i: float):
+                                     n: np.ndarray, p_i: float, qa: Optional[List[np.ndarray]] = None):
         """Pure computation (design doc sec1-2,4,7.2), no side effects --
         reused identically by assemble(), get_friction_state(), and
         commit_friction_state(). `q` are the master face's CURRENT
         (deformed) vertex coordinates (same 4 points `_current_gap_and_
         normal()` already computed for this pair). Returns (f_t_3d, Ktt
         (3x3), is_slip, s1, s2, s_mag, t1, t2)."""
-        if self.mu <= 0.0 or p_i <= 0.0:
-            t1, t2 = _tangent_basis(n)
-            return np.zeros(3), np.zeros((3, 3)), False, 0.0, 0.0, 0.0, t1, t2
         t1, t2 = _tangent_basis(n)
+        if self.mu <= 0.0 or p_i <= 0.0:
+            return np.zeros(3), np.zeros((3, 3)), False, 0.0, 0.0, 0.0, t1, t2
+        if s_nid not in self._anchor_xi or s_nid not in self._anchor_eta:
+            return np.zeros(3), np.zeros((3, 3)), False, 0.0, 0.0, 0.0, t1, t2
         xi_a, eta_a = self._anchor_xi[s_nid], self._anchor_eta[s_nid]
+        q_anchor = q if qa is None else qa
         Na = _quad4_shape_functions(xi_a, eta_a)
-        xm_anchor = Na[0] * q[0] + Na[1] * q[1] + Na[2] * q[2] + Na[3] * q[3]
+        xm_anchor = Na[0] * q_anchor[0] + Na[1] * q_anchor[1] + Na[2] * q_anchor[2] + Na[3] * q_anchor[3]
         d = xs - xm_anchor
         s1 = float(np.dot(d, t1))
         s2 = float(np.dot(d, t2))
@@ -399,7 +408,9 @@ class DeformableSurfaceContactConstraint3D:
 
     def _consistent_pair_stiffness(self, s_nid: int, xs: np.ndarray, q: List[np.ndarray],
                                    n: np.ndarray, xi: float, eta: float,
-                                   f_mag: float, k_diag: float, Ktt: np.ndarray) -> np.ndarray:
+                                   f_mag: float, k_diag: float, Ktt: np.ndarray,
+                                   m_face: Optional[tuple] = None,
+                                   u: Optional[np.ndarray] = None) -> np.ndarray:
         """15x15 Jacobian of this pair's contact force (slave + 4 master
         vertices, 3 DOFs each) as assemble() computes it, i.e.
         d(f_contact[a])/d(u_b) with f_contact[a] = -w_a * (f_mag*n - f_t).
@@ -428,16 +439,27 @@ class DeformableSurfaceContactConstraint3D:
         dpen = [-(w[b] * n + Dn[b].T @ d_g) for b in range(5)]
         J = [k_diag * np.outer(n, dpen[b]) + f_mag * Dn[b] for b in range(5)]
 
-        if self.mu > 0.0 and f_mag > 0.0 and not self.consistent_friction_tangent:
+        has_anchor = (s_nid in self._anchor_xi and s_nid in self._anchor_eta)
+        if self.mu > 0.0 and f_mag > 0.0 and has_anchor and not self.consistent_friction_tangent:
             # Symmetric friction block (the pre-2026-10-01 Ktt, projection
             # weights): the exact one below is FD-verified but made the
             # Hertz roller SLIDE step diverge at t=0.213 (active set 6->2->10
             # per iteration), while this one completes it.
             J = [J[b] - w[b] * Ktt for b in range(5)]
-        elif self.mu > 0.0 and f_mag > 0.0:
+        elif self.mu > 0.0 and f_mag > 0.0 and has_anchor:
             Na = _quad4_shape_functions(self._anchor_xi[s_nid], self._anchor_eta[s_nid])
-            wa = np.array([1.0, -Na[0], -Na[1], -Na[2], -Na[3]])
-            xa = Na[0] * q[0] + Na[1] * q[1] + Na[2] * q[2] + Na[3] * q[3]
+            same_face = (
+                m_face is None
+                or self._anchor_face.get(s_nid) is None
+                or tuple(self._anchor_face[s_nid]) == tuple(m_face)
+            )
+            if same_face:
+                wa = np.array([1.0, -Na[0], -Na[1], -Na[2], -Na[3]])
+                qa = q
+            else:
+                wa = np.array([1.0, 0.0, 0.0, 0.0, 0.0])
+                qa = self._anchor_face_coords(u, s_nid, tuple(m_face), q)
+            xa = Na[0] * qa[0] + Na[1] * qa[1] + Na[2] * qa[2] + Na[3] * qa[3]
             d_a = xs - xa
             T = np.eye(3) - np.outer(n, n)
             s_vec = T @ d_a
@@ -560,9 +582,16 @@ class DeformableSurfaceContactConstraint3D:
         max_penetration = 0.0
         n_active = 0
         total_normal_force_mag = 0.0
+        areas = nodal_pressure_areas(self, u)
+        area_grads = (
+            self.slave_area.area_gradients(u)
+            if (areas is not None and getattr(self.slave_area, "_current", False))
+            else {}
+        )
 
         for s_nid, m_face, xi, eta, sign in self.pairs:
             gap, n, (N1, N2, N3, N4), s_idx, m_idx = self._current_gap_and_normal(u, s_nid, m_face, xi, eta, sign)
+            area = node_area_value(areas, s_idx)
             penetration = -gap
             frozen = getattr(self, "frozen_active_nodes", None)
             if frozen is not None and s_nid in frozen:
@@ -580,11 +609,12 @@ class DeformableSurfaceContactConstraint3D:
                 if self.augmented_lagrange:  # without the multiplier the Uzawa updates have no effect
                     f_mag, k_diag = self._lam[s_nid] + self.k_contact * penetration, self.k_contact
                 else:
-                    f_mag, k_diag = self.law.evaluate(penetration)
+                    p_val, dp_val = self.law.evaluate(penetration)
+                    f_mag, k_diag = p_val * area, dp_val * area
                 if f_mag <= 0.0 and not self.augmented_lagrange:
                     h_open, k_open = self._law_opening()
-                    f_mag = k_open * (penetration - h_open)
-                    k_diag = k_open
+                    f_mag = k_open * area * (penetration - h_open)
+                    k_diag = k_open * area
             elif self.chatter_stabilization:
                 # Hysteresis-gated label (design doc sec2.2) -- identical
                 # convention to SurfaceContactConstraint3D's own branch:
@@ -607,7 +637,8 @@ class DeformableSurfaceContactConstraint3D:
                     continue
                 k_diag = self.k_contact
             else:
-                f_mag, k_diag = self.law.evaluate(penetration)
+                p_val, dp_val = self.law.evaluate(penetration)
+                f_mag, k_diag = p_val * area, dp_val * area
                 if f_mag <= 0.0:
                     continue
 
@@ -621,8 +652,9 @@ class DeformableSurfaceContactConstraint3D:
             # (design doc dev_log/contact_friction_precise_design_
             # 20260916.md sec1).
             q = [self.coords[i] + u[3 * i: 3 * i + 3] for i in m_idx]
+            qa = self._anchor_face_coords(u, s_nid, tuple(m_face), q)
             f_t_3d, Ktt, _is_slip, _s1, _s2, _s_mag, _t1, _t2 = self._friction_force_and_tangent(
-                s_nid, self.coords[s_idx] + u[3 * s_idx: 3 * s_idx + 3], q, n, f_mag
+                s_nid, self.coords[s_idx] + u[3 * s_idx: 3 * s_idx + 3], q, n, f_mag, qa=qa
             )
 
             # Weights w_a: +1 for the slave, -N_a for each master vertex --
@@ -672,6 +704,21 @@ class DeformableSurfaceContactConstraint3D:
                 w_a = weights[a]
                 f_contact[3 * idx_a: 3 * idx_a + 3] += -w_a * f_vec
 
+            if area_grads and area > 0.0 and f_mag != 0.0:
+                p_raw = f_mag / area
+                if self.consistent_friction_tangent and self.mu > 0.0 and _is_slip and _s_mag > 0.0 and f_mag > 0.0:
+                    shat_3d = (_s1 / _s_mag) * _t1 + (_s2 / _s_mag) * _t2
+                    dir_vec = n - self.mu * shat_3d
+                else:
+                    dir_vec = n
+                if s_idx in area_grads:
+                    dofs = (3 * np.asarray(node_indices)[:, None] + np.arange(3)).ravel()
+                    per_area = np.outer(-p_raw * np.asarray(weights), dir_vec).ravel()
+                    r, c, v = area_change_triplets(area_grads[s_idx], dofs, per_area)
+                    rows.extend(r)
+                    cols.extend(c)
+                    data.extend(v)
+
             # Default: exact normal block (_consistent_pair_stiffness).
             # Legacy (consistent_tangent=False):
             # K[a][b] = w_a * w_b * (k_diag*outer(n,n) + Ktt) --
@@ -687,7 +734,8 @@ class DeformableSurfaceContactConstraint3D:
             # never differentiated within one call -- same convention).
             if self.consistent_tangent:
                 K_pair = self._consistent_pair_stiffness(
-                    s_nid, self.coords[s_idx] + u[3 * s_idx: 3 * s_idx + 3], q, n, xi, eta, f_mag, k_diag, Ktt
+                    s_nid, self.coords[s_idx] + u[3 * s_idx: 3 * s_idx + 3], q, n, xi, eta, f_mag, k_diag, Ktt,
+                    m_face=tuple(m_face), u=u,
                 )
                 dofs = np.array([3 * i + d for i in node_indices for d in range(3)], dtype=np.int64)
                 rows.extend(np.repeat(dofs, 15).tolist())
@@ -720,12 +768,14 @@ class DeformableSurfaceContactConstraint3D:
             stats,
         )
 
-    def _normal_pressure(self, u: np.ndarray, s_nid: int, m_face, xi: float, eta: float, sign: float):
+    def _normal_pressure(self, u: np.ndarray, s_nid: int, m_face, xi: float, eta: float, sign: float,
+                         areas: Optional[np.ndarray] = None):
         """Recompute (xs, q, n, p_i) for one pair -- the SAME normal
         pressure assemble()'s active branch would use for this pair
         (design doc dev_log/contact_friction_precise_design_20260916.md
         sec1). Reused by get_friction_state()/commit_friction_state() so
-        they agree with assemble() exactly. p_i=0.0 means inactive."""
+        they agree with assemble() exactly. p_i=0.0 means inactive.
+        areas: nodal_pressure_areas(self, u), for a caller that loops over the pairs."""
         gap, n, _N, s_idx, m_idx = self._current_gap_and_normal(u, s_nid, m_face, xi, eta, sign)
         penetration = -gap
         xs = self.coords[s_idx] + u[3 * s_idx: 3 * s_idx + 3]
@@ -739,21 +789,33 @@ class DeformableSurfaceContactConstraint3D:
             if p_i <= 0.0:
                 return xs, q, n, 0.0
         else:
-            p_i, _ = self.law.evaluate(penetration)
+            if areas is None:
+                areas = nodal_pressure_areas(self, u)
+            area = node_area_value(areas, s_idx)
+            p_val, _ = self.law.evaluate(penetration)
+            p_i = p_val * area
             if p_i <= 0.0:
                 return xs, q, n, 0.0
         return xs, q, n, p_i
+
+    def _area_argument(self, u: np.ndarray) -> Dict[str, np.ndarray]:
+        """`areas` for _normal_pressure, computed once per loop over the slave nodes; empty if the law needs none."""
+        areas = nodal_pressure_areas(self, u)
+        return {} if areas is None else {"areas": areas}
 
     def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
         """Contact state per paired slave node (contact.nodal_output)."""
         count = len(self.pairs)
         force, gap = np.zeros(count), np.zeros(count)
         sliding, shear = np.zeros(count, dtype=bool), np.zeros((count, 2))
+        area_argument = self._area_argument(u)
         for i, (nid, face, xi, eta, sign) in enumerate(self.pairs):
-            xs, q, n, force[i] = self._normal_pressure(u, nid, face, xi, eta, sign)
+            xs, q, n, force[i] = self._normal_pressure(u, nid, face, xi, eta, sign, **area_argument)
             gap[i] = (self._current_gap_and_normal(u, nid, face, xi, eta, sign)[0]
                       - self.allowed_penetration.get(nid, 0.0))
-            f_t = self._friction_force_and_tangent(nid, xs, q, n, force[i])[0]
+            f_t = self._friction_force_and_tangent(
+                nid, xs, q, n, force[i], qa=self._anchor_face_coords(u, nid, tuple(face), q)
+            )[0]
             # a committed sliding node sits exactly on the friction limit
             sliding[i] = self.mu * force[i] > 0.0 and np.linalg.norm(f_t) >= self.mu * force[i] * (1.0 - 1e-9)
             shear[i] = tangent_frame(n) @ f_t
@@ -766,11 +828,14 @@ class DeformableSurfaceContactConstraint3D:
         if self.mu <= 0.0:
             return frozenset()
         slipping = set()
+        area_argument = self._area_argument(u)
         for s_nid, m_face, xi, eta, sign in self.pairs:
-            xs, q, n, p_i = self._normal_pressure(u, s_nid, m_face, xi, eta, sign)
+            xs, q, n, p_i = self._normal_pressure(u, s_nid, m_face, xi, eta, sign, **area_argument)
             if p_i <= 0.0:
                 continue
-            _f_t, _Ktt, is_slip, _s1, _s2, _s_mag, _t1, _t2 = self._friction_force_and_tangent(s_nid, xs, q, n, p_i)
+            _f_t, _Ktt, is_slip, _s1, _s2, _s_mag, _t1, _t2 = self._friction_force_and_tangent(
+                s_nid, xs, q, n, p_i, qa=self._anchor_face_coords(u, s_nid, tuple(m_face), q)
+            )
             if is_slip:
                 slipping.add(s_nid)
         return frozenset(slipping)
@@ -787,17 +852,45 @@ class DeformableSurfaceContactConstraint3D:
         exactly the elastic length. No-op if friction is disabled."""
         if self.mu <= 0.0:
             return
+        paired_sids = {p[0] for p in self.pairs}
+        for stale_sid in list(self._anchor_xi.keys()):
+            if stale_sid not in paired_sids:
+                self._anchor_xi.pop(stale_sid, None)
+                self._anchor_eta.pop(stale_sid, None)
+                self._anchor_face.pop(stale_sid, None)
+        area_argument = self._area_argument(u)
         for s_nid, m_face, xi, eta, sign in self.pairs:
-            xs, q, n, p_i = self._normal_pressure(u, s_nid, m_face, xi, eta, sign)
+            xs, q, n, p_i = self._normal_pressure(u, s_nid, m_face, xi, eta, sign, **area_argument)
             if p_i <= 0.0:
+                self._anchor_xi.pop(s_nid, None)
+                self._anchor_eta.pop(s_nid, None)
+                self._anchor_face.pop(s_nid, None)
                 continue
-            _f_t, _Ktt, is_slip, s1, s2, s_mag, t1, t2 = self._friction_force_and_tangent(s_nid, xs, q, n, p_i)
+            m_face_t = tuple(m_face)
+            if s_nid not in self._anchor_xi or s_nid not in self._anchor_eta or s_nid not in self._anchor_face:
+                xi_land, eta_land, _dist, _proj = _project_point_to_quad4(xs, q[0], q[1], q[2], q[3])
+                self._anchor_face[s_nid] = m_face_t
+                self._anchor_xi[s_nid] = xi_land
+                self._anchor_eta[s_nid] = eta_land
+                continue
+            qa = self._anchor_face_coords(u, s_nid, m_face_t, q)
+            _f_t, _Ktt, is_slip, s1, s2, s_mag, t1, t2 = self._friction_force_and_tangent(
+                s_nid, xs, q, n, p_i, qa=qa
+            )
             if not is_slip:
+                if self._anchor_face.get(s_nid) != m_face_t:
+                    Na = _quad4_shape_functions(self._anchor_xi[s_nid], self._anchor_eta[s_nid])
+                    xa = Na[0] * qa[0] + Na[1] * qa[1] + Na[2] * qa[2] + Na[3] * qa[3]
+                    axi, aeta, _, _ = _project_point_to_quad4(xa, q[0], q[1], q[2], q[3])
+                    self._anchor_face[s_nid] = m_face_t
+                    self._anchor_xi[s_nid] = axi
+                    self._anchor_eta[s_nid] = aeta
                 continue  # STICK all increment -- anchor unchanged
             s_crit = (self.mu * p_i / self.k_t) if self.k_t > 0.0 else 0.0
             shat_3d = (s1 / s_mag) * t1 + (s2 / s_mag) * t2
             new_anchor_point = xs - s_crit * shat_3d
             xi_new, eta_new, _dist, _proj = _project_point_to_quad4(new_anchor_point, q[0], q[1], q[2], q[3])
+            self._anchor_face[s_nid] = m_face_t
             self._anchor_xi[s_nid] = xi_new
             self._anchor_eta[s_nid] = eta_new
 
