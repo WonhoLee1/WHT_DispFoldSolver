@@ -40,7 +40,21 @@ Controls, all read once at import time:
   confirming every machine that will load the cache has an identical CPU
   feature set to the one that built it (e.g. a homogeneous deployment
   fleet), or accept the SIGILL risk knowingly.
-- `DISPFOLD_CACHE_VERSION` (default "v8", bumped from "v7" on 2026-10-22 for the CPE4H hyperelastic
+- `DISPFOLD_CACHE_VERSION` (default "v17", bumped from "v16" for the task4
+  `elastic_moduli` single-source moduli decode (mixed elements) and the
+  Prony/hyper-visco layout unification,
+  (piecewise-exact consistency solve over the table rows, tables constant beyond the last row,
+  apex march from dl = q/3G, prototype a2_a7_repro/cdp_march.py) and the Hill48 flow-gradient
+  fix in plasticity_hill.py, both called from cache=True wrappers;
+  "v14" was bumped from "v11" for the concrete-DP tension-weight
+  frame fix (full 3x3 eigensolve), the consistent (quadratic) Heff slope, the drw-sensitive
+  tangent, and the ductile-damage exact initiation crossing in numba_materials.py, called from
+  cache=True wrappers (AGENTS.md section 4.19: element kernels inline the old dispatch otherwise);
+  "v10" was bumped from "v9" for the A8 four-material engineering-shear
+  plastic-strain SDV fix (NONLINEAR / DUCTILE_DAMAGE / DRUCKER_PRAGER / CONCRETE_DP) in numba_materials.py,
+  called from cache=True wrappers; "v9" was bumped from "v8" for the MAT_J2_PLASTICITY_TABULAR engineering
+  shear plastic-strain SDV fix in numba_materials.py, called from cache=True wrappers; "v8" was bumped from
+  "v7" on 2026-10-22 for the CPE4H hyperelastic
   tangent (dE/d eps chain, reference bulk modulus) in cpe4h_numba.py, called from cache=True wrappers;
   "v7" was bumped from "v6" on 2026-10-21 for the consistent
   (dR/du) tangent in c3d8_hybrid_numba.py, whose callers in cr_wrapper_3d.py are cache=True;
@@ -85,7 +99,7 @@ import functools
 
 _CACHE_ENABLED = os.environ.get("DISPFOLD_JIT_CACHE", "1") not in ("0", "false", "False")
 _JAX_CACHE_ENABLED = os.environ.get("DISPFOLD_JAX_CACHE", "0") not in ("0", "false", "False")
-_CACHE_VERSION = os.environ.get("DISPFOLD_CACHE_VERSION", "v8")
+_CACHE_VERSION = os.environ.get("DISPFOLD_CACHE_VERSION", "v17")
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 _CACHE_ROOT = os.path.join(_REPO_ROOT, ".cache")

@@ -31,16 +31,8 @@ from numba import njit, prange
 
 from dispsolver.material3d.numba_materials import (
     material_dispatch_3d,
+    elastic_moduli,
     _eig3x3_jacobi_numba,
-    MAT_HYPERELASTIC_NEOHOOKEAN,
-    MAT_HYPERELASTIC_ARRUDA_BOYCE,
-    MAT_HYPERELASTIC_YEOH,
-    MAT_HYPERELASTIC_MOONEY_RIVLIN,
-    MAT_HYPERELASTIC_OGDEN,
-    MAT_HYPERELASTIC_POLYNOMIAL,
-    MAT_HYPERELASTIC_MARLOW,
-    MAT_J2_PLASTICITY_TABULAR,
-    MAT_HYPER_VISCOELASTIC,
     MAT_CUSTOM_ELASTIC,
     MAT_LINEAR_ELASTIC,
 )
@@ -352,92 +344,13 @@ def compute_c3d8_hybrid_element_umat_numba(
     # and the deviatoric (per-GP, material_dispatch_3d) stiffness are built
     # from two different, inconsistent elasticity tensors.
     #
-    # BUG (found 2026-09-13, benchmark_element/benchmark_3d_mechanics.py):
-    # every benchmark_element caller constructs DynamicSolver3D via the
-    # convenience `material_params={"E":..,"nu":..}` path, which -- per
-    # dynamic3d.py's _setup_numba_topology -- always yields
-    # mat_type=MAT_CUSTOM_ELASTIC (99) with props = flattened 6x6 C matrix
-    # (props[6*i+j] = C[i,j], see numba_materials.py's own MAT_CUSTOM_ELASTIC
-    # branch), NEVER mat_type=MAT_LINEAR_ELASTIC (0) with props=[E,nu]. The
-    # old heuristic below (magnitude-sniffing p0/p1 to guess [mu,K] vs
-    # [E,nu]) silently misread C[0,0]=lam+2mu and C[0,1]=lam as if they were
-    # [E,nu] or [mu,K] pairs, giving a wrong effective K/mu for the hybrid
-    # pressure term specifically (deviatoric part was unaffected --
-    # material_dispatch_3d already decodes MAT_CUSTOM_ELASTIC correctly).
-    # This is why C3D8H measured worse than plain (non-hybrid) C3D8 on every
-    # metric: an internally inconsistent, not just under-performing, element.
-    if mat_type == MAT_CUSTOM_ELASTIC:
-        lam = props[1]        # C[0,1]
-        mu = props[21]        # C[3,3]
-        K = lam + 2.0 * mu / 3.0
-    elif mat_type == MAT_LINEAR_ELASTIC:
-        E_ = props[0]
-        nu_ = props[1]
-        mu = E_ / (2.0 * (1.0 + nu_))
-        K = E_ / (3.0 * max(1.0 - 2.0 * nu_, 1e-8))
-    elif mat_type == MAT_HYPERELASTIC_ARRUDA_BOYCE:
-        mu = props[0]
-        K = props[2]
-    elif mat_type == MAT_HYPERELASTIC_YEOH:
-        c10 = props[0]
-        d1 = props[3]
-        mu = 2.0 * c10
-        K = 2.0 / max(d1, 1e-12)
-    elif mat_type == MAT_HYPERELASTIC_MOONEY_RIVLIN:
-        c10 = props[0]
-        c01 = props[1]
-        d1 = props[2]
-        mu = 2.0 * (c10 + c01)
-        K = 2.0 / max(d1, 1e-12)
-    elif mat_type == MAT_HYPERELASTIC_OGDEN:
-        n_terms = int(props[0])
-        d1 = props[1]
-        mu = 0.0
-        for p in range(min(n_terms, 6)):
-            mu += props[2 + 2 * p]
-        K = 2.0 / max(d1, 1e-12)
-    elif mat_type == MAT_HYPERELASTIC_POLYNOMIAL:
-        c10 = props[0]
-        c01 = props[1]
-        d1 = props[5]
-        mu = 2.0 * (c10 + c01)
-        K = 2.0 / max(d1, 1e-12)
-    elif mat_type == MAT_HYPERELASTIC_MARLOW:
-        c10 = props[0]
-        d1 = props[3]
-        mu = 2.0 * c10
-        K = 2.0 / max(d1, 1e-12)
-    elif mat_type == MAT_J2_PLASTICITY_TABULAR:
-        E_ = props[0]
-        nu_ = props[1]
-        mu = E_ / (2.0 * (1.0 + nu_))
-        K = E_ / (3.0 * max(1.0 - 2.0 * nu_, 1e-8))
-    elif mat_type == MAT_HYPER_VISCOELASTIC:
-        base_model = int(props[0])
-        if base_model == MAT_HYPERELASTIC_ARRUDA_BOYCE:
-            mu = props[1]
-            K = props[3]
-        elif base_model == MAT_HYPERELASTIC_YEOH:
-            mu = 2.0 * props[1]
-            d1 = props[5] if len(props) > 5 else 0.01
-            K = 2.0 / max(d1, 1e-12)
-        else:
-            mu = props[1]
-            K = props[2]
-    else:
-        # Fallback heuristic for material types not yet given an explicit
-        # branch here (e.g. neo-Hookean) -- unchanged from before.
-        p0 = props[0]
-        p1 = props[1]
-        if p1 <= 0.05 and p0 > 0.0:
-            mu = 2.0 * p0
-            K = 2.0 / max(p1, 1e-12)
-        elif p1 < 0.5 and p0 > 1.0:
-            mu = p0 / (2.0 * (1.0 + p1))
-            K = p0 / (3.0 * max(1.0 - 2.0 * p1, 1e-8))
-        else:
-            mu = p0
-            K = max(p1, 1e-8)
+    # Single source: numba_materials.elastic_moduli (task4). The local
+    # per-id copy is what let the post-H3 `[mu, K]` fallback swallow the
+    # [E,nu] materials without an explicit branch (C3D8H PLASTIC/DP/CDP
+    # bulk 62 % off, measured by a2_a7_repro/chk_hybrid_bulk.py).
+    mu, K, mod_err = elastic_moduli(mat_type, props)
+    if mod_err:
+        return np.zeros(24, dtype=np.float64), np.zeros((24, 24), dtype=np.float64), 1
 
     # Check controls
     has_controls = (controls.shape[0] >= 5)

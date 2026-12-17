@@ -16,7 +16,8 @@ COORDS = np.array([
     [0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
     [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], dtype=np.float64)
 PROPS = np.zeros(36)
-PROPS[0], PROPS[1] = 0.1, 0.01   # Neo-Hookean C10, D1 (the PSA of the fold)
+# Neo-Hookean kernel layout is [mu, K] (H3): mu = 2*C10, K = 2/D1
+PROPS[0], PROPS[1] = 0.2, 200.0   # from C10=0.1, D1=0.01 (the PSA of the fold)
 
 
 def _eval(u):

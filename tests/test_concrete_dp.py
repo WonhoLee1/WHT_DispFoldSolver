@@ -118,13 +118,32 @@ def test_tension_softening_shape():
     assert all(b >= a for a, b in zip(dts, dts[1:]))
 
 
-def test_apex_snapback_error():
-    # Steep softening + apex: no apex solution exists (denom_a <= 0).
-    # Kernel must report error (solver cuts back) instead of garbage.
-    props = _props()
-    _, _, _, err = _call(props, np.array([0.002, 0.002, 0.002, 0.0, 0.0, 0.0]),
-                         np.zeros(10))
-    assert err == 1
+def _apex_by_bisection(e, tens):
+    """Hydrostatic strain e on virgin material, solved without the kernel: q = 0, so
+    h tan(beta) = st(et) with h = K (3 e - tan(psi) et); st is constant past the last row."""
+    K = E / (3.0 * (1.0 - 2.0 * NU))
+    tb, tp = np.tan(np.deg2rad(BETA)), np.tan(np.deg2rad(PSI))
+    x, y = np.array(tens).T
+    lo, hi = 0.0, 3.0 * e / tp
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if K * (3.0 * e - tp * mid) * tb > np.interp(mid, x, y):
+            lo = mid
+        else:
+            hi = mid
+    return lo, np.interp(lo, x, y) / tb
+
+
+def test_apex_past_steep_softening():
+    # A return with the slope frozen at the start of the increment has no apex solution here and
+    # used to report an error. Following the table row by row finds it, on the residual strength.
+    S, _, sdv, err = _call(_props(), np.array([0.002, 0.002, 0.002, 0.0, 0.0, 0.0]),
+                           np.zeros(10))
+    assert err == 0
+    et, h = _apex_by_bisection(0.002, TENS)
+    D = 1.0 - (1.0 - sdv[8]) * (1.0 - sdv[9])
+    np.testing.assert_allclose(sdv[7], et, rtol=1e-9)
+    np.testing.assert_allclose(S[:3] / (1.0 - D), h, rtol=1e-9)
 
 
 def test_unload_stiffness_degraded():
@@ -152,8 +171,8 @@ def test_unload_stiffness_degraded():
 
 
 def test_apex_hydrostatic_tension():
-    # Hydrostatic tension -> apex (q=0). Hardening tension table keeps
-    # denom_a > 0; softening tables snap back (err=1, documented).
+    # Hydrostatic tension -> apex (q=0), past the last row of the tension table. Abaqus holds
+    # material data constant outside its range, so the strength stays at the last value, 4.0.
     tens_h = ((0.0, 3.0), (0.001, 4.0))
     flat = [E, NU, BETA, PSI]
     for tab in (COMP, tens_h, DTT, DCT):
@@ -171,9 +190,9 @@ def test_apex_hydrostatic_tension():
     D = 1.0 - (1.0 - sdv[8]) * (1.0 - sdv[9])
     St = S / max(1.0 - D, 1e-300)
     tb = np.tan(np.deg2rad(BETA))
-    et = sdv[7]
-    ref = 4.0 + 1000.0 * (et - 0.001) if et > 0.001 else 3.0 + 1000.0 * et
-    np.testing.assert_allclose(St[0] * tb, ref, rtol=1e-6)
+    assert sdv[7] > 0.001
+    np.testing.assert_allclose(St[0] * tb, 4.0, rtol=1e-6)
+    np.testing.assert_allclose(sdv[7], _apex_by_bisection(e, tens_h)[0], rtol=1e-9)
 
 
 def test_damage_bounded_monotone():

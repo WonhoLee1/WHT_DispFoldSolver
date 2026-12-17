@@ -23,15 +23,25 @@ def hill48_phi(s, F, G, H, L, M, N):
 
 @njit(fastmath=True, cache=True)
 def _hill_m_eng(s, phi, F, G, H, L, M, N):
+    """Gradient of the Hill48 equivalent stress in the ENGINEERING Voigt
+    convention: m[i] = d(phi)/d(eps_voigt[i]) so that associated flow reads
+    d(eps_voigt) = dlam * m directly (eps stored with engineering shear).
+
+    d(phi)/d(s12) = 2*N*s12/phi (q2 = ... + 2N s3^2 with s3 = s12_eng, and
+    s12_eng == s12_tensor for stress), NOT twice that. The old 2*(2N s3)/phi
+    double-counted the engineering conversion on the stress side (stress has
+    no 2x), which doubled the shear history and softened the shear response
+    by ~15% while leaving the normal (rotation-equivalent) case exact.
+    """
     m = np.zeros(6, dtype=np.float64)
     if phi <= 1e-300:
         return m
     m[0] = ((G + H) * s[0] - H * s[1] - G * s[2]) / phi
     m[1] = (-H * s[0] + (F + H) * s[1] - F * s[2]) / phi
     m[2] = (-G * s[0] - F * s[1] + (F + G) * s[2]) / phi
-    m[3] = 2.0 * (2.0 * N * s[3]) / phi
-    m[4] = 2.0 * (2.0 * L * s[4]) / phi
-    m[5] = 2.0 * (2.0 * M * s[5]) / phi
+    m[3] = 2.0 * N * s[3] / phi
+    m[4] = 2.0 * L * s[4] / phi
+    m[5] = 2.0 * M * s[5] / phi
     return m
 
 
@@ -156,9 +166,6 @@ def return_mapping_hill48(e_trial, ep_old, eq_p_old, E, nu,
         phi = hill48_phi(s, F, G, H, L, M, N)
         m = _hill_m_eng(s, phi, F, G, H, L, M, N)
         mt = m.copy()
-        mt[3] *= 0.5
-        mt[4] *= 0.5
-        mt[5] *= 0.5
         Cm = np.zeros(6, dtype=np.float64)
         for i in range(6):
             v = 0.0
@@ -191,8 +198,6 @@ def return_mapping_hill48(e_trial, ep_old, eq_p_old, E, nu,
                 v = 0.0
                 for k in range(6):
                     pk = Mt[k, j]
-                    if k >= 3:
-                        pk *= 2.0
                     v += C[i, k] * pk
                 W[i, j] = fac * (v - Cm[i] * mt[j])
             W[i, i] += 1.0
@@ -240,9 +245,6 @@ def return_mapping_hill48(e_trial, ep_old, eq_p_old, E, nu,
     phi = hill48_phi(s, F, G, H, L, M, N)
     m = _hill_m_eng(s, phi, F, G, H, L, M, N)
     mt = m.copy()
-    mt[3] *= 0.5
-    mt[4] *= 0.5
-    mt[5] *= 0.5
     Mt = np.zeros((6, 6), dtype=np.float64)
     Mt[0, 0] = G + H
     Mt[0, 1] = -H
@@ -260,9 +262,6 @@ def return_mapping_hill48(e_trial, ep_old, eq_p_old, E, nu,
     for i in range(6):
         for j in range(6):
             Pm[i, j] = Mt[i, j]
-    Pm[3, 3] *= 2.0
-    Pm[4, 4] *= 2.0
-    Pm[5, 5] *= 2.0
     APMt = np.zeros((6, 6), dtype=np.float64)
     for i in range(6):
         for j in range(6):
@@ -298,6 +297,9 @@ def return_mapping_hill48(e_trial, ep_old, eq_p_old, E, nu,
     for i in range(6):
         for j in range(6):
             C_ep[i, j] = u1[i, j] - u2[i] * r[j] / max(d, 1e-300)
+    # History update: ep is stored with ENGINEERING shear and m is the
+    # gradient of phi w.r.t. the engineering Voigt stress, so the flow
+    # increment is simply ep += lam * m (no extra factor).
     ep_new = ep_old.copy()
     for i in range(6):
         ep_new[i] = ep_old[i] + lam * m[i]

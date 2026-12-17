@@ -24,18 +24,10 @@ from dispsolver.element3d.c3d8_eas_numba import _compute_invT0_T_numba, _enhance
 from dispsolver.element3d.c3d8_hybrid_numba import _hencky_to_green_gl_numba
 from dispsolver.material3d.numba_materials import (
     material_dispatch_3d,
+    elastic_moduli,
     MAT_LINEAR_ELASTIC,
     MAT_CUSTOM_ELASTIC,
     MAT_J2_PLASTICITY,
-    MAT_J2_PLASTICITY_TABULAR,
-    MAT_HYPERELASTIC_NEOHOOKEAN,
-    MAT_HYPERELASTIC_ARRUDA_BOYCE,
-    MAT_HYPERELASTIC_YEOH,
-    MAT_HYPERELASTIC_MOONEY_RIVLIN,
-    MAT_HYPERELASTIC_OGDEN,
-    MAT_HYPERELASTIC_POLYNOMIAL,
-    MAT_HYPERELASTIC_MARLOW,
-    MAT_HYPER_VISCOELASTIC,
 )
 
 from dispsolver.element2d.cpe4i_numba import solve_small
@@ -46,79 +38,13 @@ _EMPTY_STRESS_INIT = np.empty((0, 6), dtype=np.float64)
 
 @njit(fastmath=True)
 def _decode_shear_bulk_3d(mat_type: int, props: np.ndarray):
-    """Decode baseline shear modulus G and bulk modulus K from 3D material props."""
-    if mat_type == MAT_CUSTOM_ELASTIC:
-        lam = props[1]
-        mu = props[21]
-        if mu <= 0.0:
-            E_ = props[0] if props[0] > 0.0 else 200000.0
-            nu_ = props[1] if (props[1] >= 0.0 and props[1] < 0.5) else 0.3
-            nu_eff = min(nu_, 0.4999999)
-            mu = E_ / (2.0 * (1.0 + nu_eff))
-            K = E_ / (3.0 * max(1.0 - 2.0 * nu_eff, 1e-9))
-        else:
-            K = lam + (2.0 / 3.0) * mu
-    elif mat_type == MAT_LINEAR_ELASTIC or mat_type == MAT_J2_PLASTICITY or mat_type == MAT_J2_PLASTICITY_TABULAR:
-        E_ = props[0]
-        nu_ = min(props[1], 0.4999999)
-        mu = E_ / (2.0 * (1.0 + nu_))
-        K = E_ / (3.0 * max(1.0 - 2.0 * nu_, 1e-9))
-    elif mat_type == MAT_HYPERELASTIC_ARRUDA_BOYCE:
-        mu = props[0]
-        p2 = props[2]
-        if p2 <= 0.05 and p2 > 0.0:
-            K = 2.0 / max(p2, 1e-12)
-        else:
-            K = max(p2, 1e-8)
-    elif mat_type == MAT_HYPERELASTIC_YEOH or mat_type == MAT_HYPERELASTIC_MARLOW:
-        c10 = props[0]
-        d1 = props[3]
-        mu = 2.0 * c10
-        K = 2.0 / max(d1, 1e-12)
-    elif mat_type == MAT_HYPERELASTIC_MOONEY_RIVLIN:
-        c10 = props[0]
-        c01 = props[1]
-        d1 = props[2]
-        mu = 2.0 * (c10 + c01)
-        K = 2.0 / max(d1, 1e-12)
-    elif mat_type == MAT_HYPERELASTIC_OGDEN:
-        n_terms = int(props[0])
-        d1 = props[1]
-        mu = 0.0
-        for p in range(min(n_terms, 6)):
-            mu += props[2 + 2 * p]
-        K = 2.0 / max(d1, 1e-12)
-    elif mat_type == MAT_HYPERELASTIC_POLYNOMIAL:
-        c10 = props[0]
-        c01 = props[1]
-        d1 = props[5]
-        mu = 2.0 * (c10 + c01)
-        K = 2.0 / max(d1, 1e-12)
-    elif mat_type == MAT_HYPER_VISCOELASTIC:
-        base_model = int(props[0])
-        if base_model == MAT_HYPERELASTIC_ARRUDA_BOYCE:
-            mu = props[1]
-            K = props[3]
-        elif base_model == MAT_HYPERELASTIC_YEOH:
-            mu = 2.0 * props[1]
-            d1 = props[5] if len(props) > 5 else 0.01
-            K = 2.0 / max(d1, 1e-12)
-        else:
-            mu = props[1]
-            K = props[2]
-    else:
-        p0 = props[0]
-        p1 = props[1]
-        if p1 <= 0.05 and p0 > 0.0:
-            mu = 2.0 * p0
-            K = 2.0 / max(p1, 1e-12)
-        elif p1 < 0.5 and p0 > 1.0:
-            mu = p0 / (2.0 * (1.0 + p1))
-            K = p0 / (3.0 * max(1.0 - 2.0 * p1, 1e-9))
-        else:
-            mu = max(p0, 1e-8)
-            K = max(p1, 1e-8)
-    return mu, max(K, 1e-8)
+    """(mu, K, err) from the single-source `elastic_moduli` (task4).
+
+    The per-id explicit branches live in numba_materials.elastic_moduli;
+    keeping a local copy here is how the [E,nu] materials fell into the
+    post-H3 `[mu, K]` fallback (C3D8IH DP/CDP bulk 62 % off).
+    """
+    return elastic_moduli(mat_type, props)
 
 
 
@@ -339,7 +265,9 @@ def compute_c3d8ih_element_numba(
     Computes statically condensed 24x24 SPD tangent Ke and 24-element internal force fe
     for 1 C3D8IH (9-mode EAS + 4-DOF linear hybrid pressure) element in its local/reference frame.
     """
-    mu, K = _decode_shear_bulk_3d(mat_type, props)
+    mu, K, mod_err = _decode_shear_bulk_3d(mat_type, props)
+    if mod_err:
+        return np.zeros(24, dtype=np.float64), np.zeros((24, 24), dtype=np.float64), 1
 
     # Central Jacobian J0 and Simo-Armero Voigt transformation inv(T0).T (6, 6)
     J0, detJ0, _ = _jacobian3d(0.0, 0.0, 0.0, coords)

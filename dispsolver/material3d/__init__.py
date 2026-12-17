@@ -29,6 +29,7 @@ from .numba_materials import (
     MAT_CUSTOM_ELASTIC,
     material_dispatch_3d,
     material_dispatch_2d,
+    elastic_moduli,
     get_default_sdv_count,
 )
 
@@ -59,6 +60,7 @@ __all__ = [
     "MAT_CUSTOM_ELASTIC",
     "material_dispatch_3d",
     "material_dispatch_2d",
+    "elastic_moduli",
     "get_default_sdv_count",
 ]
 

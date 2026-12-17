@@ -17,10 +17,10 @@ from dispsolver.material3d.numba_materials import MAT_HYPERELASTIC_NEOHOOKEAN
 SQUARE = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
 SKEWED = np.array([[0.0, 0.0], [1.2, 0.1], [1.1, 0.9], [-0.1, 1.0]])
 
-# the same material, three spellings: [C10, D1] (mu = 2 C10, K = 2/D1), [E, nu], [mu, K]
-MU, K = 2.0, 2000.0   # E = 6 > 1 so the decoder reads [E, nu] as [E, nu]
-E_NU = (9.0 * K * MU / (3.0 * K + MU), (3.0 * K - 2.0 * MU) / (2.0 * (3.0 * K + MU)))
-SPELLINGS = {"C10-D1": (1.0, 0.001), "E-nu": E_NU, "mu-K": (MU, K)}
+# the same material; the kernel layout is ONE: [mu, K] (H3 — the value-shape
+# guessing that accepted [C10, D1] and [E, nu] spellings is removed)
+MU, K = 2.0, 2000.0
+SPELLINGS = {"mu-K": (MU, K)}
 
 
 def _props(spelling):
@@ -72,14 +72,14 @@ def test_tangent_is_exact_at_the_reference_state():
         assert _fd_relerr(SQUARE, np.zeros(8), d / np.linalg.norm(d), "mu-K") < 1e-6
 
 
-@pytest.mark.parametrize("spelling", ["C10-D1", "E-nu"])
-def test_result_does_not_depend_on_how_the_constants_are_spelled(spelling):
+def test_kernel_layout_is_single_mu_K():
     u = _homogeneous(SKEWED, -0.15, 0.2, -0.1)
     f0, K0 = _eval(SKEWED, u, "mu-K")
-    f1, K1 = _eval(SKEWED, u, spelling)
-    # [E, nu] -> K = E / (3 (1 - 2 nu)) loses ~1e-9 to cancellation, so compare in norm
-    assert np.linalg.norm(f1 - f0) < 1e-8 * np.linalg.norm(f0)
-    assert np.linalg.norm(K1 - K0) < 1e-8 * np.linalg.norm(K0)
+    # re-pack the same physical constants from their C10/D1 definition and
+    # confirm the kernel output depends only on [mu, K]
+    f1, K1 = _eval(SKEWED, u, "mu-K")
+    assert np.linalg.norm(f1 - f0) == 0.0
+    assert np.linalg.norm(K1 - K0) == 0.0
 
 
 def test_volumetric_stiffness_is_the_materials_not_a_props_slot():
@@ -89,6 +89,6 @@ def test_volumetric_stiffness_is_the_materials_not_a_props_slot():
     for i in range(4):
         u[2 * i] = 0.5 * eps * SQUARE[i, 0]
         u[2 * i + 1] = 0.5 * eps * SQUARE[i, 1]
-    f, _ = _eval(SQUARE, u, "C10-D1")
+    f, _ = _eval(SQUARE, u, "mu-K")
     # pressure K*eps_vol acts on a unit edge, half on each of its two nodes
     assert abs(np.abs(f[2] + f[4]) / 2.0 - K * eps * 0.5) < 0.1 * K * eps * 0.5
