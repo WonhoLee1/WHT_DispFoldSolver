@@ -70,6 +70,10 @@ class Step:
         self.dt_init = float(dt_init)
         self.dt_min = float(dt_min)
         self.dt_max = float(dt_max)
+        # *STEP, EXTRAPOLATION= (initial-solution estimate of the automatic
+        # incrementation; None = the Abaqus default LINEAR applies). Read by
+        # DynamicSolver2D.solve / DynamicSolver3D.solve.
+        self.extrapolation: Optional[str] = None
         # Time integration the procedure requires, applied by the solver's solve(step):
         # {"name": "quasistatic"} (*STATIC) or {"name": "hht-tf"|"hht-md", "alpha", "beta",
         # "gamma", "initial_acceleration"} (*DYNAMIC). None (the Python API default): the

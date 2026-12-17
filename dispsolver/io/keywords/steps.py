@@ -27,6 +27,7 @@ class StepRecord(Record):
     subheading: Optional[str]
     nlgeom: Optional[bool]                # None: inherit (Abaqus: once YES, stays YES)
     amplitude: Optional[str]              # requested default load variation (STEP / RAMP)
+    extrapolation: Optional[str] = None   # *STEP, EXTRAPOLATION= (None: Abaqus default LINEAR)
 
 
 @keyword("STEP", support="FULL")
@@ -45,12 +46,14 @@ class StepKw(Keyword):
         # switch, the initial-guess extrapolation and the SDI conversion
         inc: int = Param(100, control=True)
         unsymm: Optional[bool] = Param(None, control=True)
-        extrapolation: Optional[Literal["LINEAR", "PARABOLIC", "VELOCITY PARABOLIC", "NO"]] = Param(
-            None, control=True)
+        # EXTRAPOLATION is wired to the solver (R7): a real parameter, not a
+        # control switch. VELOCITY PARABOLIC (dynamic steps) is refused below.
+        extrapolation: Optional[Literal["LINEAR", "PARABOLIC", "VELOCITY PARABOLIC", "NO"]] = Param(None)
         convert_sdi: Optional[bool] = Param(None, control=True)
 
     def to_records(self, p, rows, ctx):
-        yield StepRecord(p.name, rows[0] if rows else None, p.nlgeom, p.amplitude, loc=ctx.loc)
+        yield StepRecord(p.name, rows[0] if rows else None, p.nlgeom, p.amplitude,
+                         extrapolation=p.extrapolation, loc=ctx.loc)
 
 
 @applies(StepRecord)
@@ -73,6 +76,7 @@ def _apply_step(reader: AbaqusInputReader, rec: StepRecord):
         nlgeom=nlgeom)
     reader.current_step._amplitude_param = rec.amplitude
     reader.current_step.subheading = rec.subheading
+    reader.current_step.extrapolation = rec.extrapolation  # None = Abaqus default LINEAR
     reader.context = KeywordContext.STEP
     reader.current_interaction = None
 

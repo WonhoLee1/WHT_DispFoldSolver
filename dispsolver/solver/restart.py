@@ -72,6 +72,8 @@ def capture(solver, step_name: str, step_time: float, step_inc: int, inc_no: int
         "step": {"name": str(step_name), "time": float(step_time), "inc": int(step_inc),
                  "inc_no": int(inc_no), "total_iters": int(total_iters)},
         "u": _copy(solver.u), "v": _copy(getattr(solver, "v", None)), "a": _copy(getattr(solver, "a", None)),
+        "history": ([float(t) for t in solver.history_t[-3:]], [_copy(u) for u in solver.history_u[-3:]])
+        if getattr(solver, "history_u", None) else None,
         "u_step_start": _copy(getattr(solver, "_u_step_start", None)),
         "elem_sdvs": _copy(getattr(solver, "elem_sdvs", None)),
         "nlgeom": bool(solver.nlgeom),
@@ -94,6 +96,8 @@ def apply(solver, state: Dict[str, Any]) -> List[str]:
             raise ValueError(f"restart file belongs to a different model: {key} differs "
                              f"(file {theirs[key]!r}, this model {mine[key]!r})")
     solver.u = _copy(state["u"])
+    # the last converged states, from which the next increment is extrapolated (absent in older files: no estimate)
+    solver.history_t, solver.history_u = map(list, state.get("history") or ([state["step"]["time"]], [solver.u.copy()]))
     if state["v"] is not None:
         solver.v = _copy(state["v"])
     if state["a"] is not None:

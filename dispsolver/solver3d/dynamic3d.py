@@ -48,6 +48,7 @@ from dispsolver.material.catalog import is_linear_elastic
 from dispsolver.model.dof_map import constraint_to_global, constraint_u, refuse_inert_rotation
 from dispsolver.solver.convergence import field_correction_ok, field_residual_criteria_ok
 from dispsolver.solver.elimination import EliminationMixin
+from dispsolver.solver.step_controls import StepControlsMixin
 
 _HEX20_FACES = {
     "P1": ([0, 1, 2, 3], [8, 9, 10, 11]),
@@ -193,7 +194,7 @@ _CR_WRAPPED_KERNELS = _cr_wrapped_kernels(3)
 
 
 
-class DynamicSolver3D(EliminationMixin):
+class DynamicSolver3D(StepControlsMixin, EliminationMixin):
     """3D Implicit Non-Linear Solver with Above-Abaqus Speed & Convergence Engine."""
 
     # implicit_dynamics.HHTIncrement while an HHT / Newmark increment runs: assemble_system
@@ -238,7 +239,7 @@ class DynamicSolver3D(EliminationMixin):
             else:
                 self.solution_controls = SolutionControl()
         else:
-            self.solution_controls = SolutionControl(preset="STANDARD")
+            self.solution_controls = self._step_controls = SolutionControl(preset="STANDARD")
 
         from dispsolver.solver.time_integrator_presets import resolve_time_integrator
         self.config_integrator = resolve_time_integrator(
@@ -2057,7 +2058,7 @@ class DynamicSolver3D(EliminationMixin):
         free_dof_mask, f_ext = self._begin_elimination(free_dof_mask, f_ext)
 
         u_k = self.u.copy()
-        u_start = u_k.copy()
+        u_start = self._take_increment_base(u_k)
 
         accelerator = None
         if use_anderson_accel:
@@ -2464,7 +2465,7 @@ class DynamicSolver3D(EliminationMixin):
         free_dof_mask, f_ext = self._begin_elimination(free_dof_mask, f_ext)
 
         u_k = self.u.copy()
-        u_start = u_k.copy()
+        u_start = self._take_increment_base(u_k)
         self._clear_contact_freeze()
         sdi = {"prev": self._contact_full_state(u_k), "recent": [], "sdi_iters": 0, "equil_iters": 0}
         raw_iter = 0
@@ -2650,6 +2651,10 @@ class DynamicSolver3D(EliminationMixin):
         t = 0.0
         step_inc = 0
         total_iters = 0
+        self._begin_step_controls(step)
+        if self.line_search_iters is not None:
+            warnings.warn("*CONTROLS, PARAMETERS=LINE SEARCH: the 3D solver does not use N^ls; it always halves a "
+                          "step that raises the residual (8 trials)", UserWarning, stacklevel=2)
         # per-solve() counters, read by execute_inp
         self.last_solve_stats = {"iterations": 0, "increments": 0, "max_increment_iterations": 0}
 
@@ -2738,6 +2743,8 @@ class DynamicSolver3D(EliminationMixin):
             f_ext = plan.f_ext(t_next, self.u)
 
             apply_interference(t_next, T_total)
+            if not dynamic:
+                self._apply_extrapolated_estimate(t_next, dt)
 
             # a dynamic integrator runs this same loop on the HHT effective system
             # (it used to run every step quasi-statically whatever the integrator)

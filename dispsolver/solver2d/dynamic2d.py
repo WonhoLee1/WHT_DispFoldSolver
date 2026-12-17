@@ -11,6 +11,7 @@ Mirrors DynamicSolver3D architecture for 100% parity across dimensions:
 """
 
 from __future__ import annotations
+import os
 import time
 from typing import Dict, List, Tuple, Optional, Any
 import numpy as np
@@ -31,6 +32,7 @@ from dispsolver.solver2d.assembly_utils2d import (
 )
 from dispsolver.model.dof_map import constraint_to_global, constraint_u, refuse_inert_rotation
 from dispsolver.solver.elimination import EliminationMixin
+from dispsolver.solver.step_controls import StepControlsMixin
 from dispsolver.constraint3d.augmentation import max_violation
 from dispsolver.solver.convergence import (
     compute_force_scale,
@@ -57,7 +59,7 @@ _CR_WRAPPED_KERNELS_2D = _cr_wrapped_kernels(2)
 from dispsolver.model.element_catalog import KERNELS as _KERNEL_TABLE
 _KERNELS_2D = _KERNEL_TABLE[2]
 
-class DynamicSolver2D(EliminationMixin):
+class DynamicSolver2D(StepControlsMixin, EliminationMixin):
     """Production 2D Non-Linear Newton-Raphson Finite Element Solver."""
 
     # implicit_dynamics.HHTIncrement while an HHT / Newmark increment runs: assemble_system
@@ -137,6 +139,17 @@ class DynamicSolver2D(EliminationMixin):
 
         self.solution_controls: Optional[Any] = None
         self.cutback_count: int = 0
+        # Line search (R7): None = the legacy always-Armijo behaviour (6 trials,
+        # accept on max(r_n, 1e-4 r_0, 1e-6) or keep the best trial); 0 = full
+        # Newton step (Abaqus N^ls=0 for Newton) with the element-inversion
+        # halving protection; n > 0 = Armijo with n trials. A deck
+        # *CONTROLS, PARAMETERS=LINE SEARCH record supplies it (StepControlsMixin).
+        # The Abaqus-style default (0) is decided by the user (PRD 9.2); the
+        # env var DISPFOLD_2D_LINE_SEARCH=0|legacy|<n> pins it for A/B runs.
+        self.line_search_iters: Optional[int] = None
+        _env_ls = os.environ.get("DISPFOLD_2D_LINE_SEARCH")
+        if _env_ls is not None:
+            self.line_search_iters = None if _env_ls.lower() == "legacy" else int(_env_ls)
         self._f_node_mag: Optional[np.ndarray] = None
         self._X_flat: Optional[np.ndarray] = None
         self._last_n_sdi: int = 0
@@ -960,7 +973,7 @@ class DynamicSolver2D(EliminationMixin):
         free_dof_mask, f_ext = self._begin_elimination(free_dof_mask, f_ext)
 
         u_k = self.u.copy()
-        u_start = u_k.copy()
+        u_start = self._take_increment_base(u_k)
 
         accelerator = None
         if use_anderson_accel:
@@ -978,6 +991,15 @@ class DynamicSolver2D(EliminationMixin):
         max_raw_iters = max_iters + max_sdi_iters
         has_constraints = len(self.constraints) > 0
         r_0_norm = None
+        # R7 full-step divergence guard (Abaqus *CONTROLS, PARAMETERS=TIME
+        # INCREMENTATION): with N^ls = 0 the raw Newton step is taken, so a
+        # diverging trajectory is detected the Abaqus way — after I_0
+        # iterations, a residual that increased in two consecutive iterations
+        # fails the increment (the solve() driver then cuts back).
+        full_step = (getattr(self, "line_search_iters", None) is not None
+                     and self.line_search_iters <= 0)
+        r_hist1: Optional[float] = None
+        r_hist2: Optional[float] = None
 
         is_sdi = False
         bc_err = 0.0
@@ -1003,6 +1025,16 @@ class DynamicSolver2D(EliminationMixin):
             q = self._force_scale(f_int, f_ext, free_dof_mask)
             if r_0_norm is None or r_norm > r_0_norm:
                 r_0_norm = max(r_norm, q, 1.0)
+
+            if full_step:
+                tic = getattr(self.solution_controls, "time_incrementation", None) if self.solution_controls else None
+                i_0 = int(getattr(tic, "I_0", 4)) if tic is not None else 4
+                if (iter_count > i_0 and r_hist1 is not None and r_hist2 is not None
+                        and r_norm > r_hist1 > r_hist2):
+                    self._clear_contact_freeze()
+                    self._last_n_sdi = int(sdi["sdi_iters"])
+                    return False, iter_count
+            r_hist2, r_hist1 = r_hist1, r_norm
 
             current_active_set = self._contact_full_state(u_k)
             is_sdi = sdi_update(sdi, current_active_set, self.constraints, u_k, freeze_window=2)
@@ -1123,13 +1155,24 @@ class DynamicSolver2D(EliminationMixin):
 
                 accelerator.pop_last()
 
-            # Robust Armijo line search
+            # Line search (R7): N^ls wiring. line_search_iters None = the legacy
+            # always-Armijo behaviour (unchanged); 0 = full Newton step
+            # (Abaqus N^ls=0 for Newton) with the element-inversion halving
+            # protection; n > 0 = the Armijo search with n trials.
+            n_ls = getattr(self, "line_search_iters", None)
+            if n_ls is None:
+                n_trials, accept_first_valid = 6, False
+            elif n_ls <= 0:
+                n_trials, accept_first_valid = 6, True
+            else:
+                n_trials, accept_first_valid = int(n_ls), False
+
             s = 1.0
             best_r_norm = float("inf")
             best_u = None
             found_valid = False
 
-            for _ in range(6):
+            for _ in range(n_trials):
                 u_trial = u_k + s * du
                 for dof, target_val in self.fixed_dofs.items():
                     u_trial[dof] = target_val
@@ -1143,7 +1186,7 @@ class DynamicSolver2D(EliminationMixin):
                     best_r_norm = r_t_norm
                     best_u = u_trial
                     found_valid = True
-                if r_t_norm <= max(r_norm, 1e-4 * r_0_norm, 1e-6):
+                if accept_first_valid or r_t_norm <= max(r_norm, 1e-4 * r_0_norm, 1e-6):
                     best_u = u_trial
                     found_valid = True
                     break
@@ -1266,8 +1309,7 @@ class DynamicSolver2D(EliminationMixin):
         self.history_t = [0.0]
         self._u_step_start = self.u.copy()
         self.cutback_count = 0
-        if getattr(self, "solution_controls", None) is None and getattr(step, "control", None) is not None:
-            self.solution_controls = step.control
+        self._begin_step_controls(step)
 
         if verbose:
             print(f"=== Starting 2D Step '{step.name}' Solve (Time Period: {total_time:.3f} s) ===", flush=True)
@@ -1332,6 +1374,13 @@ class DynamicSolver2D(EliminationMixin):
             f_ext_n = plan.f_ext(t_curr, self.u) if dynamic else None
 
             u_prev = self.u.copy()
+
+            if not dynamic:
+                # R7: initial-solution estimate for this increment (recomputed
+                # on every attempt, so a cutback's new dt applies; the first
+                # increment of the step starts without extrapolation). The
+                # cutback below restores the CONVERGED u_prev, not the estimate.
+                self._apply_extrapolated_estimate(t_next, dt)
             sdvs_prev = self.elem_sdvs.copy()
             constraint_states_prev = [
                 c.capture_state() if hasattr(c, "capture_state") else None

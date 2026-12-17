@@ -72,7 +72,8 @@ class StaticStabilizationIncrement:
         self.dim = dim
         self.dt = max(float(dt), 1e-30)
         self.stab = stab
-        self.u_n = np.array(solver.u, dtype=np.float64, copy=True)
+        base = getattr(solver, "_increment_base", None)      # solver.u is already extrapolated then
+        self.u_n = np.array(solver.u if base is None else base, dtype=np.float64, copy=True)
         from dispsolver.solver.implicit_dynamics import lumped_mass
         self.m = lumped_mass(solver, dim)
         self.c = float(stab.damping_factor)
