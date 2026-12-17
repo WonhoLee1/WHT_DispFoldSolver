@@ -12,6 +12,13 @@ Supports full 27-point (3x3x3) Gauss integration and 8-point (2x2x2) reduced int
 from __future__ import annotations
 import numpy as np
 
+from dispsolver.material3d.numba_materials import (
+    MAT_LINEAR_ELASTIC,
+    MAT_ORTHOTROPIC_CYLINDRICAL,
+    is_hyperelastic_material,
+    material_dispatch_3d,
+)
+
 try:
     import numba
     from numba import njit, prange
@@ -21,6 +28,9 @@ except ImportError:
 
 
 if HAS_NUMBA:
+    _EMPTY_1D_FLOAT = np.empty(0, dtype=np.float64)
+    _EMPTY_2D_FLOAT = np.empty((0, 0), dtype=np.float64)
+    _EMPTY_3D_FLOAT = np.empty((0, 0, 0), dtype=np.float64)
     # 3-point 1D Gauss quadrature: (-sqrt(0.6), 0, sqrt(0.6)), weights: (5/9, 8/9, 5/9)
     _G3_PTS = np.array([-np.sqrt(0.6), 0.0, np.sqrt(0.6)], dtype=np.float64)
     _G3_WTS = np.array([5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0], dtype=np.float64)
@@ -282,6 +292,94 @@ if HAS_NUMBA:
 
         return K_elem, f_int
 
+    @njit(fastmath=True)
+    def compute_c3d20_umat_element_numba(
+        coords: np.ndarray,
+        u_elem: np.ndarray,
+        mat_type: int,
+        props: np.ndarray,
+        sdvs: np.ndarray,
+        dt: float = 1.0,
+        controls: np.ndarray = _EMPTY_1D_FLOAT,
+        stress_init: np.ndarray = _EMPTY_2D_FLOAT,
+        reduced_integration: bool = False,
+    ):
+        """Compute C3D20/C3D20R element stiffness (60x60) and internal force via material_dispatch_3d."""
+        K_elem = np.zeros((60, 60), dtype=np.float64)
+        f_int = np.zeros(60, dtype=np.float64)
+        error_flag = 0
+        I_3x3 = np.eye(3, dtype=np.float64)
+
+        pts = _G2_PTS if reduced_integration else _G3_PTS
+        wts = _G2_WTS if reduced_integration else _G3_WTS
+        n_gp = len(pts)
+
+        for gi in range(n_gp):
+            xi = pts[gi]
+            wi = wts[gi]
+            for gj in range(n_gp):
+                eta = pts[gj]
+                wj = wts[gj]
+                for gk in range(n_gp):
+                    zeta = pts[gk]
+                    wk = wts[gk]
+                    pt_idx = (gi * n_gp + gj) * n_gp + gk
+
+                    dN = _sd3d_c3d20(xi, eta, zeta)
+                    _, detJ, invJ = _jacobian3d_c3d20(dN, coords)
+
+                    if detJ <= 0.0:
+                        return K_elem, f_int, 1
+
+                    dN_dX = np.zeros(20, dtype=np.float64)
+                    dN_dY = np.zeros(20, dtype=np.float64)
+                    dN_dZ = np.zeros(20, dtype=np.float64)
+
+                    for i in range(20):
+                        dN_dX[i] = invJ[0, 0] * dN[0, i] + invJ[0, 1] * dN[1, i] + invJ[0, 2] * dN[2, i]
+                        dN_dY[i] = invJ[1, 0] * dN[0, i] + invJ[1, 1] * dN[1, i] + invJ[1, 2] * dN[2, i]
+                        dN_dZ[i] = invJ[2, 0] * dN[0, i] + invJ[2, 1] * dN[1, i] + invJ[2, 2] * dN[2, i]
+
+                    B = np.zeros((6, 60), dtype=np.float64)
+                    for i in range(20):
+                        B[0, 3*i + 0] = dN_dX[i]
+                        B[1, 3*i + 1] = dN_dY[i]
+                        B[2, 3*i + 2] = dN_dZ[i]
+
+                        B[3, 3*i + 0] = dN_dY[i]
+                        B[3, 3*i + 1] = dN_dX[i]
+
+                        B[4, 3*i + 1] = dN_dZ[i]
+                        B[4, 3*i + 2] = dN_dY[i]
+
+                        B[5, 3*i + 0] = dN_dZ[i]
+                        B[5, 3*i + 2] = dN_dX[i]
+
+                    strain = B @ u_elem
+                    vol_ratio = 1.0 + strain[0] + strain[1] + strain[2]
+                    sdv_gp = sdvs[pt_idx] if sdvs.shape[0] > pt_idx else np.zeros(0, dtype=np.float64)
+
+                    stress, C_tangent, sdv_new, mat_err = material_dispatch_3d(
+                        mat_type, props, sdv_gp, strain, I_3x3, vol_ratio, dt
+                    )
+                    if mat_err != 0:
+                        error_flag = mat_err
+
+                    if sdvs.shape[0] > pt_idx:
+                        n_sdv_copy = min(sdvs.shape[1], sdv_new.shape[0])
+                        for i in range(n_sdv_copy):
+                            sdvs[pt_idx, i] = sdv_new[i]
+
+                    if stress_init.shape[0] > pt_idx:
+                        for i in range(6):
+                            stress[i] += stress_init[pt_idx, i]
+
+                    dV = detJ * wi * wj * wk
+                    f_int += (B.T @ stress) * dV
+                    K_elem += (B.T @ C_tangent @ B) * dV
+
+        return K_elem, f_int, error_flag
+
     @njit(parallel=True, fastmath=True, nogil=True)
     def assemble_mesh_c3d20_numba(
         node_coords: np.ndarray,
@@ -290,10 +388,12 @@ if HAS_NUMBA:
         elem_mat_types: np.ndarray,
         elem_props: np.ndarray,
         elem_sdvs: np.ndarray,
-        dt: float,
-        reduced_integration: bool = False
+        dt: float = 1.0,
+        reduced_integration: bool = False,
+        elem_controls: np.ndarray = _EMPTY_2D_FLOAT,
+        elem_stress_init: np.ndarray = _EMPTY_3D_FLOAT,
     ):
-        """Parallel OpenMP mesh assembly kernel for C3D20 elements.
+        """Parallel OpenMP mesh assembly kernel for C3D20/C3D20R elements.
 
         Parameters
         ----------
@@ -302,9 +402,11 @@ if HAS_NUMBA:
         u_global : (3 * n_nodes,)
         elem_mat_types : (n_elems,)
         elem_props : (n_elems, n_props)
-        elem_sdvs : (n_elems, 8, max_sdvs)
+        elem_sdvs : (n_elems, max_gp, max_sdvs)
         dt : float
         reduced_integration : bool
+        elem_controls : (n_elems, n_ctrl)
+        elem_stress_init : (n_elems, max_gp, 6)
 
         Returns
         -------
@@ -315,6 +417,10 @@ if HAS_NUMBA:
         n_elems = elem_conn.shape[0]
         f_elems = np.zeros((n_elems, 60), dtype=np.float64)
         K_elems = np.zeros((n_elems, 60, 60), dtype=np.float64)
+        elem_errs = np.zeros(n_elems, dtype=np.int32)
+
+        use_controls = (elem_controls.shape[0] == n_elems)
+        has_stress_init = (elem_stress_init.shape[0] == n_elems)
 
         for e in prange(n_elems):
             coords = np.zeros((20, 3), dtype=np.float64)
@@ -331,7 +437,7 @@ if HAS_NUMBA:
                 u_elem[3*i + 2] = u_global[3*nid + 2]
 
             mtype = elem_mat_types[e]
-            if mtype == 17:  # MAT_ORTHOTROPIC_CYLINDRICAL
+            if mtype == MAT_ORTHOTROPIC_CYLINDRICAL:
                 E1 = elem_props[e, 0]
                 E2 = elem_props[e, 1]
                 E3 = elem_props[e, 2]
@@ -353,7 +459,7 @@ if HAS_NUMBA:
                 C_loc = np.linalg.inv(S)
                 C_dummy = np.zeros((6, 6), dtype=np.float64)
                 K_e, f_e = compute_c3d20_element_numba(coords, u_elem, C_dummy, reduced_integration, C_loc, True)
-            else:
+            elif mtype == MAT_LINEAR_ELASTIC:
                 # Linear isotropic elasticity tensor C_mat (6x6)
                 E_val = elem_props[e, 0] if elem_props.shape[1] > 0 else 200000.0
                 nu_val = elem_props[e, 1] if elem_props.shape[1] > 1 else 0.3
@@ -372,9 +478,29 @@ if HAS_NUMBA:
                 C_mat[5, 5] = c44
 
                 K_e, f_e = compute_c3d20_element_numba(coords, u_elem, C_mat, reduced_integration)
+            elif is_hyperelastic_material(mtype):
+                K_e = np.zeros((60, 60), dtype=np.float64)
+                f_e = np.zeros(60, dtype=np.float64)
+                elem_errs[e] = 1
+            else:
+                props_e = elem_props[e]
+                sdvs_e = elem_sdvs[e]
+                ctrl_e = elem_controls[e] if use_controls else _EMPTY_1D_FLOAT
+                sinit_e = elem_stress_init[e] if has_stress_init else _EMPTY_2D_FLOAT
+                K_e, f_e, err_e = compute_c3d20_umat_element_numba(
+                    coords, u_elem, mtype, props_e, sdvs_e, dt, ctrl_e, sinit_e, reduced_integration
+                )
+                if err_e != 0:
+                    elem_errs[e] = err_e
 
             K_elems[e] = K_e
             f_elems[e] = f_e
 
-        return f_elems, K_elems, 0
+        has_err = 0
+        for e in range(n_elems):
+            if elem_errs[e] != 0:
+                has_err = 1
+                break
+
+        return f_elems, K_elems, has_err
 

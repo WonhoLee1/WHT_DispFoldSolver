@@ -9,7 +9,12 @@ Equivalents: Abaqus CPE4 / Ansys SOLID182 (Full Integration).
 import numpy as np
 from numba import njit, prange
 
-from dispsolver.material3d.numba_materials import material_dispatch_2d
+from dispsolver.material3d.numba_materials import (
+    MAT_LINEAR_ELASTIC,
+    is_hyperelastic_material,
+    material_dispatch_2d,
+    material_dispatch_3d,
+)
 
 # 2x2 Gauss points and weights in [-1, 1]
 _GP1D = 1.0 / np.sqrt(3.0)
@@ -149,23 +154,48 @@ def compute_cpe4_element_numba(
 
             eps = B @ u_elem
 
-            s_rr = C11 * eps[0] + C12 * (eps[1] + eps[2])
-            s_zz = C11 * eps[1] + C12 * (eps[0] + eps[2])
-            s_tt = C11 * eps[2] + C12 * (eps[0] + eps[1])
-            s_rz = C44 * eps[3]
-            sigma = np.array([s_rr, s_zz, s_tt, s_rz], dtype=np.float64)
+            # A21: (rr, zz, tt, rz) embed into 3D Voigt [rr, zz, tt, rz, 0, 0];
+            # linear elasticity keeps the closed form, hyperelastic refused.
+            Cep4 = np.zeros((4, 4), dtype=np.float64)
+            if mat_type == MAT_LINEAR_ELASTIC:
+                s_rr = C11 * eps[0] + C12 * (eps[1] + eps[2])
+                s_zz = C11 * eps[1] + C12 * (eps[0] + eps[2])
+                s_tt = C11 * eps[2] + C12 * (eps[0] + eps[1])
+                s_rz = C44 * eps[3]
+                sigma = np.array([s_rr, s_zz, s_tt, s_rz], dtype=np.float64)
+                Cep4[0, 0], Cep4[0, 1], Cep4[0, 2] = C11, C12, C12
+                Cep4[1, 0], Cep4[1, 1], Cep4[1, 2] = C12, C11, C12
+                Cep4[2, 0], Cep4[2, 1], Cep4[2, 2] = C12, C12, C11
+                Cep4[3, 3] = C44
+            elif is_hyperelastic_material(mat_type):
+                has_error = 1
+                sigma = np.zeros(4, dtype=np.float64)
+            else:
+                E_voigt = np.zeros(6, dtype=np.float64)
+                E_voigt[0] = eps[0]
+                E_voigt[1] = eps[1]
+                E_voigt[2] = eps[2]
+                E_voigt[3] = eps[3]
+                sdv_pt = sdvs[q] if (sdvs is not None and len(sdvs) > q) else np.zeros(0, dtype=np.float64)
+                S6, C6, sdv_new, mat_err = material_dispatch_3d(
+                    mat_type, props, sdv_pt, E_voigt, np.eye(3, dtype=np.float64),
+                    1.0 + eps[0] + eps[1] + eps[2], dt)
+                if mat_err != 0:
+                    has_error = 1
+                if sdvs is not None and len(sdvs) > q:
+                    for s_i in range(min(len(sdv_new), len(sdvs[q]))):
+                        sdvs[q, s_i] = sdv_new[s_i]
+                sigma = np.array([S6[0], S6[1], S6[2], S6[3]], dtype=np.float64)
+                for i in range(4):
+                    for j in range(4):
+                        Cep4[i, j] = C6[i, j]
 
             dV = dV_all[q]
 
             for i in range(8):
                 fe[i] += (B[0, i] * sigma[0] + B[1, i] * sigma[1] + B[2, i] * sigma[2] + B[3, i] * sigma[3]) * dV
 
-            CB = np.zeros((4, 8), dtype=np.float64)
-            for j in range(8):
-                CB[0, j] = C11 * B[0, j] + C12 * (B[1, j] + B[2, j])
-                CB[1, j] = C11 * B[1, j] + C12 * (B[0, j] + B[2, j])
-                CB[2, j] = C11 * B[2, j] + C12 * (B[0, j] + B[1, j])
-                CB[3, j] = C44 * B[3, j]
+            CB = Cep4 @ B
 
             for i in range(8):
                 for j in range(8):

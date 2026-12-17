@@ -684,8 +684,18 @@ class DynamicSolver3D(EliminationMixin):
         max_sdvs = 1
         for mt in self.elem_mat_types:
             max_sdvs = max(max_sdvs, get_default_sdv_count(mt))
-        self.elem_sdvs = np.zeros((n_elems, 8, max_sdvs), dtype=np.float64)
-        self.elem_stress_init = np.zeros((n_elems, 8, 6), dtype=np.float64)
+        # C3D10M stores the condensed body-centre displacement (3 DOFs) in
+        # SDV row 4 (0-based row index 4, the 5th integration-point slot);
+        # it must exist even when every material is linear elastic (0 SDVs).
+        if any(str(getattr(elem, "elem_type", "")).upper().startswith("C3D10M") for elem in elements_list):
+            max_sdvs = max(max_sdvs, 3)
+        has_full_hex20 = any(
+            elem.elem_type.upper().startswith("C3D20") and "R" not in elem.elem_type.upper()
+            for elem in elements_list
+        )
+        max_gp = 27 if has_full_hex20 else 8
+        self.elem_sdvs = np.zeros((n_elems, max_gp, max_sdvs), dtype=np.float64)
+        self.elem_stress_init = np.zeros((n_elems, max_gp, 6), dtype=np.float64)
 
         # Allocate Abaqus-compatible SectionControls array (n_elems, 8)
         self.elem_controls = np.zeros((n_elems, 8), dtype=np.float64)
@@ -736,6 +746,14 @@ class DynamicSolver3D(EliminationMixin):
                 continue
             if k is None:
                 continue
+            if k == 15:
+                from dispsolver.material3d.numba_materials import is_hyperelastic_material
+                if bool(is_hyperelastic_material(mt)):
+                    failures.setdefault(
+                        et,
+                        f"element type {et}: hyperelastic material (id {mt}) is not implemented for C3D20/C3D20R kernel 15",
+                    )
+                    continue
             if notes:
                 subst[et] = "; ".join(notes)
             elem_kernel_indices.setdefault((k, len(elem.node_ids)), []).append(idx)
@@ -1164,25 +1182,70 @@ class DynamicSolver3D(EliminationMixin):
                             node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=sub_stress_init
                         )
                     elif k == 5:
-                        from dispsolver.element3d.c3d10_numba import assemble_mesh_c3d10_numba
+                        # A21: linear-elastic elements keep the legacy per-C kernel
+                        # (bit-identical); other small-strain materials go through
+                        # material_dispatch_3d per GP; hyperelastic stays refused.
+                        from dispsolver.element3d.c3d10_numba import assemble_mesh_c3d10_numba, assemble_mesh_c3d10_umat_numba
+                        from dispsolver.material3d.numba_materials import is_hyperelastic_material as _is_hyper3
                         f_sub = np.zeros((len(elem_indices), 30))
                         K_sub = np.zeros((len(elem_indices), 30, 30))
-                        for sel, C in self._elastic_C_groups(elem_indices):
-                            f_g, K_g = assemble_mesh_c3d10_numba(
-                                node_coords_all, np.ascontiguousarray(sub_conn[sel]), u_eval, C)
-                            f_sub[sel] = f_g
-                            K_sub[sel] = K_g
                         err = 0
+                        _mts = np.asarray(sub_mat)
+                        _lin = np.array([is_linear_elastic(int(m)) for m in _mts], dtype=bool)
+                        _hyp = np.array([bool(_is_hyper3(int(m))) for m in _mts], dtype=bool)
+                        if np.any(_hyp):
+                            err = 1
+                        _oth = np.where(~_lin & ~_hyp)[0]
+                        if len(_oth) > 0:
+                            _sdv_sel = np.ascontiguousarray(sub_sdvs[_oth], dtype=np.float64)
+                            _f_g, _K_g, _err_g = assemble_mesh_c3d10_umat_numba(
+                                node_coords_all, np.ascontiguousarray(sub_conn[_oth], dtype=np.int64),
+                                u_eval, np.ascontiguousarray(_mts[_oth]), np.ascontiguousarray(sub_props[_oth]),
+                                _sdv_sel, dt)
+                            f_sub[_oth] = _f_g
+                            K_sub[_oth] = _K_g
+                            sub_sdvs[_oth] = _sdv_sel
+                            if _err_g:
+                                err = _err_g
+                        _lin_idx = np.where(_lin)[0]
+                        if len(_lin_idx) > 0:
+                            for _sel_local, C in self._elastic_C_groups(elem_indices[_lin_idx]):
+                                _gidx = _lin_idx[_sel_local]
+                                f_g, K_g = assemble_mesh_c3d10_numba(
+                                    node_coords_all, np.ascontiguousarray(sub_conn[_gidx]), u_eval, C)
+                                f_sub[_gidx] = f_g
+                                K_sub[_gidx] = K_g
                     elif k == 6:
-                        from dispsolver.element3d.c3d4_numba import assemble_mesh_c3d4_numba
+                        from dispsolver.element3d.c3d4_numba import assemble_mesh_c3d4_numba, assemble_mesh_c3d4_umat_numba
+                        from dispsolver.material3d.numba_materials import is_hyperelastic_material as _is_hyper3
                         f_sub = np.zeros((len(elem_indices), 12))
                         K_sub = np.zeros((len(elem_indices), 12, 12))
-                        for sel, C in self._elastic_C_groups(elem_indices):
-                            f_g, K_g = assemble_mesh_c3d4_numba(
-                                node_coords_all, np.ascontiguousarray(sub_conn[sel]), u_eval, C)
-                            f_sub[sel] = f_g
-                            K_sub[sel] = K_g
                         err = 0
+                        _mts = np.asarray(sub_mat)
+                        _lin = np.array([is_linear_elastic(int(m)) for m in _mts], dtype=bool)
+                        _hyp = np.array([bool(_is_hyper3(int(m))) for m in _mts], dtype=bool)
+                        if np.any(_hyp):
+                            err = 1
+                        _oth = np.where(~_lin & ~_hyp)[0]
+                        if len(_oth) > 0:
+                            _sdv_sel = np.ascontiguousarray(sub_sdvs[_oth], dtype=np.float64)
+                            _f_g, _K_g, _err_g = assemble_mesh_c3d4_umat_numba(
+                                node_coords_all, np.ascontiguousarray(sub_conn[_oth], dtype=np.int64),
+                                u_eval, np.ascontiguousarray(_mts[_oth]), np.ascontiguousarray(sub_props[_oth]),
+                                _sdv_sel, dt)
+                            f_sub[_oth] = _f_g
+                            K_sub[_oth] = _K_g
+                            sub_sdvs[_oth] = _sdv_sel
+                            if _err_g:
+                                err = _err_g
+                        _lin_idx = np.where(_lin)[0]
+                        if len(_lin_idx) > 0:
+                            for _sel_local, C in self._elastic_C_groups(elem_indices[_lin_idx]):
+                                _gidx = _lin_idx[_sel_local]
+                                f_g, K_g = assemble_mesh_c3d4_numba(
+                                    node_coords_all, np.ascontiguousarray(sub_conn[_gidx]), u_eval, C)
+                                f_sub[_gidx] = f_g
+                                K_sub[_gidx] = K_g
                     elif k == 7:
                         from dispsolver.element3d.c3d6_numba import assemble_mesh_c3d6_numba
                         f_sub, K_sub, err = assemble_mesh_c3d6_numba(
@@ -1236,15 +1299,50 @@ class DynamicSolver3D(EliminationMixin):
                         )
                     elif k == 15:
                         from dispsolver.element3d.c3d20_numba import assemble_mesh_c3d20_numba
-                        is_reduced = False
                         if hasattr(self.mesh, "elements") and len(elem_indices) > 0:
                             elements_list = list(self.mesh.elements.values())
-                            etype_str = str(getattr(elements_list[elem_indices[0]], "elem_type", "")).upper()
-                            if "R" in etype_str or "REDUCED" in etype_str:
-                                is_reduced = True
-                        f_sub, K_sub, err = assemble_mesh_c3d20_numba(
-                            node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, reduced_integration=is_reduced
-                        )
+                            red_mask = np.array(
+                                [
+                                    ("R" in str(getattr(elements_list[ei], "elem_type", "")).upper()
+                                     or "REDUCED" in str(getattr(elements_list[ei], "elem_type", "")).upper())
+                                    for ei in elem_indices
+                                ],
+                                dtype=bool,
+                            )
+                        else:
+                            red_mask = np.zeros(len(elem_indices), dtype=bool)
+                        if bool(np.all(red_mask)) or not bool(np.any(red_mask)):
+                            f_sub, K_sub, err = assemble_mesh_c3d20_numba(
+                                node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt,
+                                reduced_integration=bool(red_mask[0]) if len(red_mask) > 0 else False,
+                                elem_controls=sub_controls,
+                            )
+                        else:
+                            n_sub = len(elem_indices)
+                            f_sub = np.zeros((n_sub, 60), dtype=np.float64)
+                            K_sub = np.zeros((n_sub, 60, 60), dtype=np.float64)
+                            err = 0
+                            for flag_red in (False, True):
+                                sel = np.where(red_mask == flag_red)[0]
+                                if len(sel) == 0:
+                                    continue
+                                sdvs_sel = np.ascontiguousarray(sub_sdvs[sel], dtype=np.float64)
+                                f_g, K_g, err_g = assemble_mesh_c3d20_numba(
+                                    node_coords_all,
+                                    np.ascontiguousarray(sub_conn[sel], dtype=np.int64),
+                                    u_eval,
+                                    np.ascontiguousarray(sub_mat[sel]),
+                                    np.ascontiguousarray(sub_props[sel]),
+                                    sdvs_sel,
+                                    dt,
+                                    reduced_integration=flag_red,
+                                    elem_controls=np.ascontiguousarray(sub_controls[sel]),
+                                )
+                                f_sub[sel] = f_g
+                                K_sub[sel] = K_g
+                                sub_sdvs[sel] = sdvs_sel
+                                if err_g:
+                                    err = err_g
                     elif k == 16:
                         from dispsolver.element3d.c3d8_corotational_numba import assemble_mesh_c3d8_corotational_numba
                         f_sub, K_sub, err = assemble_mesh_c3d8_corotational_numba(

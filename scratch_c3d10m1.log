@@ -1,0 +1,201 @@
+FFFFFFFF..                                                               [100%]
+================================== FAILURES ===================================
+______________________ test_rigid_translation_zero_force ______________________
+
+    def test_rigid_translation_zero_force():
+        mesh = _tet_mesh("C3D10M")
+        solver = DynamicSolver3D(mesh, nlgeom=False, materials={1: ELASTIC})
+        u = np.tile(np.array([0.3, -0.2, 0.1]), 10)
+        _K, f = solver.assemble_system(u, dt=1.0, update_state=False)
+>       assert float(np.linalg.norm(np.asarray(f).ravel())) < 1e-9
+E       AssertionError: assert 56.11941538639645 < 1e-09
+E        +  where 56.11941538639645 = float(np.float64(56.11941538639645))
+E        +    where np.float64(56.11941538639645) = <function norm at 0x00000268D04B1FB0>(array([-1.78367005e+00, -2.50739928e-02,  1.60108208e+00,  9.08807739e-01,\n       -8.02906756e-01,  7.45653952e-01,  6...0,\n       -2.49418889e+01,  1.96547085e+00, -1.10612103e+00, -1.28478856e+01,\n       -2.27919528e+01,  1.48752149e+00]))
+E        +      where <function norm at 0x00000268D04B1FB0> = <module 'numpy.linalg' from 'C:\\Users\\GOODMAN\\miniconda3\\Lib\\site-packages\\numpy\\linalg\\__init__.py'>.norm
+E        +        where <module 'numpy.linalg' from 'C:\\Users\\GOODMAN\\miniconda3\\Lib\\site-packages\\numpy\\linalg\\__init__.py'> = np.linalg
+E        +      and   array([-1.78367005e+00, -2.50739928e-02,  1.60108208e+00,  9.08807739e-01,\n       -8.02906756e-01,  7.45653952e-01,  6...0,\n       -2.49418889e+01,  1.96547085e+00, -1.10612103e+00, -1.28478856e+01,\n       -2.27919528e+01,  1.48752149e+00]) = <built-in method ravel of numpy.ndarray object at 0x00000268F62F1110>()
+E        +        where <built-in method ravel of numpy.ndarray object at 0x00000268F62F1110> = array([-1.78367005e+00, -2.50739928e-02,  1.60108208e+00,  9.08807739e-01,\n       -8.02906756e-01,  7.45653952e-01,  6...0,\n       -2.49418889e+01,  1.96547085e+00, -1.10612103e+00, -1.28478856e+01,\n       -2.27919528e+01,  1.48752149e+00]).ravel
+E        +          where array([-1.78367005e+00, -2.50739928e-02,  1.60108208e+00,  9.08807739e-01,\n       -8.02906756e-01,  7.45653952e-01,  6...0,\n       -2.49418889e+01,  1.96547085e+00, -1.10612103e+00, -1.28478856e+01,\n       -2.27919528e+01,  1.48752149e+00]) = <built-in function asarray>(array([-1.78367005e+00, -2.50739928e-02,  1.60108208e+00,  9.08807739e-01,\n       -8.02906756e-01,  7.45653952e-01,  6...0,\n       -2.49418889e+01,  1.96547085e+00, -1.10612103e+00, -1.28478856e+01,\n       -2.27919528e+01,  1.48752149e+00]))
+E        +            where <built-in function asarray> = np.asarray
+
+tests\test_c3d10m_patent.py:101: AssertionError
+______________________ test_rigid_rotation_zero_force_cr ______________________
+
+    def test_rigid_rotation_zero_force_cr():
+        mesh = _tet_mesh("C3D10M")
+        solver = DynamicSolver3D(mesh, nlgeom=True, materials={1: J2_HARD})
+        X = mesh.nodes_array()
+        th = 0.7
+        R = np.array([[np.cos(th), -np.sin(th), 0.0],
+                      [np.sin(th), np.cos(th), 0.0],
+                      [0.0, 0.0, 1.0]], dtype=np.float64)
+        Xc = X.mean(axis=0)
+        nid_to_idx = mesh.node_id_to_index()
+        for nid, node in mesh.nodes.items():
+            idx = nid_to_idx[nid]
+            up = (R - np.eye(3)) @ (np.array([node.x, node.y, node.z]) - Xc)
+            for d in range(3):
+                solver.set_dirichlet_bc(3 * idx + d, float(up[d]))
+        conv, _ = solver.solve_step(dt=1.0, tol=1e-11, max_iters=30)
+        assert conv
+        _K, f = solver.assemble_system(solver.u, dt=1.0, update_state=False)
+>       assert float(np.linalg.norm(np.asarray(f).ravel())) < 1e-6
+E       AssertionError: assert 59.36779203806619 < 1e-06
+E        +  where 59.36779203806619 = float(np.float64(59.36779203806619))
+E        +    where np.float64(59.36779203806619) = <function norm at 0x00000268D04B1FB0>(array([ -0.1444333 ,   0.94969537,   0.91286548,   1.08763136,\n         0.83028241,  -0.11294001,  -1.11924784,   3.52...967  ,  18.77071139,\n       -12.40865739, -10.21011085,  -5.390583  ,  14.04364879,\n       -25.47278447,  -3.99525312]))
+E        +      where <function norm at 0x00000268D04B1FB0> = <module 'numpy.linalg' from 'C:\\Users\\GOODMAN\\miniconda3\\Lib\\site-packages\\numpy\\linalg\\__init__.py'>.norm
+E        +        where <module 'numpy.linalg' from 'C:\\Users\\GOODMAN\\miniconda3\\Lib\\site-packages\\numpy\\linalg\\__init__.py'> = np.linalg
+E        +      and   array([ -0.1444333 ,   0.94969537,   0.91286548,   1.08763136,\n         0.83028241,  -0.11294001,  -1.11924784,   3.52...967  ,  18.77071139,\n       -12.40865739, -10.21011085,  -5.390583  ,  14.04364879,\n       -25.47278447,  -3.99525312]) = <built-in method ravel of numpy.ndarray object at 0x00000268FD131D10>()
+E        +        where <built-in method ravel of numpy.ndarray object at 0x00000268FD131D10> = array([ -0.1444333 ,   0.94969537,   0.91286548,   1.08763136,\n         0.83028241,  -0.11294001,  -1.11924784,   3.52...967  ,  18.77071139,\n       -12.40865739, -10.21011085,  -5.390583  ,  14.04364879,\n       -25.47278447,  -3.99525312]).ravel
+E        +          where array([ -0.1444333 ,   0.94969537,   0.91286548,   1.08763136,\n         0.83028241,  -0.11294001,  -1.11924784,   3.52...967  ,  18.77071139,\n       -12.40865739, -10.21011085,  -5.390583  ,  14.04364879,\n       -25.47278447,  -3.99525312]) = <built-in function asarray>(array([ -0.1444333 ,   0.94969537,   0.91286548,   1.08763136,\n         0.83028241,  -0.11294001,  -1.11924784,   3.52...967  ,  18.77071139,\n       -12.40865739, -10.21011085,  -5.390583  ,  14.04364879,\n       -25.47278447,  -3.99525312]))
+E        +            where <built-in function asarray> = np.asarray
+
+tests\test_c3d10m_patent.py:122: AssertionError
+_______________________ test_single_element_eigenvalues _______________________
+
+    def test_single_element_eigenvalues():
+        mesh = _tet_mesh("C3D10M")
+        solver = DynamicSolver3D(mesh, nlgeom=False, materials={1: ELASTIC})
+        K, _f = solver.assemble_system(np.zeros(solver.num_dofs), dt=1.0, update_state=False)
+        Kd = np.asarray(K.todense())
+        w = np.linalg.eigvalsh(0.5 * (Kd + Kd.T))
+        wmax = w.max()
+>       assert np.all(w[:6] > -1e-8 * wmax) and np.all(w[:6] < 1e-8 * wmax), w[:6]
+E       AssertionError: array([-6.56085240e-01, -2.37082222e-14,  1.93148462e-14,  2.89734635e-14,
+E                 1.20213940e-13,  8.56547160e-01])
+E       assert (np.False_)
+E        +  where np.False_ = <function all at 0x00000268D038F030>(array([-6.56085240e-01, -2.37082222e-14,  1.93148462e-14,  2.89734635e-14,\n        1.20213940e-13,  8.56547160e-01]) > (-1e-08 * np.float64(1207.4627547146474)))
+E        +    where <function all at 0x00000268D038F030> = np.all
+
+tests\test_c3d10m_patent.py:132: AssertionError
+____________ test_uniform_strain_matches_c3d8_and_oracle[elastic] _____________
+
+mat = {'E': 1000.0, 'nu': 0.3}
+
+    @pytest.mark.parametrize("mat", [ELASTIC, J2_HARD, J2_PERFECT], ids=["elastic", "j2hard", "j2perfect"])
+    def test_uniform_strain_matches_c3d8_and_oracle(mat):
+        # distorted (affine-transformed) tet: patch-exact uniform strain
+        F_aff = np.array([[1.1, 0.12, -0.04], [0.03, 0.9, 0.1], [-0.06, 0.08, 1.05]], dtype=np.float64)
+        mesh_m = _tet_mesh("C3D10M", F=F_aff)
+        sig_m, _, _ = _run_uniform(mesh_m, mat, RANDOM_H)
+        sig_8, _, _ = _run_uniform(_hex8_mesh(), mat, RANDOM_H)
+        vol_aff = abs(np.linalg.det(F_aff)) / 6.0
+        # sigma_avg in _run_uniform used vol=1/6 for tet: rescale to the affine volume
+        sig_m = sig_m * (1.0 / 6.0) / vol_aff
+        sig_ora = _oracle(mat, _eps_vec(RANDOM_H))
+>       assert np.allclose(sig_m, sig_ora, rtol=1e-9, atol=1e-11), f"vs oracle:\n{sig_m}\n{sig_ora}"
+E       AssertionError: vs oracle:
+E         [[-34.29430222  16.3477428  -67.63511224]
+E          [ 19.96496349 -47.27605477   2.21695455]
+E          [-21.68103632   2.10463314 -23.34385042]]
+E         [[11.92307692  4.23076923 -0.76923077]
+E          [ 4.23076923  3.46153846  3.84615385]
+E          [-0.76923077  3.84615385  9.61538462]]
+E       assert False
+E        +  where False = <function allclose at 0x00000268D03B0AB0>(array([[-34.29430222,  16.3477428 , -67.63511224],\n       [ 19.96496349, -47.27605477,   2.21695455],\n       [-21.68103632,   2.10463314, -23.34385042]]), array([[11.92307692,  4.23076923, -0.76923077],\n       [ 4.23076923,  3.46153846,  3.84615385],\n       [-0.76923077,  3.84615385,  9.61538462]]), rtol=1e-09, atol=1e-11)
+E        +    where <function allclose at 0x00000268D03B0AB0> = np.allclose
+
+tests\test_c3d10m_patent.py:152: AssertionError
+_____________ test_uniform_strain_matches_c3d8_and_oracle[j2hard] _____________
+
+mat = {'E': 1000.0, 'nu': 0.3, 'yield_stress': 2.0, 'hardening_modulus': 150.0}
+
+    @pytest.mark.parametrize("mat", [ELASTIC, J2_HARD, J2_PERFECT], ids=["elastic", "j2hard", "j2perfect"])
+    def test_uniform_strain_matches_c3d8_and_oracle(mat):
+        # distorted (affine-transformed) tet: patch-exact uniform strain
+        F_aff = np.array([[1.1, 0.12, -0.04], [0.03, 0.9, 0.1], [-0.06, 0.08, 1.05]], dtype=np.float64)
+        mesh_m = _tet_mesh("C3D10M", F=F_aff)
+        sig_m, _, _ = _run_uniform(mesh_m, mat, RANDOM_H)
+        sig_8, _, _ = _run_uniform(_hex8_mesh(), mat, RANDOM_H)
+        vol_aff = abs(np.linalg.det(F_aff)) / 6.0
+        # sigma_avg in _run_uniform used vol=1/6 for tet: rescale to the affine volume
+        sig_m = sig_m * (1.0 / 6.0) / vol_aff
+        sig_ora = _oracle(mat, _eps_vec(RANDOM_H))
+>       assert np.allclose(sig_m, sig_ora, rtol=1e-9, atol=1e-11), f"vs oracle:\n{sig_m}\n{sig_ora}"
+E       AssertionError: vs oracle:
+E         [[-24.39940008  -1.08369395 -39.13412473]
+E          [  2.38600257 -65.02479904   0.21790326]
+E          [ -2.70073757   0.26954284 -62.05216259]]
+E         [[ 9.25297861  1.08386765 -0.19706684]
+E          [ 1.08386765  7.08524332  0.98533422]
+E          [-0.19706684  0.98533422  8.66177807]]
+E       assert False
+E        +  where False = <function allclose at 0x00000268D03B0AB0>(array([[-24.39940008,  -1.08369395, -39.13412473],\n       [  2.38600257, -65.02479904,   0.21790326],\n       [ -2.70073757,   0.26954284, -62.05216259]]), array([[ 9.25297861,  1.08386765, -0.19706684],\n       [ 1.08386765,  7.08524332,  0.98533422],\n       [-0.19706684,  0.98533422,  8.66177807]]), rtol=1e-09, atol=1e-11)
+E        +    where <function allclose at 0x00000268D03B0AB0> = np.allclose
+
+tests\test_c3d10m_patent.py:152: AssertionError
+___________ test_uniform_strain_matches_c3d8_and_oracle[j2perfect] ____________
+
+mat = {'E': 1000.0, 'nu': 0.3, 'yield_stress': 2.0, 'hardening_modulus': 0.0}
+
+    @pytest.mark.parametrize("mat", [ELASTIC, J2_HARD, J2_PERFECT], ids=["elastic", "j2hard", "j2perfect"])
+    def test_uniform_strain_matches_c3d8_and_oracle(mat):
+        # distorted (affine-transformed) tet: patch-exact uniform strain
+        F_aff = np.array([[1.1, 0.12, -0.04], [0.03, 0.9, 0.1], [-0.06, 0.08, 1.05]], dtype=np.float64)
+        mesh_m = _tet_mesh("C3D10M", F=F_aff)
+        sig_m, _, _ = _run_uniform(mesh_m, mat, RANDOM_H)
+        sig_8, _, _ = _run_uniform(_hex8_mesh(), mat, RANDOM_H)
+        vol_aff = abs(np.linalg.det(F_aff)) / 6.0
+        # sigma_avg in _run_uniform used vol=1/6 for tet: rescale to the affine volume
+        sig_m = sig_m * (1.0 / 6.0) / vol_aff
+        sig_ora = _oracle(mat, _eps_vec(RANDOM_H))
+>       assert np.allclose(sig_m, sig_ora, rtol=1e-9, atol=1e-11), f"vs oracle:\n{sig_m}\n{sig_ora}"
+E       AssertionError: vs oracle:
+E         [[-2.32774084e+01 -3.32964620e+00 -3.54354016e+01]
+E          [ 9.52236410e-02 -6.72851899e+01  7.39723879e-03]
+E          [-2.06918097e-01  1.12977104e-02 -6.71454212e+01]]
+E         [[ 8.90586583  0.67477044 -0.12268553]
+E          [ 0.67477044  7.55632495  0.61342767]
+E          [-0.12268553  0.61342767  8.53780922]]
+E       assert False
+E        +  where False = <function allclose at 0x00000268D03B0AB0>(array([[-2.32774084e+01, -3.32964620e+00, -3.54354016e+01],\n       [ 9.52236410e-02, -6.72851899e+01,  7.39723879e-03],\n       [-2.06918097e-01,  1.12977104e-02, -6.71454212e+01]]), array([[ 8.90586583,  0.67477044, -0.12268553],\n       [ 0.67477044,  7.55632495,  0.61342767],\n       [-0.12268553,  0.61342767,  8.53780922]]), rtol=1e-09, atol=1e-11)
+E        +    where <function allclose at 0x00000268D03B0AB0> = np.allclose
+
+tests\test_c3d10m_patent.py:152: AssertionError
+____________________ test_simple_shear_perfect_plasticity _____________________
+
+    def test_simple_shear_perfect_plasticity():
+        H = np.zeros((3, 3))
+        H[0, 1] = H[1, 0] = 0.01
+        sig, _, _ = _run_uniform(_tet_mesh("C3D10M"), J2_PERFECT, H)
+>       assert sig[0, 1] == pytest.approx(SY / np.sqrt(3.0), rel=1e-9)
+E       assert np.float64(-3...8384131902453) == 1.1547005383792517 ¡¾ 1.2e-09
+E         
+E         comparison failed
+E         Obtained: -3.2238384131902453
+E         Expected: 1.1547005383792517 ¡¾ 1.2e-09
+
+tests\test_c3d10m_patent.py:160: AssertionError
+_____________________ test_fd_tangent_after_condensation ______________________
+
+    def test_fd_tangent_after_condensation():
+        # elastic: centred FD, random directions
+        mesh = _tet_mesh("C3D10M")
+        solver = DynamicSolver3D(mesh, nlgeom=False, materials={1: ELASTIC})
+        K, _f = solver.assemble_system(np.zeros(solver.num_dofs), dt=1.0, update_state=False)
+        rng = np.random.default_rng(5)
+        worst = 0.0
+        for _t in range(3):
+            v = rng.standard_normal(solver.num_dofs)
+            v /= np.linalg.norm(v)
+            eps = 1e-7
+            _Kp, fp = solver.assemble_system(eps * v, dt=1.0, update_state=False)
+            _Km, fm = solver.assemble_system(-eps * v, dt=1.0, update_state=False)
+            fd = (np.asarray(fp).ravel() - np.asarray(fm).ravel()) / (2 * eps)
+            kv = np.asarray(K @ v).ravel()
+            worst = max(worst, float(np.linalg.norm(kv - fd) / max(np.linalg.norm(fd), 1e-300)))
+>       assert worst < 1e-6, f"elastic FD relerr {worst:.3e}"
+E       AssertionError: elastic FD relerr 4.597e-03
+E       assert 0.004596583536545432 < 1e-06
+
+tests\test_c3d10m_patent.py:179: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/test_c3d10m_patent.py::test_rigid_translation_zero_force - Asser...
+FAILED tests/test_c3d10m_patent.py::test_rigid_rotation_zero_force_cr - Asser...
+FAILED tests/test_c3d10m_patent.py::test_single_element_eigenvalues - Asserti...
+FAILED tests/test_c3d10m_patent.py::test_uniform_strain_matches_c3d8_and_oracle[elastic]
+FAILED tests/test_c3d10m_patent.py::test_uniform_strain_matches_c3d8_and_oracle[j2hard]
+FAILED tests/test_c3d10m_patent.py::test_uniform_strain_matches_c3d8_and_oracle[j2perfect]
+FAILED tests/test_c3d10m_patent.py::test_simple_shear_perfect_plasticity - as...
+FAILED tests/test_c3d10m_patent.py::test_fd_tangent_after_condensation - Asse...
+8 failed, 2 passed in 87.21s (0:01:27)

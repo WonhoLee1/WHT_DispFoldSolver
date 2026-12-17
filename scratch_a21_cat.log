@@ -1,0 +1,30 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+_______________________ test_element_catalog_integrity ________________________
+
+    def test_element_catalog_integrity():
+        descriptors = ElementCatalog.all_descriptors()
+        assert len(descriptors) >= 25, f"Catalog descriptor count too small: {len(descriptors)}"
+    
+        for desc in descriptors:
+            assert desc.dimension in (2, 3)
+            assert desc.nodes in (2, 3, 4, 6, 8, 10, 20)
+            assert desc.integration in ("FULL", "REDUCED", "INCOMPATIBLE", "MODIFIED")
+    
+            # Test lookup
+            looked_up = ElementCatalog.lookup(desc.type_name)
+            assert looked_up == desc
+    
+            # Test dim detection
+            assert ElementCatalog.detect_dim(desc.type_name) == desc.dimension
+    
+        # Test substitution notes
+        substs = ElementCatalog.get_substitutions()
+        assert "C3D8RH" in substs
+>       assert "C3D20R" in substs
+E       AssertionError: assert 'C3D20R' in {'C3D8RH': 'runs as C3D8R (reduced integration); the hybrid pressure field is not included', 'C3D20H': 'runs as C3D20;...ield is not included', 'C3D10H': 'runs as C3D10M (nu > 0.48) or C3D10; the hybrid pressure field is not included', ...}
+
+tests\test_element_nlgeom_contract.py:332: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/test_element_nlgeom_contract.py::test_element_catalog_integrity
+1 failed in 8.54s

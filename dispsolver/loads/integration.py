@@ -317,6 +317,71 @@ def _shape_cpe6(L: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
 # -----------------------------------------------------------------------------
 # Body Force Weights
 # -----------------------------------------------------------------------------
+
+_C3D10M_EDGES = [(0, 1), (1, 2), (0, 2), (0, 3), (1, 3), (2, 3)]
+_C3D10M_FACES = [(0, 1, 2), (0, 1, 3), (1, 2, 3), (0, 2, 3)]
+
+
+def _c3d10m_body_weights(X: np.ndarray) -> np.ndarray:
+    """Patent C3D10M consistent weights int N_I^eff dV for the 10 nodes
+    (US 6,044,210): integrate the sub-hexahedra shape functions, then
+    redistribute face-centre shares (A_tri/B_tri) and the body-centre share
+    (Gamma) onto corners/midpoints. On a regular tet the shares are
+    corner V/32, mid-edge 7V/48."""
+    A_tri, B_tri = -1.0 / 15.0, 2.0 / 5.0
+    A_tet, B_tet = 0.006803281, 0.162131146
+    X = np.asarray(X, dtype=np.float64)
+    mid_id = {e: 4 + i for i, e in enumerate(_C3D10M_EDGES)}
+    def mid(a, b):
+        return mid_id[(min(a, b), max(a, b))]
+    def face_pt(f):
+        c = _C3D10M_FACES[f]
+        pts = [X[c[0]], X[c[1]], X[c[2]]]
+        mids = [X[mid(c[0], c[1])], X[mid(c[1], c[2])], X[mid(c[0], c[2])]]
+        return A_tri * sum(pts) + B_tri * sum(mids)
+    X15 = np.zeros((15, 3))
+    X15[:10] = X[:10]
+    for f in range(4):
+        X15[11 + f] = face_pt(f)
+    gamma = np.array([A_tet] * 4 + [B_tet] * 6)
+    X15[10] = gamma @ X[:10]
+    sg = np.array([[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+                   [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]], dtype=np.float64)
+    g1 = 1.0 / np.sqrt(3.0)
+    raw = np.zeros(15)
+    for a in range(4):
+        others = [v for v in range(4) if v != a]
+        b, c, d = others
+        if np.linalg.det(np.array([X[b] - X[a], X[c] - X[a], X[d] - X[a]])) < 0:
+            c, d = d, c
+        def fid(p, q, r):
+            key = tuple(sorted((p, q, r)))
+            return 11 + _C3D10M_FACES.index(key)
+        nd = [a, mid(a, b), fid(a, b, c), mid(a, c), mid(a, d), fid(a, b, d), 10, fid(a, c, d)]
+        Xh = X15[nd]
+        for q in range(8):
+            xi = g1 if (q & 1) else -g1
+            eta = g1 if (q & 2) else -g1
+            zeta = g1 if (q & 4) else -g1
+            N = 0.125 * (1 + sg[:, 0] * xi) * (1 + sg[:, 1] * eta) * (1 + sg[:, 2] * zeta)
+            dN = np.array([
+                0.125 * sg[:, 0] * (1 + sg[:, 1] * eta) * (1 + sg[:, 2] * zeta),
+                0.125 * (1 + sg[:, 0] * xi) * sg[:, 1] * (1 + sg[:, 2] * zeta),
+                0.125 * (1 + sg[:, 0] * xi) * (1 + sg[:, 1] * eta) * sg[:, 2],
+            ])
+            detJ = float(np.linalg.det(dN @ Xh))
+            for hn in range(8):
+                raw[nd[hn]] += N[hn] * detJ
+    w = raw[:10].copy()
+    body_share = raw[10]
+    for f in range(4):
+        c = _C3D10M_FACES[f]
+        w[list(c)] += A_tri * raw[11 + f]
+        for ei in range(3):
+            w[mid(c[ei], c[(ei + 1) % 3])] += B_tri * raw[11 + f]
+    w[:4] += A_tet * body_share
+    w[4:] += B_tet * body_share
+    return w
 def body_force_weights(X: np.ndarray, elem_type: str) -> np.ndarray:
     """Consistent body force weights int_{Omega_e} N_a dOmega for each node a.
 
@@ -338,6 +403,8 @@ def body_force_weights(X: np.ndarray, elem_type: str) -> np.ndarray:
     """
     X = np.asarray(X, dtype=np.float64)
     n_nodes, dim = X.shape
+    if str(elem_type).strip().upper().startswith("C3D10M"):
+        return _c3d10m_body_weights(X)
     cat = _classify_element(elem_type, n_nodes)
 
     if cat == "T2D2":
@@ -941,6 +1008,12 @@ def face_pressure_forces(
                     if np.dot(dA, v_in) < 0.0:
                         dA = -dA
                     forces += np.outer(N, p * dA * wt)
+                if str(elem_type).strip().upper().startswith("C3D10M"):
+                    # Patent face weighting: corners 1/12, mid-edges 1/4 of the
+                    # total face force (resultant preserved), all positive.
+                    total = forces.sum(axis=0)
+                    forces[0:3] = total / 12.0
+                    forces[3:6] = total / 4.0
                 return f_idx, forces
 
         elif cat == "C3D6":

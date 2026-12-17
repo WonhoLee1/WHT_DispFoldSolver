@@ -9,7 +9,12 @@ Equivalents: Abaqus CPE8, CPE8R / Ansys PLANE183 (Quad).
 import numpy as np
 from numba import njit, prange
 
-from dispsolver.material3d.numba_materials import material_dispatch_2d
+from dispsolver.material3d.numba_materials import (
+    MAT_LINEAR_ELASTIC,
+    is_hyperelastic_material,
+    material_dispatch_2d,
+    material_dispatch_3d,
+)
 
 # 3x3 Gauss rule for CPE8 full integration
 _G3 = np.sqrt(0.6)
@@ -157,61 +162,44 @@ def compute_cpe8_element_numba(
 
             eps = B @ u_elem
 
-            sigma_y0 = props[2] if len(props) > 2 else 0.0
-            H_hard = props[3] if len(props) > 3 else 0.0
-
-            s_rr_tr = C11 * eps[0] + C12 * (eps[1] + eps[2])
-            s_zz_tr = C11 * eps[1] + C12 * (eps[0] + eps[2])
-            s_tt_tr = C11 * eps[2] + C12 * (eps[0] + eps[1])
-            s_rz_tr = C44 * eps[3]
-
+            # A21: axisymmetric strains (rr, zz, tt, rz) embed into the 3D Voigt
+            # order [xx, yy, zz, xy, xz, yz] as [rr, zz, tt, rz, 0, 0] (rz is the
+            # engineering shear gamma_rz, matching B row 3). Linear elasticity
+            # keeps the closed form below; hyperelastic stays refused; every
+            # other material goes through material_dispatch_3d per GP.
             Cep = np.zeros((4, 4), dtype=np.float64)
-
-            if sigma_y0 > 0.0:
-                p_mean = (s_rr_tr + s_zz_tr + s_tt_tr) / 3.0
-                S_rr = s_rr_tr - p_mean
-                S_zz = s_zz_tr - p_mean
-                S_tt = s_tt_tr - p_mean
-                S_rz = s_rz_tr
-
-                q_tr = np.sqrt(1.5 * (S_rr*S_rr + S_zz*S_zz + S_tt*S_tt + 2.0*S_rz*S_rz))
-                phi_tr = q_tr - sigma_y0
-                if phi_tr > 0.0:
-                    d_gamma = phi_tr / (3.0 * G_shear + H_hard)
-                    q_new = q_tr - 3.0 * G_shear * d_gamma
-                    beta = q_new / q_tr
-                    s_rr = p_mean + beta * S_rr
-                    s_zz = p_mean + beta * S_zz
-                    s_tt = p_mean + beta * S_tt
-                    s_rz = beta * S_rz
-                    sigma = np.array([s_rr, s_zz, s_tt, s_rz], dtype=np.float64)
-
-                    mu_h = 3.0 * G_shear / (3.0 * G_shear + H_hard)
-                    theta_h = mu_h - (1.0 - beta)
-                    f_dir = 3.0 * G_shear * theta_h / (q_tr * q_tr)
-
-                    S_vec = np.array([S_rr, S_zz, S_tt], dtype=np.float64)
-                    for i in range(3):
-                        for j in range(3):
-                            kronecker = 1.0 if i == j else 0.0
-                            Cep[i, j] = K_bulk + 2.0 * G_shear * beta * (kronecker - 1.0/3.0) - f_dir * S_vec[i] * S_vec[j]
-                            
-                    for i in range(3):
-                        Cep[i, 3] = - f_dir * S_vec[i] * S_rz
-                        Cep[3, i] = Cep[i, 3]
-                    Cep[3, 3] = G_shear * beta - f_dir * S_rz * S_rz
-                else:
-                    sigma = np.array([s_rr_tr, s_zz_tr, s_tt_tr, s_rz_tr], dtype=np.float64)
-                    Cep[0, 0], Cep[0, 1], Cep[0, 2] = C11, C12, C12
-                    Cep[1, 0], Cep[1, 1], Cep[1, 2] = C12, C11, C12
-                    Cep[2, 0], Cep[2, 1], Cep[2, 2] = C12, C12, C11
-                    Cep[3, 3] = C44
-            else:
+            if mat_type == MAT_LINEAR_ELASTIC:
+                s_rr_tr = C11 * eps[0] + C12 * (eps[1] + eps[2])
+                s_zz_tr = C11 * eps[1] + C12 * (eps[0] + eps[2])
+                s_tt_tr = C11 * eps[2] + C12 * (eps[0] + eps[1])
+                s_rz_tr = C44 * eps[3]
                 sigma = np.array([s_rr_tr, s_zz_tr, s_tt_tr, s_rz_tr], dtype=np.float64)
                 Cep[0, 0], Cep[0, 1], Cep[0, 2] = C11, C12, C12
                 Cep[1, 0], Cep[1, 1], Cep[1, 2] = C12, C11, C12
                 Cep[2, 0], Cep[2, 1], Cep[2, 2] = C12, C12, C11
                 Cep[3, 3] = C44
+            elif is_hyperelastic_material(mat_type):
+                has_error = 1
+                sigma = np.zeros(4, dtype=np.float64)
+            else:
+                E_voigt = np.zeros(6, dtype=np.float64)
+                E_voigt[0] = eps[0]
+                E_voigt[1] = eps[1]
+                E_voigt[2] = eps[2]
+                E_voigt[3] = eps[3]
+                sdv_pt = sdvs[q] if (sdvs is not None and len(sdvs) > q) else np.zeros(0, dtype=np.float64)
+                S6, C6, sdv_new, mat_err = material_dispatch_3d(
+                    mat_type, props, sdv_pt, E_voigt, np.eye(3, dtype=np.float64),
+                    1.0 + eps[0] + eps[1] + eps[2], dt)
+                if mat_err != 0:
+                    has_error = 1
+                if sdvs is not None and len(sdvs) > q:
+                    for s_i in range(min(len(sdv_new), len(sdvs[q]))):
+                        sdvs[q, s_i] = sdv_new[s_i]
+                sigma = np.array([S6[0], S6[1], S6[2], S6[3]], dtype=np.float64)
+                for i in range(4):
+                    for j in range(4):
+                        Cep[i, j] = C6[i, j]
 
             dV = 2.0 * np.pi * r_gp * abs(detJ) * wt
 

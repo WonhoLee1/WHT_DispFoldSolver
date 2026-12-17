@@ -1,0 +1,51 @@
+.......F..                                                               [100%]
+================================== FAILURES ===================================
+_____________________ test_fd_tangent_after_condensation ______________________
+
+    def test_fd_tangent_after_condensation():
+        # elastic: centred FD, random directions
+        mesh = _tet_mesh("C3D10M")
+        solver = DynamicSolver3D(mesh, nlgeom=False, materials={1: ELASTIC})
+        K, _f = solver.assemble_system(np.zeros(solver.num_dofs), dt=1.0, update_state=False)
+        rng = np.random.default_rng(5)
+        worst = 0.0
+        for _t in range(3):
+            v = rng.standard_normal(solver.num_dofs)
+            v /= np.linalg.norm(v)
+            eps = 1e-7
+            _Kp, fp = solver.assemble_system(eps * v, dt=1.0, update_state=False)
+            _Km, fm = solver.assemble_system(-eps * v, dt=1.0, update_state=False)
+            fd = (np.asarray(fp).ravel() - np.asarray(fm).ravel()) / (2 * eps)
+            kv = np.asarray(K @ v).ravel()
+            worst = max(worst, float(np.linalg.norm(kv - fd) / max(np.linalg.norm(fd), 1e-300)))
+        assert worst < 1e-6, f"elastic FD relerr {worst:.3e}"
+    
+        # plastic: forward FD along the loading direction from the pre-step SDVs
+        mesh = _tet_mesh("C3D10M")
+        solver = DynamicSolver3D(mesh, nlgeom=False, materials={1: J2_HARD})
+        nid_to_idx = mesh.node_id_to_index()
+        for nid, node in mesh.nodes.items():
+            idx = nid_to_idx[nid]
+            up = RANDOM_H @ np.array([node.x, node.y, node.z])
+            for d in range(3):
+                solver.set_dirichlet_bc(3 * idx + d, float(up[d]))
+        sdvs0 = solver.elem_sdvs.copy()
+        conv, _ = solver.solve_step(dt=1.0, tol=1e-11, max_iters=30)
+        assert conv
+        solver.elem_sdvs[:] = sdvs0
+        u = solver.u.copy()
+        K, f0 = solver.assemble_system(u, dt=1.0, update_state=False)
+        v = u / np.linalg.norm(u)
+        eps = 1e-8 * np.linalg.norm(u)
+        _Kp, fp = solver.assemble_system(u + eps * v, dt=1.0, update_state=False)
+        fd = (np.asarray(fp).ravel() - np.asarray(f0).ravel()) / eps
+        kv = np.asarray(K @ v).ravel()
+        rel = float(np.linalg.norm(kv - fd) / max(np.linalg.norm(fd), 1e-300))
+>       assert rel < 1e-6, f"plastic FD relerr {rel:.3e}"
+E       AssertionError: plastic FD relerr 1.111e-06
+E       assert 1.111482563390649e-06 < 1e-06
+
+tests\test_c3d10m_patent.py:202: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/test_c3d10m_patent.py::test_fd_tangent_after_condensation - Asse...
+1 failed, 9 passed in 66.86s (0:01:06)
