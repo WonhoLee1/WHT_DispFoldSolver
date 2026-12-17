@@ -54,7 +54,9 @@ def plastic(mat):
     mat.Plastic(table=[(40.0, 0.0)])
 
 
-@pytest.mark.parametrize("element, X", [("CPE4R", QUAD), ("C3D8I", HEX), ("C3D8_FBAR", HEX)])
+@pytest.mark.parametrize("element, X", [
+    ("CPE4R", QUAD), ("C3D8I", HEX), ("C3D8_FBAR", HEX), ("CPE4", QUAD), ("CPE3", TRI), ("CPE6", TRI6), ("CPE8", QUAD8),
+    ("CPE4I", QUAD), ("CPE6M", TRI6), ("CPE8R", QUAD8), ("C3D8", HEX), ("C3D8H", HEX), ("C3D4", TET), ("C3D10", TET10), ("C3D6", WEDGE)])
 def test_the_finite_strain_kernels_give_the_exact_stress(element, X):
     dim = X.shape[1]
     F = np.eye(3)
@@ -65,15 +67,14 @@ def test_the_finite_strain_kernels_give_the_exact_stress(element, X):
     odb = solver.solve_with_odb(step=step, sys=system, verbose=False)
     force = np.asarray(odb.steps["s"].frames[-1].fieldOutputs["RF"].data)[:, :dim]
     J, B = np.linalg.det(F), F @ F.T
-    volume = (2.0 if dim == 2 else 1.0) * J
+    volume = {"CPE3": 0.5, "CPE6": 0.5, "CPE6M": 0.5, "C3D4": 1 / 6, "C3D10": 1 / 6, "C3D6": 0.5}.get(element, 2.0 if dim == 2 else 1.0) * J
     stress = force.T @ (X @ F[:dim, :dim].T) / volume
     exact = 2 * C10 / J ** (5 / 3) * (B - np.trace(B) / 3 * np.eye(3)) + 2 / D1 * (J - 1) * np.eye(3)
     np.testing.assert_allclose(stress, exact[:dim, :dim], atol=1e-6)
 
 
-WRONG = [("CPE4", QUAD), ("CPE4I", QUAD), ("CPE4IH", QUAD), ("CPE3", TRI), ("CPE6", TRI6), ("CPE6M", TRI6),
-         ("CPE8", QUAD8), ("CPE8R", QUAD8), ("C3D8", HEX), ("C3D8R", HEX), ("C3D8H", HEX), ("C3D8IH", HEX),
-         ("SOLID_SHELL", HEX), ("C3D10", TET10), ("C3D10M", TET10), ("C3D6", WEDGE)]
+WRONG = [("CPE4IH", QUAD), ("CPS4", QUAD), ("C3D8R", HEX), ("C3D8IH", HEX),
+         ("SOLID_SHELL", HEX), ("C3D10M", TET10)]
 
 
 @pytest.mark.parametrize("element, X", WRONG)
@@ -97,3 +98,25 @@ def test_c3d20_refuses_materials_it_would_ignore(element, material, nlgeom):
 
 def test_c3d20_accepts_linear_elastic():
     model_of("C3D20", HEX20, lambda m: m.Elastic(E=4000.0, nu=0.3), True)
+
+
+@pytest.mark.parametrize("element, X", [("CPE4IH", QUAD), ("C3D8R", HEX)])
+@pytest.mark.parametrize("nlgeom", ["NO", "YES"])
+def test_deck_run_takes_nlgeom_from_the_first_step(tmp_path, element, X, nlgeom):
+    """The solver is built before any step is solved; it used to assume NLGEOM=YES and refuse NLGEOM=NO decks."""
+    from dispsolver.io.abaqus_reader import execute_inp
+    dim = X.shape[1]
+    nodes = "\n".join(f"{i}, " + ", ".join(map(str, x)) for i, x in enumerate(X, 1))
+    stretch = "\n".join(f"{i}, {d + 1}, {d + 1}, {0.001 * x[0] if d == 0 else 0.0}"
+                        for i, x in enumerate(X, 1) for d in range(dim))
+    deck = tmp_path / "d.inp"
+    deck.write_text(f"*NODE\n{nodes}\n*ELEMENT, TYPE={element}, ELSET=E\n1, "
+                    + ", ".join(str(i) for i in range(1, len(X) + 1))
+                    + f"\n*MATERIAL, NAME=M\n*HYPERELASTIC, NEO HOOKE\n{C10}, {D1}\n"
+                    f"*SOLID SECTION, ELSET=E, MATERIAL=M\n1.0\n*STEP, NLGEOM={nlgeom}\n*STATIC\n1.0, 1.0\n"
+                    f"*BOUNDARY\n{stretch}\n*END STEP\n")
+    if nlgeom == "YES":
+        with pytest.raises(NotImplementedError, match=f"{element}.*hyperelastic.*NLGEOM=YES"):
+            execute_inp(str(deck), dim=dim, verbose=False)
+    else:
+        assert execute_inp(str(deck), dim=dim, verbose=False)["converged"]

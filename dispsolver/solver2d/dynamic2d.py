@@ -50,10 +50,11 @@ from dispsolver.solver3d.assembly_utils import (
 
 # Small-strain plane kernels co-rotated under NLGEOM (element2d/cr_generic_2d):
 # 6 CPE3, 7 CPE6, 9 CPE8, 10 CPE8R, 18 T2D2.
-from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels
+from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels, hyperelastic_rules as _hyperelastic_rules
 from dispsolver.material.catalog import is_linear_elastic
 from dispsolver.material3d.numba_materials import get_default_sdv_count
 _CR_WRAPPED_KERNELS_2D = _cr_wrapped_kernels(2)
+_HYPERELASTIC_RULES_2D = _hyperelastic_rules(2)
 from dispsolver.model.element_catalog import KERNELS as _KERNEL_TABLE
 _KERNELS_2D = _KERNEL_TABLE[2]
 
@@ -245,6 +246,10 @@ class DynamicSolver2D(EliminationMixin):
         max_sdvs = 7
         for mt in self.elem_mat_types:
             max_sdvs = max(max_sdvs, get_default_sdv_count(mt))
+        from dispsolver.element3d.hyperelastic_eas_numba import extra_state
+        from dispsolver.material3d.numba_materials import is_hyperelastic_material
+        if any(is_hyperelastic_material(int(mt)) for mt in self.elem_mat_types):
+            max_sdvs += extra_state(2)                   # kinematic history of the incompatible-mode element
         self.elem_sdvs = np.zeros((n_elems, 9, max_sdvs), dtype=np.float64)
         # *INITIAL CONDITIONS, TYPE=STRESS: element value, Abaqus plane-strain order xx yy zz xy
         self.elem_stress_init = np.zeros((n_elems, 4), dtype=np.float64)
@@ -262,6 +267,7 @@ class DynamicSolver2D(EliminationMixin):
         # Element type -> kernel: model/element_catalog.py decides (NLGEOM,
         # plane stress, axisymmetry, hybrid/reduced substitutions included).
         from dispsolver.model.element_catalog import ElementCatalog, material_refusal
+        from dispsolver.material3d.numba_materials import is_hyperelastic_material
         elem_kernel_indices: Dict[int, List[int]] = {}
         failures: Dict[str, str] = {}
         subst: Dict[str, str] = {}
@@ -275,7 +281,9 @@ class DynamicSolver2D(EliminationMixin):
                 nu = material_nu(mat_obj)
             linear_elastic = is_linear_elastic(int(self.elem_mat_types[idx]))
             try:
-                k, notes = ElementCatalog.resolve(et, 2, bool(self.nlgeom), nu=nu, linear_elastic=linear_elastic)
+                k, notes = ElementCatalog.resolve(
+                    et, 2, bool(self.nlgeom), nu=nu, linear_elastic=linear_elastic,
+                    hyperelastic=is_hyperelastic_material(int(self.elem_mat_types[idx])))
             except NotImplementedError as exc:
                 failures.setdefault(et, str(exc))
                 continue
@@ -552,7 +560,12 @@ class DynamicSolver2D(EliminationMixin):
                     np.ascontiguousarray(sub_conn, dtype=np.int64),
                     np.ascontiguousarray(u_eval, dtype=np.float64))
 
-            if k == 0:
+            if k in _HYPERELASTIC_RULES_2D:
+                from dispsolver.element3d.hyperelastic_eas_numba import assemble_finite_strain_hyperelastic
+                f_sub, K_sub, err = assemble_finite_strain_hyperelastic(
+                    _HYPERELASTIC_RULES_2D[k], np.ascontiguousarray(node_coords_all[:, :2], dtype=np.float64), sub_conn,
+                    u_eval, sub_mat, sub_props, sub_sdvs, dt)
+            elif k == 0:
                 from dispsolver.element2d.cpe4_numba import assemble_mesh_cpe4_numba
                 f_sub, K_sub, err = assemble_mesh_cpe4_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 1:

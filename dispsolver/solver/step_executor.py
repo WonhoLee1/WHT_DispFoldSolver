@@ -74,7 +74,11 @@ class MultiStepExecutor:
         """
         use_dim = dim if dim is not None else self.dim
         if solver_factory is None:
-            self.solver, self.sys = self.model.create_solver(notices=notices, dim=use_dim)
+            # The kernels (and the refusal of materials they cannot run) depend on NLGEOM, so the solver starts
+            # with the setting of the first analysis step; solve() switches it for later steps.
+            first = next((s for s in self.model.steps.values() if s is not self.model.initial_step), None)
+            self.solver, self.sys = self.model.create_solver(
+                notices=notices, dim=use_dim, nlgeom=None if first is None else getattr(first, "nlgeom", None))
         else:
             self.solver, self.sys = solver_factory()
         return self.solver, self.sys
