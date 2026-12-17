@@ -40,7 +40,8 @@ import numpy as np
 
 from dispsolver.loads import body_force_weights, face_pressure_forces, load_type
 from dispsolver.model.dof_map import DofMap, inert_rotations_to_hold, refuse_inert_rotation, resolve_bc_targets
-from dispsolver.model.step import validate_step_procedure
+from dispsolver.model.amplitude import UserFunctionAmplitude
+from dispsolver.model.step import EntityStatus, validate_step_procedure
 from dispsolver.model.regions import (
     describe as _describe,
     node_ids_of,
@@ -73,6 +74,26 @@ def _load_ramp(step: Any, load: Any, t: float, period: float) -> float:
     if getattr(load, "amplitude", None) is None and _ramps_by_default(step):
         return _clamp_ramp(t, period)
     return 1.0
+
+
+def _amplitude_time(step: Any, attr: str, name: str, amplitude: Any, t: float) -> float:
+    """Time at which the amplitude of a load or BC is evaluated at step time t.
+
+    Amplitudes are functions of step time (the reader refuses TIME=TOTAL TIME).
+    Abaqus: a prescribed condition that refers to one and is not redefined in
+    a later step stays constant at its magnitude at the end of the previous
+    step.  So a condition propagated into this step uses the end time of the
+    step that last defined it.  User function amplitudes keep following t."""
+    if amplitude is None or isinstance(amplitude, UserFunctionAmplitude):
+        return t
+    origin = step
+    while True:
+        entry = getattr(origin, attr, {}).get(name)
+        parent = getattr(origin, "parent_step", None)
+        if entry is None or parent is None or entry.status is not EntityStatus.PROPAGATED:
+            break
+        origin = parent
+    return t if origin is step else float(getattr(origin, "time_period", 1.0))
 
 
 # ----------------------------------------------------------------- regions
@@ -174,12 +195,14 @@ class _DispBC:
     """Displacement BC: fixed (dof, target) pairs plus amplitude / ramp."""
 
     def __init__(self, bc: Any, label: str, dofs: np.ndarray, targets: np.ndarray,
-                 amp: Any, step: Any):
+                 amp: Any, step: Any, name: str = ""):
+        self.step, self.name = step, name
         self.bc, self.label, self.dofs, self.targets, self.amp = bc, label, dofs, targets, amp
         self.ramps = _ramps_by_default(step)
 
     def prescribed(self, t: float, u0: Optional[np.ndarray], total_time: float):
         if self.amp is not None:
+            t = _amplitude_time(self.step, "boundary_conditions", self.name, self.amp, t)
             return self.dofs, self.targets * self.amp.evaluate(t, step_time=t, total_time=total_time)
         if self.ramps:
             s = _clamp_ramp(t, total_time)
@@ -189,7 +212,8 @@ class _DispBC:
 
 
 class _NodalLoad:
-    def __init__(self, load: Any, label: str, nodes: np.ndarray, dim: int):
+    def __init__(self, name: str, load: Any, label: str, nodes: np.ndarray, dim: int):
+        self.name = name
         self.load, self.label, self.nodes, self.dim = load, label, nodes, dim
 
 
@@ -198,15 +222,17 @@ class _PressureLoad:
     face)]. `dofs`/`unit` hold the p = 1 reference forces when the load is
     not a follower load."""
 
-    def __init__(self, load: Any, label: str, faces: list):
+    def __init__(self, name: str, load: Any, label: str, faces: list):
+        self.name = name
         self.load, self.label, self.faces = load, label, faces
         self.dofs: Optional[np.ndarray] = None
         self.unit: Optional[np.ndarray] = None
 
 
 class _BodyLoad:
-    def __init__(self, load: Any, label: str, is_grav: bool, node_idx: np.ndarray,
+    def __init__(self, name: str, load: Any, label: str, is_grav: bool, node_idx: np.ndarray,
                  weights: np.ndarray, scale: np.ndarray):
+        self.name = name
         self.load, self.label, self.is_grav = load, label, is_grav
         self.node_idx, self.weights, self.scale = node_idx, weights, scale
 
@@ -227,6 +253,7 @@ class StepPlan:
         self.nodal: List[_NodalLoad] = []
         self.pressures: List[_PressureLoad] = []
         self.bodies: List[_BodyLoad] = []
+        self.previous: Optional["StepPlan"] = None   # loads of the previous step, when this step ramps from them
 
     # -------------------------------------------------------------- BCs
     def prescribed(self, t: float, u_step_start: Optional[np.ndarray]) -> Tuple[np.ndarray, np.ndarray]:
@@ -243,36 +270,59 @@ class StepPlan:
     # ------------------------------------------------------------ loads
     def f_ext(self, t: float, u: Optional[np.ndarray]) -> np.ndarray:
         """External force vector at time t. `u` (the increment-start
-        displacement) is used only by follower pressure terms."""
+        displacement) is used only by follower pressure terms.
+
+        A load without an amplitude ramps from its value at the end of the
+        previous step (zero when it is new) to its magnitude in this step, and
+        a load removed in this step ramps to zero."""
+        f = np.zeros(self.num_dofs, dtype=np.float64)
+        self._add_loads(f, t, u, lambda name: 1.0)
+        if self.previous is not None:
+            rest = 1.0 - _clamp_ramp(t, float(getattr(self.step, "time_period", 1.0)))
+            if rest > 0.0:
+                own = {term.name for term in self.nodal + self.bodies + self.pressures
+                       if getattr(term.load, "amplitude", None) is not None}
+                end = float(getattr(self.previous.step, "time_period", 1.0))
+                self.previous._add_loads(f, end, u, lambda name: 0.0 if name in own else rest)
+        return f
+
+    def _add_loads(self, f: np.ndarray, t: float, u: Optional[np.ndarray],
+                   weight: Callable[[str], float]) -> None:
+        """Add weight(load name) times the loads of this step at time t to f."""
         dim = self.dim
         dm = self.dof_map
-        f = np.zeros(self.num_dofs, dtype=np.float64)
         period = float(getattr(self.step, "time_period", 1.0))
         model = self.model
 
+        def when(term: Any) -> float:
+            amp = getattr(term.load, "amplitude", None)
+            if isinstance(amp, str):
+                amp = (getattr(model, "amplitudes", None) or {}).get(amp, amp)
+            return _amplitude_time(self.step, "loads", term.name, amp, t)
+
         for term in self.nodal:
-            load = term.load
+            load, ta = term.load, when(term)
             if hasattr(load, "get_dof_loads"):
-                dof_vals = load.get_dof_loads(t=t, step_time=t, model=model)
-                ramp = _load_ramp(self.step, load, t, period)
+                dof_vals = load.get_dof_loads(t=ta, step_time=ta, model=model)
+                ramp = _load_ramp(self.step, load, t, period) * weight(term.name)
                 for label, mag in dof_vals.items():
                     scaled = float(mag) * ramp
                     gdofs = np.array([dm.global_dof(int(n_idx), label, strict=True) for n_idx in term.nodes],
                                      dtype=np.int64)
                     np.add.at(f, gdofs, scaled)
             else:
-                f_vec = np.asarray(load.get_force_vector(t=t, step_time=t, model=model), dtype=np.float64)
-                f_vec = f_vec * _load_ramp(self.step, load, t, period)
+                f_vec = np.asarray(load.get_force_vector(t=ta, step_time=ta, model=model), dtype=np.float64)
+                f_vec = f_vec * _load_ramp(self.step, load, t, period) * weight(term.name)
                 for d in range(dim):
                     np.add.at(f, dm.transl_dofs[term.nodes, d], f_vec[d])
 
         for term in self.bodies:
-            load = term.load
+            load, ta = term.load, when(term)
             if term.is_grav:
-                vec = np.asarray(load.get_acceleration_vector(t=t, step_time=t, model=model), dtype=np.float64)
+                vec = np.asarray(load.get_acceleration_vector(t=ta, step_time=ta, model=model), dtype=np.float64)
             else:
-                vec = np.asarray(load.get_force_vector(t=t, step_time=t, model=model), dtype=np.float64)
-            vec = vec * _load_ramp(self.step, load, t, period)
+                vec = np.asarray(load.get_force_vector(t=ta, step_time=ta, model=model), dtype=np.float64)
+            vec = vec * _load_ramp(self.step, load, t, period) * weight(term.name)
             contrib = (term.weights * term.scale)[:, None] * vec[None, :dim]
             for d in range(dim):
                 gdofs = dm.transl_dofs[term.node_idx, d]
@@ -281,12 +331,12 @@ class StepPlan:
                     np.add.at(f, gdofs[valid], contrib[valid, d])
 
         for term in self.pressures:
-            load = term.load
+            load, ta = term.load, when(term)
             if hasattr(load, "get_magnitude"):
-                p = float(load.get_magnitude(t=t, step_time=t, model=model))
+                p = float(load.get_magnitude(t=ta, step_time=ta, model=model))
             else:
                 p = float(getattr(load, "magnitude", 0.0))
-            p *= _load_ramp(self.step, load, t, period)
+            p *= _load_ramp(self.step, load, t, period) * weight(term.name)
             if p == 0.0:
                 continue
             if term.unit is not None:
@@ -301,7 +351,6 @@ class StepPlan:
                 for d in range(dim):
                     gdofs = dm.transl_dofs[nodes, d]
                     np.add.at(f, gdofs, p * forces[:, d])
-        return f
 
     def _face(self, Xe, etype, face, p, term):
         try:
@@ -341,7 +390,6 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
     plan = StepPlan(step, dim, dof_map.num_dofs, nlgeom, total_time, coords, dof_map=dof_map)
     model = plan.model
     bc_fields = ((1, "u1"), (2, "u2"), (3, "u3"), (4, "ur1"), (5, "ur2"), (6, "ur3"))
-    cload_fields = ((1, "cf1"), (2, "cf2"), (3, "cf3"), (4, "cm1"), (5, "cm2"), (6, "cm3"))
 
     # ---- BCs
     if hasattr(step, "get_active_bcs"):
@@ -364,7 +412,7 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
                     if amp is None:
                         raise ValueError(f"{label}: amplitude {bc.amplitude!r} is not defined")
                 dofs, targets = resolve_bc_targets(dof_map, nodes, bc, dim)
-                plan.bcs.append(_DispBC(bc, label, dofs, targets, amp, step))
+                plan.bcs.append(_DispBC(bc, label, dofs, targets, amp, step, bc_name))
 
     disp = [term for term in plan.bcs if isinstance(term, _DispBC)]
     held = inert_rotations_to_hold(
@@ -374,7 +422,21 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
     if held.size:
         plan.bcs.append(_DispBC(None, "unstiffened rotations", held, np.zeros(held.size), None, step))
 
-    # ---- loads
+    _lower_loads(plan, sys, mesh, explicit_density)
+    parent = getattr(step, "parent_step", None)
+    if parent is not None and _ramps_by_default(step) and getattr(parent, "loads", None):
+        plan.previous = StepPlan(parent, dim, dof_map.num_dofs, nlgeom, getattr(parent, "time_period", 1.0),
+                                 coords, dof_map=dof_map)
+        plan.previous.model = model
+        _lower_loads(plan.previous, sys, mesh, explicit_density)
+    return plan
+
+
+def _lower_loads(plan: StepPlan, sys: Any, mesh: Any, explicit_density: Optional[Callable[[int], float]]) -> None:
+    """Resolve the active loads of plan.step into plan."""
+    step, dim, coords, dof_map, model = plan.step, plan.dim, plan._coords, plan.dof_map, plan.model
+    nid_map = mesh.node_id_to_index()
+    cload_fields = ((1, "cf1"), (2, "cf2"), (3, "cf3"), (4, "cm1"), (5, "cm2"), (6, "cm3"))
     if hasattr(step, "get_active_loads"):
         for load_name, load in step.get_active_loads().items():
             is_grav = hasattr(load, "get_acceleration_vector")
@@ -401,7 +463,7 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
                     node_idx.extend(conn.tolist())
                     weights.extend(np.asarray(w, dtype=np.float64).tolist())
                     scale.extend([s] * len(conn))
-                plan.bodies.append(_BodyLoad(load, label, is_grav, np.array(node_idx, dtype=np.int64),
+                plan.bodies.append(_BodyLoad(load_name, load, label, is_grav, np.array(node_idx, dtype=np.int64),
                                              np.array(weights), np.array(scale)))
 
             elif hasattr(load, "get_force_vector"):
@@ -413,7 +475,7 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
                         for n_idx in target_nodes:
                             gd = dof_map.global_dof(int(n_idx), dof_lab, strict=True)
                             refuse_inert_rotation(dof_map, gd, float(getattr(load, attr)))
-                plan.nodal.append(_NodalLoad(load, label, target_nodes, dim))
+                plan.nodal.append(_NodalLoad(load_name, load, label, target_nodes, dim))
 
             elif (hasattr(load, "get_magnitude") or hasattr(load, "magnitude")
                   or type(load).__name__ == "Pressure") and hasattr(load, "region"):
@@ -432,7 +494,7 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
                                       e.elem_type, face))
                 if not faces:
                     raise ValueError(f"{label}: region {load.region!r} resolved to no element faces")
-                term = _PressureLoad(load, label, faces)
+                term = _PressureLoad(load_name, load, label, faces)
                 if not plan.nlgeom:
                     d_all: List[np.ndarray] = []
                     f_all: List[np.ndarray] = []
@@ -444,4 +506,3 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
                     term.dofs = np.concatenate(d_all)
                     term.unit = np.concatenate(f_all)
                 plan.pressures.append(term)
-    return plan

@@ -715,7 +715,7 @@ class DynamicSolver3D(EliminationMixin):
         # Element type -> kernel: model/element_catalog.py is the only place
         # that decides it (NLGEOM, near-incompressibility and the material
         # only pick among the kernels the catalog lists for the type).
-        from dispsolver.model.element_catalog import ElementCatalog
+        from dispsolver.model.element_catalog import ElementCatalog, material_refusal
         elem_kernel_indices: Dict[int, List[int]] = {}
         failures: Dict[str, str] = {}
         subst: Dict[str, str] = {}
@@ -735,6 +735,10 @@ class DynamicSolver3D(EliminationMixin):
                 failures.setdefault(et, str(exc))
                 continue
             if k is None:
+                continue
+            why = material_refusal(et, 3, k, mt, bool(self.nlgeom)) if k >= 0 else None
+            if why:
+                failures.setdefault(et, why)
                 continue
             if notes:
                 subst[et] = "; ".join(notes)

@@ -118,7 +118,9 @@ def test_c3d8_hybrid_heterogeneous_assembly_in_solver3d():
         1: {"type": "neo_hookean", "C10": 0.1, "D1": 0.01}
     }
 
-    solver = DynamicSolver3D(mesh, materials=materials)
+    # small strain until C3D8H has a finite-strain hyperelastic kernel (MASTER_PLAN A10);
+    # return to nlgeom=True then
+    solver = DynamicSolver3D(mesh, materials=materials, nlgeom=False)
 
     # Fix bottom face nodes (1, 2, 3, 4) in all DOFs
     for nid in [1, 2, 3, 4]:

@@ -261,7 +261,7 @@ class DynamicSolver2D(EliminationMixin):
         # Map element types to kernel group index k with Material- & Kinematic-Adaptive NLGEOM Dispatch
         # Element type -> kernel: model/element_catalog.py decides (NLGEOM,
         # plane stress, axisymmetry, hybrid/reduced substitutions included).
-        from dispsolver.model.element_catalog import ElementCatalog
+        from dispsolver.model.element_catalog import ElementCatalog, material_refusal
         elem_kernel_indices: Dict[int, List[int]] = {}
         failures: Dict[str, str] = {}
         subst: Dict[str, str] = {}
@@ -280,6 +280,10 @@ class DynamicSolver2D(EliminationMixin):
                 failures.setdefault(et, str(exc))
                 continue
             if k is None:
+                continue
+            why = material_refusal(et, 2, k, int(self.elem_mat_types[idx]), bool(self.nlgeom)) if k >= 0 else None
+            if why:
+                failures.setdefault(et, why)
                 continue
             from dispsolver.model.element_catalog import KERNELS as _K2
             if _K2[2][k].elastic_only and not linear_elastic:

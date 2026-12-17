@@ -279,7 +279,7 @@ def _solver_ids(dim, mat):
                                        (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]):
             mesh.add_node(i + 1, x, y, z)
         mesh.add_element(1, [1, 2, 3, 4, 5, 6, 7, 8], "C3D8", pid=0)
-        s = DynamicSolver3D(mesh, materials={0: mat})
+        s = DynamicSolver3D(mesh, materials={0: mat}, nlgeom=False)
     return int(s.elem_mat_types[0]), np.array(s.elem_props[0])
 
 
