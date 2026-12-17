@@ -16,12 +16,14 @@ import os
 import re
 import sys
 import time
+import warnings
 import json
 import argparse
 from typing import Dict, List, Optional, Tuple, Any, Union
 
 import numpy as np
 
+from dispsolver.io.error_report import InputDeckError, format_input_errors
 from dispsolver.io.abaqus_reader import AbaqusInputReader, _parse_source
 from dispsolver.solver.step_executor import MultiStepExecutor
 from dispsolver.export.vtkhdf_exporter import export_vtkhdf
@@ -114,7 +116,12 @@ def run_inp_file(
     verbose : bool
         Print live terminal progress
     strict : bool
-        Strict parsing mode
+        Also refuse valid Abaqus input that this solver does not represent (gaps)
+
+    Raises
+    ------
+    InputDeckError
+        The deck has input errors. Its text lists every error with its line.
 
     Returns
     -------
@@ -127,7 +134,6 @@ def run_inp_file(
     inp_name = os.path.splitext(os.path.basename(inp_path))[0]
     if out_dir is None:
         out_dir = os.path.join(os.getcwd(), f"output_{inp_name}")
-    os.makedirs(out_dir, exist_ok=True)
 
     start_time = time.time()
 
@@ -138,7 +144,18 @@ def run_inp_file(
         actual_dim = int(dim)
 
     # 2. Parse .inp deck with correct dim
-    reader, model = _parse_source(inp_path, dim=actual_dim, strict=strict)
+    reader, model = _parse_source(inp_path, dim=actual_dim, strict=strict,
+                                  collect_row_errors=True, echo=False)
+
+    # An input error stops the run before anything is solved, as Abaqus does. A "gap" (valid
+    # Abaqus input this solver does not represent) stops it only with strict.
+    if reader.diagnostics.of("error"):
+        raise InputDeckError(format_input_errors(reader.diagnostics, inp_path),
+                             reader.diagnostics.of("error"))
+    for d in reader.diagnostics.of("gap", "warning"):
+        warnings.warn(d.message, stacklevel=2)
+    reader.diagnostics.echo = True
+    os.makedirs(out_dir, exist_ok=True)
 
     if verbose:
         print_preflight_summary(reader, model, actual_dim, out_dir)
@@ -363,6 +380,9 @@ def main():
         if getattr(args, "print_json", False):
             import json as _json
             print(_json.dumps(summary, ensure_ascii=False, indent=2))
+    except InputDeckError as e:
+        print(f"\n{e}", file=sys.stderr)
+        sys.exit(1)
     except Exception as e:
         print(f"\n[Error] Failed executing Abaqus .inp deck: {e}", file=sys.stderr)
         sys.exit(1)
