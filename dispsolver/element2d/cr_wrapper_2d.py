@@ -26,6 +26,7 @@ from dispsolver.element2d.cpe4h_numba import compute_cpe4h_element_numba
 from dispsolver.element2d.cpe4ih_numba import compute_cpe4ih_element_numba
 from dispsolver.element2d.cpe4r_numba import compute_cpe4r_element_numba
 from dispsolver.element2d.cpe6m_numba import compute_cpe6m_element_numba
+from dispsolver.material3d.numba_materials import is_hyperelastic_material
 
 
 # ==============================================================================
@@ -200,6 +201,8 @@ def compute_cpe4i_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, el
 
 @njit(fastmath=True)
 def compute_cpe4h_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None):
+    if is_hyperelastic_material(mat_type):
+        return compute_cpe4h_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls)
     R, u_loc, _ = _extract_corotational_frame_quad2d(coords, u_elem)
     f_loc, K_loc, err = compute_cpe4h_element_numba(coords, u_loc, mat_type, props, sdvs, dt, elem_controls)
     fe, Ke = _transform_corotational_system_quad2d(R, f_loc, K_loc)
