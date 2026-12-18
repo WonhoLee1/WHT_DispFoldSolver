@@ -173,6 +173,7 @@ def test_solver3d_integration_with_section_controls():
     mesh.add_element(1, list(range(1, 9)), elem_type="C3D8H", pid=0)
 
     solver = DynamicSolver3D(
+        nlgeom=False,
         mesh=mesh,
         materials={0: {"type": "neohookean", "C10": 0.5, "D1": 0.001}}
     )

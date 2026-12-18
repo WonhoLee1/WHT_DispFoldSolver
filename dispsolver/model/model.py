@@ -1032,13 +1032,17 @@ class Model:
         """Flatten root assembly into global solver structures."""
         return self.root_assembly.build_solver_system(self, solver_dim=solver_dim)
 
-    def create_solver(self, step_name: Optional[str] = None, notices: Optional[list] = None, dim: Optional[int] = None):
-        """Create and configure a production DynamicSolver instance, auto-detecting 2D vs 3D."""
+    def create_solver(self, step_name: Optional[str] = None, notices: Optional[list] = None, dim: Optional[int] = None,
+                      nlgeom: Optional[bool] = None):
+        """Create and configure a production DynamicSolver instance, auto-detecting 2D vs 3D.
+
+        nlgeom: geometric nonlinearity the solver starts with. None takes it from ``step_name``, or True
+        without a step. It selects the element kernels, and with them which materials are refused."""
         self._refuse_unwired_temperature()
         if dim == 3:
-            return self.create_solver3d(step_name=step_name, notices=notices)
+            return self.create_solver3d(step_name=step_name, notices=notices, nlgeom=nlgeom)
         elif dim == 2:
-            return self.create_solver2d(step_name=step_name, notices=notices)
+            return self.create_solver2d(step_name=step_name, notices=notices, nlgeom=nlgeom)
 
         sys = self.build_solver_system()
         is_3d = False
@@ -1055,9 +1059,9 @@ class Model:
                     break
 
         if is_3d:
-            return self.create_solver3d(step_name=step_name, notices=notices)
+            return self.create_solver3d(step_name=step_name, notices=notices, nlgeom=nlgeom)
         else:
-            return self.create_solver2d(step_name=step_name, notices=notices)
+            return self.create_solver2d(step_name=step_name, notices=notices, nlgeom=nlgeom)
 
     def _note(self, notices, msg):
         warnings.warn(msg)
@@ -1121,7 +1125,8 @@ class Model:
             if st is not self.initial_step:
                 validate_step_procedure(st)
 
-    def create_solver3d(self, step_name: Optional[str] = None, notices: Optional[list] = None):
+    def create_solver3d(self, step_name: Optional[str] = None, notices: Optional[list] = None,
+                        nlgeom: Optional[bool] = None):
         """Create and configure a production DynamicSolver3D instance from this Model."""
         self._validate_step_procedures(step_name)
         from dispsolver.solver3d.dynamic3d import DynamicSolver3D
@@ -1130,6 +1135,8 @@ class Model:
         
         st = self.steps.get(step_name) if step_name is not None and step_name in self.steps else None
         step_nlgeom = bool(st.nlgeom) if st is not None and hasattr(st, "nlgeom") else True
+        if nlgeom is not None:
+            step_nlgeom = bool(nlgeom)
 
         solver = DynamicSolver3D(mesh=mesh3d, materials=sys.materials_by_pid, nlgeom=step_nlgeom, dof_map=sys.dof_map)
         if getattr(sys, "has_transforms", False) and getattr(sys, "node_transforms", None) is not None:
@@ -1201,7 +1208,8 @@ class Model:
 
         return solver, sys
 
-    def create_solver2d(self, step_name: Optional[str] = None, notices: Optional[list] = None):
+    def create_solver2d(self, step_name: Optional[str] = None, notices: Optional[list] = None,
+                        nlgeom: Optional[bool] = None):
         """Create and configure a production DynamicSolver2D instance from this Model."""
         self._validate_step_procedures(step_name)
         from dispsolver.solver2d.dynamic2d import DynamicSolver2D
@@ -1210,6 +1218,8 @@ class Model:
         
         st = self.steps.get(step_name) if step_name is not None and step_name in self.steps else None
         step_nlgeom = bool(st.nlgeom) if st is not None and hasattr(st, "nlgeom") else True
+        if nlgeom is not None:
+            step_nlgeom = bool(nlgeom)
 
         solver = DynamicSolver2D(mesh=mesh2d, materials=sys.materials_by_pid, nlgeom=step_nlgeom, dof_map=sys.dof_map)
         if getattr(sys, "has_transforms", False) and getattr(sys, "node_transforms", None) is not None:

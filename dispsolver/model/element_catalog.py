@@ -37,18 +37,26 @@ class KernelInfo:
     # *INITIAL CONDITIONS, TYPE=STRESS: "native" = the kernel adds the field to its own Gauss-point stress,
     # "added" = the assembly adds int B^T s0 dV (element3d/initial_stress3d), "" = not applied (refused).
     initial_stress: str = ""
+    # Under NLGEOM the kernel gives a finite-strain (hyperelastic) law the Green strain of F.  The others give it
+    # their co-rotated small strain: the shear force is several times too large or has the wrong sign.
+    finite_strain: bool = False
+    # element table of element3d/hyperelastic_tl_numba this kernel runs (None: a kernel of its own)
+    hyperelastic_rule: Optional[str] = None
+    # kernel that replaces this one for a hyperelastic material under NLGEOM (None: no finite-strain version)
+    hyperelastic_kernel: Optional[int] = None
+    only_materials: Tuple[int, ...] = ()       # material type ids the kernel applies; empty = every material
 
 
 KERNELS: Dict[int, Dict[int, KernelInfo]] = {
     3: {
-        0: KernelInfo("C3D8I total-Lagrangian EAS", 8, small_strain=False),
-        1: KernelInfo("C3D8 co-rotational B-bar", 8, small_strain=False, initial_stress="native"),
-        2: KernelInfo("C3D8H co-rotational u-p hybrid", 8, small_strain=False, initial_stress="native"),
-        3: KernelInfo("C3D8 F-bar total-Lagrangian", 8, small_strain=False, initial_stress="native"),
+        0: KernelInfo("C3D8I total-Lagrangian EAS", 8, small_strain=False, finite_strain=True),
+        1: KernelInfo("C3D8 co-rotational B-bar", 8, small_strain=False, initial_stress="native", hyperelastic_kernel=21),
+        2: KernelInfo("C3D8H co-rotational u-p hybrid", 8, small_strain=False, initial_stress="native", hyperelastic_kernel=21),
+        3: KernelInfo("C3D8 F-bar total-Lagrangian", 8, small_strain=False, initial_stress="native", finite_strain=True),
         4: KernelInfo("C3D10M modified tetrahedron", 10, small_strain=True, cr_wrap=True, initial_stress="native"),
-        5: KernelInfo("C3D10 quadratic tetrahedron", 10, small_strain=True, cr_wrap=True, elastic_only=True, initial_stress="added"),
-        6: KernelInfo("C3D4 linear tetrahedron", 4, small_strain=True, cr_wrap=True, elastic_only=True, initial_stress="added"),
-        7: KernelInfo("C3D6 wedge", 6, small_strain=True, cr_wrap=True, initial_stress="native"),
+        5: KernelInfo("C3D10 quadratic tetrahedron", 10, small_strain=True, cr_wrap=True, elastic_only=True, initial_stress="added", hyperelastic_kernel=23),
+        6: KernelInfo("C3D4 linear tetrahedron", 4, small_strain=True, cr_wrap=True, elastic_only=True, initial_stress="added", hyperelastic_kernel=22),
+        7: KernelInfo("C3D6 wedge", 6, small_strain=True, cr_wrap=True, initial_stress="native", hyperelastic_kernel=24),
         8: KernelInfo("C3D8R reduced integration", 8, small_strain=True, initial_stress="added"),
         9: KernelInfo("C3D4 average nodal pressure", 4, small_strain=True,
                       nlgeom_unsupported="the average-nodal-pressure kernel couples elements through shared "
@@ -60,29 +68,38 @@ KERNELS: Dict[int, Dict[int, KernelInfo]] = {
         12: KernelInfo("solid shell small strain", 8, small_strain=True),
         13: KernelInfo("C3D8R co-rotational", 8, small_strain=False, initial_stress="added"),
         14: KernelInfo("solid shell co-rotational", 8, small_strain=False),
-        15: KernelInfo("C3D20 quadratic hexahedron", 20, small_strain=True, cr_wrap=True, initial_stress="added"),
+        15: KernelInfo("C3D20 quadratic hexahedron", 20, small_strain=True, cr_wrap=True, initial_stress="added",
+                       only_materials=(0, 17, 99)),   # linear elastic, cylindrical orthotropic, constant 6x6 matrix,
         16: KernelInfo("C3D8 B-bar small strain", 8, small_strain=True, initial_stress="native"),
         17: KernelInfo("C3D8H u-p hybrid small strain", 8, small_strain=True, initial_stress="native"),
         18: KernelInfo("C3D8I EAS small strain", 8, small_strain=True, elastic_only=True, initial_stress="added"),
         19: KernelInfo("C3D8IH (incompatible + hybrid)", 8, small_strain=True, initial_stress="native"),
         20: KernelInfo("C3D8IH co-rotational", 8, small_strain=False, initial_stress="native"),
+        21: KernelInfo("C3D8 F-bar finite-strain hyperelastic", 8, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="HEX8_FBAR"),
+        22: KernelInfo("C3D4 finite-strain hyperelastic", 4, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="TET4"),
+        23: KernelInfo("C3D10 finite-strain hyperelastic", 10, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="TET10"),
+        24: KernelInfo("C3D6 finite-strain hyperelastic", 6, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="WEDGE6"),
     },
     2: {
-        0: KernelInfo("CPE4", 4, small_strain=True, cr_wrap=True, initial_stress="added"),   # cr_wrap: the NLGEOM kernel for nonlinear materials
+        0: KernelInfo("CPE4", 4, small_strain=True, cr_wrap=True, initial_stress="added", hyperelastic_kernel=22),   # cr_wrap: the NLGEOM kernel for nonlinear materials
         1: KernelInfo("CPE4I", 4, small_strain=True, initial_stress="added"),
         2: KernelInfo("CPE4R", 4, small_strain=True, initial_stress="added"),
         3: KernelInfo("CPE4H", 4, small_strain=True, initial_stress="added"),
         4: KernelInfo("CPE4 F-bar", 4, small_strain=False, elastic_only=True, initial_stress="added"),
-        5: KernelInfo("CPE4 co-rotational", 4, small_strain=False, elastic_only=True, initial_stress="added"),
-        6: KernelInfo("CPE3", 3, small_strain=True, cr_wrap=True, initial_stress="added"),
-        7: KernelInfo("CPE6", 6, small_strain=True, cr_wrap=True, initial_stress="added"),
+        5: KernelInfo("CPE4 co-rotational", 4, small_strain=False, elastic_only=True, initial_stress="added", hyperelastic_kernel=22),
+        6: KernelInfo("CPE3", 3, small_strain=True, cr_wrap=True, initial_stress="added", hyperelastic_kernel=23),
+        7: KernelInfo("CPE6", 6, small_strain=True, cr_wrap=True, initial_stress="added", hyperelastic_kernel=24),
         8: KernelInfo("CPE6M", 6, small_strain=True, initial_stress="added"),
-        9: KernelInfo("CPE8", 8, small_strain=True, cr_wrap=True, initial_stress="added"),
-        10: KernelInfo("CPE8R", 8, small_strain=True, cr_wrap=True, initial_stress="added"),
-        11: KernelInfo("CPE4I co-rotational", 4, small_strain=False, initial_stress="added"),
-        12: KernelInfo("CPE4H co-rotational", 4, small_strain=False, initial_stress="added"),
-        13: KernelInfo("CPE4R co-rotational", 4, small_strain=False, initial_stress="added"),
-        14: KernelInfo("CPE6M co-rotational", 6, small_strain=False, initial_stress="added"),
+        9: KernelInfo("CPE8", 8, small_strain=True, cr_wrap=True, initial_stress="added", hyperelastic_kernel=25),
+        10: KernelInfo("CPE8R", 8, small_strain=True, cr_wrap=True, initial_stress="added", hyperelastic_kernel=26),
+        11: KernelInfo("CPE4I co-rotational", 4, small_strain=False, initial_stress="added", hyperelastic_kernel=27),
+        12: KernelInfo("CPE4H co-rotational", 4, small_strain=False, initial_stress="added", finite_strain=True),
+        13: KernelInfo("CPE4R co-rotational", 4, small_strain=False, initial_stress="added", finite_strain=True),
+        14: KernelInfo("CPE6M co-rotational", 6, small_strain=False, initial_stress="added", hyperelastic_kernel=28),
         15: KernelInfo("CAX8", 8, small_strain=True, elastic_only=True,
                        nlgeom_unsupported="axisymmetric kernels are small strain and a rotation in the r-z plane "
                                           "is not a rigid motion of the ring, so they cannot be co-rotated"),
@@ -94,6 +111,20 @@ KERNELS: Dict[int, Dict[int, KernelInfo]] = {
         19: KernelInfo("COH2D4 cohesive", 4, small_strain=False),
         20: KernelInfo("CPE4IH (incompatible + hybrid)", 4, small_strain=True, initial_stress="added"),
         21: KernelInfo("CPE4IH co-rotational", 4, small_strain=False, initial_stress="added"),
+        22: KernelInfo("CPE4 F-bar finite-strain hyperelastic", 4, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="QUAD4_FBAR"),
+        23: KernelInfo("CPE3 finite-strain hyperelastic", 3, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="TRI3"),
+        24: KernelInfo("CPE6 finite-strain hyperelastic", 6, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="TRI6"),
+        25: KernelInfo("CPE8 finite-strain hyperelastic", 8, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="QUAD8"),
+        26: KernelInfo("CPE8R finite-strain hyperelastic", 8, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="QUAD8_REDUCED"),
+        27: KernelInfo("CPE4I incremental incompatible modes, finite-strain hyperelastic", 4, small_strain=False,
+                       finite_strain=True, hyperelastic_rule="QUAD4_INCOMPATIBLE"),
+        28: KernelInfo("CPE6M finite-strain hyperelastic", 6, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="TRI6_MODIFIED"),
     },
 }
 
@@ -102,8 +133,28 @@ def cr_wrapped_kernels(dim: int) -> frozenset:
     return frozenset(k for k, info in KERNELS[dim].items() if info.cr_wrap)
 
 
+def hyperelastic_rules(dim: int) -> Dict[int, str]:
+    """Kernel id -> element table of element3d/hyperelastic_tl_numba."""
+    return {k: info.hyperelastic_rule for k, info in KERNELS[dim].items() if info.hyperelastic_rule}
+
+
 def elastic_only_kernels(dim: int) -> Dict[int, str]:
     return {k: info.name for k, info in KERNELS[dim].items() if info.elastic_only}
+
+
+def material_refusal(element_type: str, dim: int, kernel: int, material_type: int, nlgeom: bool) -> Optional[str]:
+    """Why the kernel an element resolved to cannot run the material, or None when it can."""
+    from dispsolver.material3d.numba_materials import is_hyperelastic_material
+    info = KERNELS[dim][kernel]
+    if info.only_materials and material_type not in info.only_materials:
+        return (f"element type {element_type}: the kernel ({info.name}) applies linear elastic materials only; its "
+                f"material (type {material_type}) would be ignored")
+    if nlgeom and not info.elastic_only and not info.finite_strain and is_hyperelastic_material(material_type):
+        usable = {2: "CPE4R or CPE4H", 3: "C3D8I"}[dim]
+        return (f"element type {element_type}: hyperelastic materials with NLGEOM=YES are not implemented for this "
+                f"element ({info.name} passes the law a small strain instead of the Green strain, which gives wrong "
+                f"shear stresses); use {usable}")
+    return None
 
 
 # ----------------------------------------------------------------------------- elements
@@ -122,6 +173,7 @@ class ElementDescriptor:
     kernel_yes_incompressible: Optional[int] = None   # nu > 0.48
     kernel_no_incompressible: Optional[int] = None
     kernel_yes_inelastic: Optional[int] = None        # material other than linear elastic
+    kernel_yes_hyperelastic: Optional[int] = None   # finite-strain kernel of this element (default: that of the chosen kernel)
     kernel_no_inelastic: Optional[int] = None
     substitution_note: Optional[str] = None           # formulation the type name promises but does not get
     note_yes: Optional[str] = None
@@ -197,12 +249,14 @@ _ELEMENT_DESCRIPTORS: Tuple[ElementDescriptor, ...] = (
     _hex("C3D20RH", 15, 15, "REDUCED", True, nodes=20,
          note="runs as full-integration C3D20; neither reduced integration nor the hybrid field is included"),
     # ------------------------------------------------------------------ 3D tetrahedra, wedges
-    _hex("C3D10", 5, 5, nodes=10, kernel_yes_incompressible=4, kernel_no_incompressible=4),
+    _hex("C3D10", 5, 5, nodes=10, kernel_yes_incompressible=4, kernel_no_incompressible=4,
+         kernel_yes_hyperelastic=23),
     _hex("C3D10H", 5, 5, hybrid=True, nodes=10, kernel_yes_incompressible=4, kernel_no_incompressible=4,
          note="runs as C3D10M (nu > 0.48) or C3D10; " + _NO_HYBRID),
     _hex("C3D10M", 4, 4, "MODIFIED", nodes=10, aliases=("C3D10_MODIFIED",)),
     _hex("C3D10MH", 4, 4, "MODIFIED", True, nodes=10, note="runs as C3D10M; " + _NO_HYBRID),
-    _hex("C3D4", 6, 6, nodes=4, kernel_yes_incompressible=9, kernel_no_incompressible=9),
+    _hex("C3D4", 6, 6, nodes=4, kernel_yes_incompressible=9, kernel_no_incompressible=9,
+         kernel_yes_hyperelastic=22),
     _hex("C3D4H", 9, 9, hybrid=True, nodes=4, aliases=("C3D4_ANP", "ANP"),
          note="runs as C3D4 with average nodal pressure (ANP), not the Abaqus hybrid formulation"),
     _hex("C3D6", 7, 7, nodes=6, aliases=("C3D6_WEDGE", "WEDGE6")),
@@ -288,7 +342,7 @@ class ElementCatalog:
 
     @classmethod
     def resolve(cls, etype: str, dim: int, nlgeom: bool, nu: float = 0.3,
-                linear_elastic: bool = True) -> Tuple[Optional[int], List[str]]:
+                linear_elastic: bool = True, hyperelastic: bool = False) -> Tuple[Optional[int], List[str]]:
         """(kernel id, notes) for an element of type `etype` in the `dim`D
         solver. Kernel None = not a solved element (point mass, coupling...).
         Raises NotImplementedError when the combination cannot run."""
@@ -327,6 +381,10 @@ class ElementCatalog:
         if k is None:
             raise NotImplementedError(f"element type {et}: no kernel for NLGEOM={'YES' if nlgeom else 'NO'}")
         info = KERNELS[dim][k]
+        if nlgeom and hyperelastic and not et.startswith("CPS"):    # plane stress stays refused (material_refusal)
+            k_hyper = desc.kernel_yes_hyperelastic if desc.kernel_yes_hyperelastic is not None else info.hyperelastic_kernel
+            if k_hyper is not None:
+                k, info = k_hyper, KERNELS[dim][k_hyper]
         if nlgeom and info.nlgeom_unsupported:
             raise NotImplementedError(f"element type {et}: NLGEOM=YES is not implemented ({info.nlgeom_unsupported})")
         return k, notes

@@ -186,10 +186,11 @@ def _volume_shape_integrals(X: np.ndarray, what: str = "body load") -> np.ndarra
 
 # Small-strain kernels co-rotated under NLGEOM (element3d/cr_generic_3d); the
 # list lives in model/element_catalog.KERNELS.
-from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels
+from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels, hyperelastic_rules as _hyperelastic_rules
 from dispsolver.model.element_catalog import KERNELS as _KERNEL_TABLE
 _KERNELS_3D = _KERNEL_TABLE[3]
 _CR_WRAPPED_KERNELS = _cr_wrapped_kernels(3)
+_HYPERELASTIC_RULES = _hyperelastic_rules(3)
 
 
 
@@ -715,7 +716,8 @@ class DynamicSolver3D(EliminationMixin):
         # Element type -> kernel: model/element_catalog.py is the only place
         # that decides it (NLGEOM, near-incompressibility and the material
         # only pick among the kernels the catalog lists for the type).
-        from dispsolver.model.element_catalog import ElementCatalog
+        from dispsolver.model.element_catalog import ElementCatalog, material_refusal
+        from dispsolver.material3d.numba_materials import is_hyperelastic_material
         elem_kernel_indices: Dict[int, List[int]] = {}
         failures: Dict[str, str] = {}
         subst: Dict[str, str] = {}
@@ -730,11 +732,16 @@ class DynamicSolver3D(EliminationMixin):
             mt = int(self.elem_mat_types[idx]) if getattr(self, "elem_mat_types", None) is not None else MAT_LINEAR_ELASTIC
             try:
                 k, notes = ElementCatalog.resolve(et, 3, bool(self.nlgeom), nu=nu,
-                                                  linear_elastic=is_linear_elastic(mt))
+                                                  linear_elastic=is_linear_elastic(mt),
+                                                  hyperelastic=is_hyperelastic_material(mt))
             except NotImplementedError as exc:
                 failures.setdefault(et, str(exc))
                 continue
             if k is None:
+                continue
+            why = material_refusal(et, 3, k, mt, bool(self.nlgeom)) if k >= 0 else None
+            if why:
+                failures.setdefault(et, why)
                 continue
             if notes:
                 subst[et] = "; ".join(notes)
@@ -1138,7 +1145,11 @@ class DynamicSolver3D(EliminationMixin):
                             np.ascontiguousarray(sub_conn, dtype=np.int64),
                             np.ascontiguousarray(u_eval, dtype=np.float64))
 
-                    if k == 0:
+                    if k in _HYPERELASTIC_RULES:
+                        from dispsolver.element3d.hyperelastic_eas_numba import assemble_finite_strain_hyperelastic
+                        f_sub, K_sub, err = assemble_finite_strain_hyperelastic(
+                            _HYPERELASTIC_RULES[k], node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt)
+                    elif k == 0:
                         from dispsolver.element3d.c3d8_eas_tl_numba import assemble_mesh_c3d8_eas_tl_numba
                         f_sub, K_sub, err = assemble_mesh_c3d8_eas_tl_numba(
                             node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_stress_init=sub_stress_init
