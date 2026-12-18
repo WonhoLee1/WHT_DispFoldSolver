@@ -28,7 +28,7 @@ try:
 except ImportError:
     HAS_NUMBA = False
 
-from dispsolver.material3d.numba_materials import material_dispatch_3d, MAT_CUSTOM_ELASTIC
+from dispsolver.material3d.numba_materials import material_dispatch_3d, elastic_moduli, MAT_CUSTOM_ELASTIC
 
 
 if HAS_NUMBA:
@@ -190,15 +190,14 @@ if HAS_NUMBA:
             for dof in range(30):
                 B_vol_bar[dof] += (dV / V0_safe) * B_vol_all[pt_idx, dof]
 
-        # Step 3: Extract shear modulus G for hourglass stabilization
-        if props.shape[0] >= 2 and props[1] < 0.5 and props[0] > 0.0:
-            E_val = props[0]
-            nu_val = props[1]
-            G_shear = E_val / (2.0 * (1.0 + nu_val))
-        elif props.shape[0] >= 1 and props[0] > 0.0:
-            G_shear = props[0]
-        else:
+        # Step 3: Extract shear modulus G for hourglass stabilization via the
+        # single-source `elastic_moduli` (task4). The old value-shape guess
+        # ([E,nu] vs [mu,K] by thresholds) is gone.
+        mu_hg, _K_hg, mod_err = elastic_moduli(mat_type, props)
+        if mod_err or mu_hg <= 0.0:
             G_shear = 1000.0
+        else:
+            G_shear = mu_hg
 
         alpha_hg = 0.05
         if controls.shape[0] >= 3 and controls[2] > 0.0:

@@ -8,6 +8,7 @@ supporting both Part/Assembly hierarchies and Non-Assembly (flat) decks.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import warnings
 from typing import Dict, List, Optional, Tuple, Any, Union
@@ -26,7 +27,7 @@ from dispsolver.model.model import Model
 from dispsolver.model.part import Part
 from dispsolver.model.instance import Instance
 from dispsolver.model.material import Material
-from dispsolver.model.step import Step
+from dispsolver.model.step import Step, UNSUPPORTED_PROCEDURE_KEYWORDS
 
 
 # Keywords that only request printed/file output, restart files or solver
@@ -44,6 +45,8 @@ OUTPUT_REQUEST_KEYWORDS = frozenset({"OUTPUT", "NODE OUTPUT", "ELEMENT OUTPUT", 
 # Solution-technique controls: they change how the answer is reached
 # (tolerances, line search, cutback policy), not the model being solved.
 SOLUTION_CONTROL_KEYWORDS = frozenset({"CONTROLS", "SOLVER CONTROLS"})
+# Keywords whose data lines can be read one by one (no line depends on another).
+INDEPENDENT_ROW_KEYWORDS = frozenset({"BOUNDARY", "CLOAD", "DLOAD", "DSLOAD", "INITIAL CONDITIONS"})
 
 
 class AbaqusInputReader:
@@ -71,6 +74,25 @@ class AbaqusInputReader:
 
     def report(self, level: str, code: str, message: str, block: Optional[AbaqusKeywordBlock] = None) -> None:
         self.diagnostics.add(level, code, message, Loc.of(block))
+
+    def _report_row_errors(self, spec, block: AbaqusKeywordBlock, kw: str) -> bool:
+        """Read `block` one data line at a time and report each line that fails, at its own
+        location. False when no single line fails (the error is in the keyword line)."""
+        found = False
+        for i, line in enumerate(block.data_lines):
+            nums = block.data_line_numbers[i:i + 1] or [block.line_number]
+            one = dataclasses.replace(block, data_lines=[line], data_line_numbers=nums)
+            try:
+                spec.handler(self, one)
+            except NotImplementedError as e:
+                msg = str(e) if str(e).startswith(f"*{kw}") else f"*{kw}: {e}"
+                self.diagnostics.gap("unsupported-feature", msg, Loc(block.source_file, nums[0]))
+            except Exception as e:
+                found = True
+                msg = str(e) if str(e).startswith(f"*{kw}") else f"*{kw}: {e}"
+                self.diagnostics.error("bad-input", msg, Loc(block.source_file, nums[0]))
+            self._stamp_locations(one.data_location(0))
+        return found
 
     def _keyword_is_inert(self, kw: str) -> bool:
         base = kw.split(" table rejected")[0].strip()
@@ -158,6 +180,10 @@ class AbaqusInputReader:
         self.unsupported_params: List[Tuple[str, str, str]] = []
         self.unsupported_locations: Dict[str, str] = {}   # keyword -> first file:line
         self.diagnostics = Diagnostics()
+        # Report every wrong data line of a load / boundary keyword, not only the first. It re-reads
+        # the block line by line, which leaves the model unusable, so only a caller that refuses a
+        # deck with errors may switch it on (cli/run_inp.py).
+        self.collect_row_errors = False
         self.symbols = None                    # SymbolTable, built by bind_model at the end of parse_blocks
 
     def _stamp_locations(self, location: str) -> None:
@@ -279,6 +305,12 @@ class AbaqusInputReader:
                 block.keyword = canon
                 return spec, canon
             self.unsupported_keyword(canon, block)
+            if (self.context == KeywordContext.STEP and self.current_step is not None
+                    and canon in UNSUPPORTED_PROCEDURE_KEYWORDS):
+                self.current_step.record_refused_procedure(
+                    f"*{canon}", Loc.of(block) or block.location,
+                    "unsupported analysis procedure", procedure_name=canon,
+                )
             return None, canon
         # Not in the Keywords Guide: a gap, like an undocumented parameter --
         # Abaqus accepts some undocumented input, so this is not proof the deck
@@ -387,6 +419,9 @@ class AbaqusInputReader:
                 except _AbortParse:
                     raise
                 except Exception as e:
+                    if (self.collect_row_errors and not isinstance(e, NotImplementedError)
+                            and kw in INDEPENDENT_ROW_KEYWORDS and self._report_row_errors(spec, block, kw)):
+                        continue
                     # NotImplementedError: valid input this solver does not
                     # represent (gap); anything else: the deck is wrong (error).
                     self.report("gap" if isinstance(e, NotImplementedError) else "error",
@@ -455,8 +490,11 @@ class UnsupportedDeckError(ValueError):
 
 
 def _parse_source(source: Union[str, os.PathLike], dim: int = 3,
-                 model_name: str = "AbaqusModel", strict: bool = True) -> Tuple[AbaqusInputReader, Model]:
-    """Tokenize and parse, retaining the reader for warnings/unsupported report."""
+                 model_name: str = "AbaqusModel", strict: bool = True,
+                 collect_row_errors: bool = False, echo: bool = True) -> Tuple[AbaqusInputReader, Model]:
+    """Tokenize and parse, retaining the reader for warnings/unsupported report.
+    collect_row_errors: see AbaqusInputReader; the caller must refuse a deck with errors.
+    echo: also raise a Python warning for each problem found."""
     source_str = str(source)
     if os.path.exists(source_str):
         blocks = tokenize(source_str)
@@ -464,6 +502,8 @@ def _parse_source(source: Union[str, os.PathLike], dim: int = 3,
         blocks = tokenize_string(source_str)
 
     reader = AbaqusInputReader(dim=dim, model_name=model_name, strict=strict)
+    reader.collect_row_errors = collect_row_errors
+    reader.diagnostics.echo = echo
     model = reader.parse_blocks(blocks)
     return reader, model
 

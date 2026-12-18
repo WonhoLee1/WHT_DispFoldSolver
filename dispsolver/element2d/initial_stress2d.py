@@ -134,3 +134,27 @@ def initial_stress_force_2d(node_coords, elem_conn, stress_init):
                 _accumulate(f, coords, _dn_tri6(_T6_PTS[p, 0], _T6_PTS[p, 1]), 1.0 / 6.0, sig)
         f_out[e, :] = f
     return f_out
+
+
+@njit(cache=True)
+def initial_stress_force_single_2d(node_coords, s0):
+    """One element's initial-stress internal force (2*nn,): node_coords (nn, 2),
+    s0 (4,) in the Abaqus plane order xx yy zz xy.  Non-parallel: callable from
+    inside the self-wrapping co-rotational kernels (A13-1)."""
+    nn = node_coords.shape[0]
+    sig = np.array([[s0[0], s0[3]], [s0[3], s0[1]]])
+    f = np.zeros(2 * nn)
+    if nn == 4:
+        for i in range(2):
+            for j in range(2):
+                _accumulate(f, node_coords, _dn_quad4(_G2[i], _G2[j]), 1.0, sig)
+    elif nn == 8:
+        for i in range(3):
+            for j in range(3):
+                _accumulate(f, node_coords, _dn_quad8(_G3[i], _G3[j]), _W3[i] * _W3[j], sig)
+    elif nn == 3:
+        _accumulate(f, node_coords, _dn_tri3(), 0.5, sig)
+    elif nn == 6:
+        for p in range(3):
+            _accumulate(f, node_coords, _dn_tri6(_T6_PTS[p, 0], _T6_PTS[p, 1]), 1.0 / 6.0, sig)
+    return f

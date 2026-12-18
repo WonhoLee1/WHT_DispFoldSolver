@@ -14,6 +14,7 @@ from dispsolver.element2d.cr_wrapper_2d import (
     _extract_corotational_variational_quad2d,
     _transform_corotational_variational_quad2d,
 )
+from dispsolver.element2d.initial_stress2d import initial_stress_force_single_2d
 
 _GP1D = 1.0 / np.sqrt(3.0)
 _GPS = np.array([
@@ -48,10 +49,14 @@ def compute_cpe4_cr_element_numba(
     props: np.ndarray,       # [E, nu, ...]
     sdvs: np.ndarray,        # (4, 7)
     dt: float,
-    elem_controls: np.ndarray = None
+    elem_controls: np.ndarray = None,
+    elem_stress_init: np.ndarray = None
 ):
     """
     Computes 8x8 Ke and 8-element fe for 1 CPE4_CR element with corotational kinematics.
+    elem_stress_init: (4,) Abaqus plane order xx yy zz xy -- *INITIAL CONDITIONS,
+    TYPE=STRESS carried with the element (force added in the element frame
+    before the co-rotational transform, A13-1).
     """
     E = props[0]
     nu = props[1]
@@ -164,6 +169,10 @@ def compute_cpe4_cr_element_numba(
             for j in range(8):
                 K_loc[i, j] += (B_bar[0, i] * CB[0, j] + B_bar[1, i] * CB[1, j] + B_bar[2, i] * CB[2, j]) * dV
 
+    # The initial stress is carried with the element: its force is added in the element frame
+    # (reference coordinates) before the transform, which then also gives its geometric stiffness.
+    if elem_stress_init is not None and elem_stress_init.shape[0] >= 4:
+        f_loc += initial_stress_force_single_2d(coords, elem_stress_init[:4])
     # Variational pull-back to the global frame: fe = G^T f_loc,
     # Ke = G^T K_loc G + a g^T + g a^T - g g^T (f_loc . y) + m H.
     fe, Ke = _transform_corotational_variational_quad2d(
@@ -218,7 +227,7 @@ def assemble_mesh_cpe4_cr_numba(
         sdvs_e = elem_sdvs[e]
         ctrl_e = elem_controls[e] if elem_controls is not None else None
 
-        fe, Ke, err = compute_cpe4_cr_element_numba(coords_e, u_e, m_type, props_e, sdvs_e, dt, ctrl_e)
+        fe, Ke, err = compute_cpe4_cr_element_numba(coords_e, u_e, m_type, props_e, sdvs_e, dt, ctrl_e, elem_stress_init[e] if elem_stress_init is not None else np.empty(0, dtype=np.float64))
         f_elems[e] = fe
         k_elems[e] = Ke
         errors[e] = err

@@ -288,45 +288,62 @@ def _transform_corotational_system_tri6_2d(R: np.ndarray, f_loc: np.ndarray, K_l
 # ==============================================================================
 # Specific Element Compute Kernels (CPE4I_CR, CPE4H_CR, CPE4R_CR, CPE6M_CR)
 # ==============================================================================
+# A13-1: every compute_*_cr takes an optional elem_stress_init row (Abaqus
+# plane order xx yy zz xy) and adds its force IN THE ELEMENT FRAME (reference
+# coords) before the co-rotational transform -- the initial stress is carried
+# with the element, the same convention the 3D "native" kernels use.
+
+from dispsolver.element2d.initial_stress2d import initial_stress_force_single_2d
+
 
 @njit(fastmath=True)
-def compute_cpe4i_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None):
+def compute_cpe4i_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None, elem_stress_init=None):
     R, u_loc, p, q, g_th, H_th, G_loc = _extract_corotational_variational_quad2d(coords, u_elem)
     f_loc, K_loc, err = compute_cpe4i_element_numba(coords, u_loc, mat_type, props, sdvs, dt, elem_controls)
+    if elem_stress_init is not None and elem_stress_init.shape[0] >= 4:
+        f_loc += initial_stress_force_single_2d(coords, elem_stress_init[:4])
     fe, Ke = _transform_corotational_variational_quad2d(R, p, q, g_th, H_th, G_loc, f_loc, K_loc)
     return fe, Ke, err
 
 
 @njit(fastmath=True)
-def compute_cpe4h_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None):
+def compute_cpe4h_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None, elem_stress_init=None):
     if is_hyperelastic_material(mat_type):
         return compute_cpe4h_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls)
     R, u_loc, p, q, g_th, H_th, G_loc = _extract_corotational_variational_quad2d(coords, u_elem)
     f_loc, K_loc, err = compute_cpe4h_element_numba(coords, u_loc, mat_type, props, sdvs, dt, elem_controls)
+    if elem_stress_init is not None and elem_stress_init.shape[0] >= 4:
+        f_loc += initial_stress_force_single_2d(coords, elem_stress_init[:4])
     fe, Ke = _transform_corotational_variational_quad2d(R, p, q, g_th, H_th, G_loc, f_loc, K_loc)
     return fe, Ke, err
 
 
 @njit(fastmath=True)
-def compute_cpe4r_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None):
+def compute_cpe4r_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None, elem_stress_init=None):
     R, u_loc, p, q, g_th, H_th, G_loc = _extract_corotational_variational_quad2d(coords, u_elem)
     f_loc, K_loc, err = compute_cpe4r_element_numba(coords, u_loc, mat_type, props, sdvs, dt, elem_controls)
+    if elem_stress_init is not None and elem_stress_init.shape[0] >= 4:
+        f_loc += initial_stress_force_single_2d(coords, elem_stress_init[:4])
     fe, Ke = _transform_corotational_variational_quad2d(R, p, q, g_th, H_th, G_loc, f_loc, K_loc)
     return fe, Ke, err
 
 
 @njit(fastmath=True)
-def compute_cpe6m_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None):
+def compute_cpe6m_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None, elem_stress_init=None):
     R, u_loc, _ = _extract_corotational_frame_tri6_2d(coords, u_elem)
     f_loc, K_loc, err = compute_cpe6m_element_numba(coords, u_loc, mat_type, props, sdvs, dt, elem_controls)
+    if elem_stress_init is not None and elem_stress_init.shape[0] >= 4:
+        f_loc += initial_stress_force_single_2d(coords, elem_stress_init[:4])
     fe, Ke = _transform_corotational_system_tri6_2d(R, f_loc, K_loc)
     return fe, Ke, err
 
 
 @njit(fastmath=True)
-def compute_cpe4ih_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None):
+def compute_cpe4ih_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None, elem_stress_init=None):
     R, u_loc, p, q, g_th, H_th, G_loc = _extract_corotational_variational_quad2d(coords, u_elem)
     f_loc, K_loc, err = compute_cpe4ih_element_numba(coords, u_loc, mat_type, props, sdvs, dt, elem_controls)
+    if elem_stress_init is not None and elem_stress_init.shape[0] >= 4:
+        f_loc += initial_stress_force_single_2d(coords, elem_stress_init[:4])
     fe, Ke = _transform_corotational_variational_quad2d(R, p, q, g_th, H_th, G_loc, f_loc, K_loc)
     return fe, Ke, err
 
@@ -351,7 +368,7 @@ def assemble_mesh_cpe4i_cr_numba(node_coords_all, elem_conn, u_global, elem_mat_
             coords_e[i, 1] = node_coords_all[nid, 1]
             u_e[2 * i + 0] = u_global[2 * nid + 0]
             u_e[2 * i + 1] = u_global[2 * nid + 1]
-        fe, Ke, err = compute_cpe4i_cr_element_numba(coords_e, u_e, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, elem_controls[e] if elem_controls is not None else None)
+        fe, Ke, err = compute_cpe4i_cr_element_numba(coords_e, u_e, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, elem_controls[e] if elem_controls is not None else None, elem_stress_init[e] if elem_stress_init is not None else np.empty(0, dtype=np.float64))
         f_elems[e] = fe
         k_elems[e] = Ke
         errors[e] = err
@@ -374,7 +391,7 @@ def assemble_mesh_cpe4h_cr_numba(node_coords_all, elem_conn, u_global, elem_mat_
             coords_e[i, 1] = node_coords_all[nid, 1]
             u_e[2 * i + 0] = u_global[2 * nid + 0]
             u_e[2 * i + 1] = u_global[2 * nid + 1]
-        fe, Ke, err = compute_cpe4h_cr_element_numba(coords_e, u_e, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, elem_controls[e] if elem_controls is not None else None)
+        fe, Ke, err = compute_cpe4h_cr_element_numba(coords_e, u_e, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, elem_controls[e] if elem_controls is not None else None, elem_stress_init[e] if elem_stress_init is not None else np.empty(0, dtype=np.float64))
         f_elems[e] = fe
         k_elems[e] = Ke
         errors[e] = err
@@ -397,7 +414,7 @@ def assemble_mesh_cpe4ih_cr_numba(node_coords_all, elem_conn, u_global, elem_mat
             coords_e[i, 1] = node_coords_all[nid, 1]
             u_e[2 * i + 0] = u_global[2 * nid + 0]
             u_e[2 * i + 1] = u_global[2 * nid + 1]
-        fe, Ke, err = compute_cpe4ih_cr_element_numba(coords_e, u_e, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, elem_controls[e] if elem_controls is not None else None)
+        fe, Ke, err = compute_cpe4ih_cr_element_numba(coords_e, u_e, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, elem_controls[e] if elem_controls is not None else None, elem_stress_init[e] if elem_stress_init is not None else np.empty(0, dtype=np.float64))
         f_elems[e] = fe
         k_elems[e] = Ke
         errors[e] = err
@@ -420,7 +437,7 @@ def assemble_mesh_cpe4r_cr_numba(node_coords_all, elem_conn, u_global, elem_mat_
             coords_e[i, 1] = node_coords_all[nid, 1]
             u_e[2 * i + 0] = u_global[2 * nid + 0]
             u_e[2 * i + 1] = u_global[2 * nid + 1]
-        fe, Ke, err = compute_cpe4r_cr_element_numba(coords_e, u_e, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, elem_controls[e] if elem_controls is not None else None)
+        fe, Ke, err = compute_cpe4r_cr_element_numba(coords_e, u_e, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, elem_controls[e] if elem_controls is not None else None, elem_stress_init[e] if elem_stress_init is not None else np.empty(0, dtype=np.float64))
         f_elems[e] = fe
         k_elems[e] = Ke
         errors[e] = err
@@ -443,7 +460,7 @@ def assemble_mesh_cpe6m_cr_numba(node_coords_all, elem_conn, u_global, elem_mat_
             coords_e[i, 1] = node_coords_all[nid, 1]
             u_e[2 * i + 0] = u_global[2 * nid + 0]
             u_e[2 * i + 1] = u_global[2 * nid + 1]
-        fe, Ke, err = compute_cpe6m_cr_element_numba(coords_e, u_e, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, elem_controls[e] if elem_controls is not None else None)
+        fe, Ke, err = compute_cpe6m_cr_element_numba(coords_e, u_e, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, elem_controls[e] if elem_controls is not None else None, elem_stress_init[e] if elem_stress_init is not None else np.empty(0, dtype=np.float64))
         f_elems[e] = fe
         k_elems[e] = Ke
         errors[e] = err

@@ -52,10 +52,17 @@ from dispsolver.solver3d.assembly_utils import (
 
 # Small-strain plane kernels co-rotated under NLGEOM (element2d/cr_generic_2d):
 # 6 CPE3, 7 CPE6, 9 CPE8, 10 CPE8R, 18 T2D2.
-from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels
+from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels, hyperelastic_rules as _hyperelastic_rules
 from dispsolver.material.catalog import is_linear_elastic
 from dispsolver.material3d.numba_materials import get_default_sdv_count
 _CR_WRAPPED_KERNELS_2D = _cr_wrapped_kernels(2)
+_HYPERELASTIC_RULES_2D = _hyperelastic_rules(2)
+
+# A13 정정: the self-wrapping co-rotational kernels whose assemble calls feed
+# elem_stress_init natively (the element frame carries the initial stress and
+# the co-rotational transform rotates it).  A "native" kernel outside this set
+# with a nonzero s0 is refused by the guard in _assemble_physical.
+_NATIVE_S0_FED_2D = frozenset({5, 11, 12, 13, 14, 21})
 from dispsolver.model.element_catalog import KERNELS as _KERNEL_TABLE
 _KERNELS_2D = _KERNEL_TABLE[2]
 
@@ -258,6 +265,10 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         max_sdvs = 7
         for mt in self.elem_mat_types:
             max_sdvs = max(max_sdvs, get_default_sdv_count(mt))
+        from dispsolver.element3d.hyperelastic_eas_numba import extra_state
+        from dispsolver.material3d.numba_materials import is_hyperelastic_material
+        if any(is_hyperelastic_material(int(mt)) for mt in self.elem_mat_types):
+            max_sdvs += extra_state(2)                   # kinematic history of the incompatible-mode element
         self.elem_sdvs = np.zeros((n_elems, 9, max_sdvs), dtype=np.float64)
         # *INITIAL CONDITIONS, TYPE=STRESS: element value, Abaqus plane-strain order xx yy zz xy
         self.elem_stress_init = np.zeros((n_elems, 4), dtype=np.float64)
@@ -274,7 +285,8 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         # Map element types to kernel group index k with Material- & Kinematic-Adaptive NLGEOM Dispatch
         # Element type -> kernel: model/element_catalog.py decides (NLGEOM,
         # plane stress, axisymmetry, hybrid/reduced substitutions included).
-        from dispsolver.model.element_catalog import ElementCatalog
+        from dispsolver.model.element_catalog import ElementCatalog, material_refusal
+        from dispsolver.material3d.numba_materials import is_hyperelastic_material
         elem_kernel_indices: Dict[int, List[int]] = {}
         failures: Dict[str, str] = {}
         subst: Dict[str, str] = {}
@@ -288,11 +300,17 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 nu = material_nu(mat_obj)
             linear_elastic = is_linear_elastic(int(self.elem_mat_types[idx]))
             try:
-                k, notes = ElementCatalog.resolve(et, 2, bool(self.nlgeom), nu=nu, linear_elastic=linear_elastic)
+                k, notes = ElementCatalog.resolve(
+                    et, 2, bool(self.nlgeom), nu=nu, linear_elastic=linear_elastic,
+                    hyperelastic=is_hyperelastic_material(int(self.elem_mat_types[idx])))
             except NotImplementedError as exc:
                 failures.setdefault(et, str(exc))
                 continue
             if k is None:
+                continue
+            why = material_refusal(et, 2, k, int(self.elem_mat_types[idx]), bool(self.nlgeom)) if k >= 0 else None
+            if why:
+                failures.setdefault(et, why)
                 continue
             from dispsolver.model.element_catalog import KERNELS as _K2
             if _K2[2][k].elastic_only and not linear_elastic:
@@ -561,7 +579,12 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                     np.ascontiguousarray(sub_conn, dtype=np.int64),
                     np.ascontiguousarray(u_eval, dtype=np.float64))
 
-            if k == 0:
+            if k in _HYPERELASTIC_RULES_2D:
+                from dispsolver.element3d.hyperelastic_eas_numba import assemble_finite_strain_hyperelastic
+                f_sub, K_sub, err = assemble_finite_strain_hyperelastic(
+                    _HYPERELASTIC_RULES_2D[k], np.ascontiguousarray(node_coords_all[:, :2], dtype=np.float64), sub_conn,
+                    u_eval, sub_mat, sub_props, sub_sdvs, dt)
+            elif k == 0:
                 from dispsolver.element2d.cpe4_numba import assemble_mesh_cpe4_numba
                 f_sub, K_sub, err = assemble_mesh_cpe4_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 1:
@@ -570,6 +593,11 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             elif k == 2:
                 from dispsolver.element2d.cpe4r_numba import assemble_mesh_cpe4r_numba
                 f_sub, K_sub, err = assemble_mesh_cpe4r_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+            elif k == 29:
+                # A15: NLGEOM=NO CPE4R runs the small-strain kernel (the GL
+                # kernel 2 is kept for the co-rotational wrapper's bit-parity)
+                from dispsolver.element2d.cpe4r_numba import assemble_mesh_cpe4r_ss_numba
+                f_sub, K_sub, err = assemble_mesh_cpe4r_ss_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 3:
                 from dispsolver.element2d.cpe4h_numba import assemble_mesh_cpe4h_numba
                 f_sub, K_sub, err = assemble_mesh_cpe4h_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
@@ -578,7 +606,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 f_sub, K_sub, err = assemble_mesh_cpe4_fbar_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 5:
                 from dispsolver.element2d.cpe4_cr_numba import assemble_mesh_cpe4_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe4_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             elif k == 6:
                 from dispsolver.element2d.cpe3_numba import assemble_mesh_cpe3_numba
                 f_sub, K_sub, err = assemble_mesh_cpe3_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
@@ -596,16 +624,16 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 f_sub, K_sub, err = assemble_mesh_cpe8r_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 11:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4i_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4i_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe4i_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             elif k == 12:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4h_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4h_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe4h_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             elif k == 13:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4r_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4r_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe4r_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             elif k == 14:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe6m_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe6m_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe6m_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             elif k == 15:
                 from dispsolver.element2d.cpe8_numba import assemble_mesh_cax8_numba
                 f_sub, K_sub, err = assemble_mesh_cax8_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
@@ -626,9 +654,23 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 f_sub, K_sub, err = assemble_mesh_cpe4ih_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 21:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4ih_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4ih_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe4ih_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             else:
                 raise ValueError(f"Unknown element kernel index: {k}")
+
+            # A13 정정 structural guard: a "native" kernel whose assemble call
+            # does not feed elem_stress_init would silently drop a nonzero s0.
+            if (_KERNELS_2D[k].initial_stress == "native"
+                    and k not in _NATIVE_S0_FED_2D
+                    and np.any(self.elem_stress_init[elem_indices] != 0.0)):
+                raise NotImplementedError(
+                    f"2D kernel {k} ({_KERNELS_2D[k].name}) is initial_stress='native' but its assemble "
+                    f"call does not feed elem_stress_init; a nonzero initial stress would be silently dropped")
+
+            if k == 12 and np.any(self.elem_stress_init[elem_indices] != 0.0) and any(
+                    is_hyperelastic_material(int(m)) for m in np.unique(self.elem_mat_types[elem_indices])):
+                raise NotImplementedError("CPE4H with a hyperelastic material and NLGEOM=YES: "
+                                          "*INITIAL CONDITIONS, TYPE=STRESS is not implemented")
 
             if update_state:
                 self.elem_sdvs[elem_indices] = sub_sdvs

@@ -142,7 +142,10 @@ if HAS_NUMBA:
                 for a in range(8):
                     gamma[alpha, a] -= h_dot_x * dN_dx[i, a]
 
-        # 3. B-matrix at centroid (6, 24)
+        # 3. B-matrix at centroid (6, 24) -- std Voigt shear order [12, 23, 31]
+        # (2026-12-17: rows 3,4,5 used to be [23, 31, 12], so the material
+        # dispatch read the wrong shear; isotropic materials are invariant,
+        # anisotropic/initial-stress/damage materials were not)
         B0 = np.zeros((6, 24), dtype=np.float64)
         for a in range(8):
             dNx = dN_dx[0, a]
@@ -154,14 +157,14 @@ if HAS_NUMBA:
             B0[1, col + 1] = dNy
             B0[2, col + 2] = dNz
 
-            B0[3, col + 1] = dNz
-            B0[3, col + 2] = dNy
+            B0[3, col]     = dNy
+            B0[3, col + 1] = dNx
 
-            B0[4, col]     = dNz
-            B0[4, col + 2] = dNx
+            B0[4, col + 1] = dNz
+            B0[4, col + 2] = dNy
 
-            B0[5, col]     = dNy
-            B0[5, col + 1] = dNx
+            B0[5, col]     = dNz
+            B0[5, col + 2] = dNx
 
         # 4. Deformation gradient F at centroid (3, 3)
         # F_ij = delta_ij + sum_a u_{a, i} * dN_dx[j, a]

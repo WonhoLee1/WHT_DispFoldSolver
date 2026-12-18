@@ -152,6 +152,11 @@ def material_id(material: Any) -> int:
             return MAT_HYPERELASTIC_ARRUDA_BOYCE
         if model == "YEOH":
             return MAT_HYPERELASTIC_YEOH
+        if model in ("REDUCED_POLYNOMIAL", "REDUCED POLYNOMIAL", "REDUCED"):
+            # Abaqus REDUCED POLYNOMIAL: N=1 is Neo-Hooke, N>=2 is Yeoh with
+            # the C30 slot zero (H4).
+            n_red = int(hyper.get("n", 3) or 3)
+            return MAT_HYPERELASTIC_NEOHOOKEAN if n_red == 1 else MAT_HYPERELASTIC_YEOH
         if model in ("MOONEY_RIVLIN", "MOONEY-RIVLIN", "MOONEY"):
             return MAT_HYPERELASTIC_MOONEY_RIVLIN
         if model == "OGDEN":
@@ -199,6 +204,11 @@ def material_id(material: Any) -> int:
         return MAT_HYPERELASTIC_ARRUDA_BOYCE
     if mtype == "YEOH":
         return MAT_HYPERELASTIC_YEOH
+    if mtype in ("REDUCED_POLYNOMIAL", "REDUCED POLYNOMIAL", "REDUCED"):
+        # Abaqus REDUCED POLYNOMIAL: N=1 is Neo-Hooke, N>=2 is Yeoh (H4)
+        hyper_red = getattr(material, "hyperelastic", None) or extra.get("hyperelastic") or {}
+        n_red = int(hyper_red.get("n", 3) or 3)
+        return MAT_HYPERELASTIC_NEOHOOKEAN if n_red == 1 else MAT_HYPERELASTIC_YEOH
     if mtype in ("MOONEY_RIVLIN", "MOONEY-RIVLIN", "MOONEY"):
         return MAT_HYPERELASTIC_MOONEY_RIVLIN
     if mtype == "OGDEN":
@@ -513,11 +523,43 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
 
     if mid == MAT_HYPER_VISCOELASTIC:
         prony = getattr(material, "viscoelastic_prony", None) or extra.get("prony", [])
-        base_m = extra.get("base_model", MAT_HYPERELASTIC_NEOHOOKEAN)
+        hyper_hv = getattr(material, "hyperelastic", None) or extra.get("hyperelastic", {}) or {}
+        base_m = extra.get("base_model")
+        if base_m is None:
+            # derive from the hyperelastic model string (same mapping as the
+            # plain hyperelastic branch above)
+            model_hv = str(hyper_hv.get("model", "")).upper()
+            if model_hv in ("ARRUDA_BOYCE", "ARRUDA-BOYCE", "ARRUDA"):
+                base_m = MAT_HYPERELASTIC_ARRUDA_BOYCE
+            elif model_hv in ("MOONEY_RIVLIN", "MOONEY-RIVLIN", "MOONEY"):
+                base_m = MAT_HYPERELASTIC_MOONEY_RIVLIN
+            elif model_hv == "YEOH":
+                base_m = MAT_HYPERELASTIC_YEOH
+            else:
+                base_m = MAT_HYPERELASTIC_NEOHOOKEAN
+        base_m = int(base_m)
         props[0] = float(base_m)
-        props[1] = float(extra.get("mu", extra.get("c10", 0.2)))
-        props[2] = float(extra.get("K", extra.get("lambda_m", 10.0)))
-        props[3] = float(extra.get("p2", 0.0))
+        # ONE kernel layout (task4): [base, p0, p1, p2, n, g1, tau1, ...]
+        #   NH base: [mu, K, -, ...]   AB base: [mu, lambda_m, K, ...]
+        #   MR base: [c10, c01, d1, ...]   Yeoh base: refused (d1 slot = g1)
+        if base_m == MAT_HYPERELASTIC_ARRUDA_BOYCE:
+            src_ab = hyper_hv or extra
+            props[1] = float(src_ab.get("mu", extra.get("mu", 0.16785)))
+            props[2] = float(src_ab.get("lambda_m", extra.get("lambda_m", 3.0)))
+            props[3] = float(src_ab.get("K", extra.get("K", 8.3333)))
+        elif base_m == MAT_HYPERELASTIC_MOONEY_RIVLIN:
+            src_mr = hyper_hv or extra
+            props[1] = float(src_mr.get("c10", extra.get("c10", 0.4)))
+            props[2] = float(src_mr.get("c01", extra.get("c01", 0.1)))
+            props[3] = float(src_mr.get("d1", extra.get("d1", 0.002)))
+        elif base_m == MAT_HYPERELASTIC_YEOH:
+            raise NotImplementedError(
+                "hyper-viscoelastic with Yeoh base: the kernel refuses it (its d1 slot is the first Prony g1)")
+        else:
+            src_nh = hyper_hv or extra
+            props[1] = float(src_nh.get("mu", extra.get("mu", extra.get("c10", 0.2))))
+            props[2] = float(src_nh.get("K", extra.get("K", 10.0)))
+            props[3] = 0.0
         n_terms = min(len(prony), 6)
         props[4] = float(n_terms)
         for m_idx in range(n_terms):

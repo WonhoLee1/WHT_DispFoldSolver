@@ -74,21 +74,13 @@ def _apply_step(reader: AbaqusInputReader, rec: StepRecord):
         procedure="STATIC",
         time_period=1.0,                  # set by the procedure's data line
         nlgeom=nlgeom)
-    reader.current_step._amplitude_param = rec.amplitude
+    reader.current_step._has_explicit_procedure = False
+    reader.current_step.source_location = str(rec.loc) if rec.loc is not None else None
+    reader.current_step.amplitude = rec.amplitude
     reader.current_step.subheading = rec.subheading
     reader.current_step.extrapolation = rec.extrapolation  # None = Abaqus default LINEAR
     reader.context = KeywordContext.STEP
     reader.current_interaction = None
-
-
-def _check_step_amplitude(reader: AbaqusInputReader, procedure: str, applied: str) -> None:
-    """*STEP, AMPLITUDE= sets the default load/BC variation over the step.
-    The solver applies RAMP in STATIC and STEP in DYNAMIC steps whatever the
-    deck says, so a different request is recorded as a physics gap (it used to
-    be accepted and ignored)."""
-    want = str(getattr(reader.current_step, "_amplitude_param", "") or "").upper()
-    if want and want != applied:
-        reader.unsupported_param("STEP", f"AMPLITUDE={want} (with *{procedure})", "unsupported")
 
 
 @dataclass(frozen=True)
@@ -279,7 +271,9 @@ def _apply_procedure(reader: AbaqusInputReader, rec: ProcedureRecord):
     for models built through the Python API)."""
     step = reader.model.steps[rec.step]
     step.procedure = rec.procedure
-    _check_step_amplitude(reader, rec.procedure, "RAMP" if rec.procedure == "STATIC" else "STEP")
+    step._has_explicit_procedure = True
+    if rec.loc is not None:
+        step.procedure_location = str(rec.loc)
     # time period: "If this entry is zero or is not specified, a default value of 1.0 is assumed."
     # (*STATIC; *DYNAMIC has no default and refuses an omitted one while parsing)
     time_period = float(rec.time_period) if rec.time_period else 1.0

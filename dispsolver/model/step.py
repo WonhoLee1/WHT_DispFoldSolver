@@ -46,6 +46,39 @@ class StepStateEntry:
         return self.status in [EntityStatus.CREATED, EntityStatus.PROPAGATED, EntityStatus.MODIFIED, EntityStatus.REACTIVATED]
 
 
+SUPPORTED_STEP_PROCEDURES = frozenset({"STATIC", "QUASISTATIC", "DYNAMIC"})
+
+# Canonical (normalized) Abaqus procedure keywords in abaqus_keyword_index.json
+# other than STATIC and DYNAMIC. Kept explicit so non-procedure step keywords
+# (*BOUNDARY, *CLOAD, etc.) are not misclassified as procedures when unsupported.
+UNSUPPORTED_PROCEDURE_KEYWORDS = frozenset({
+    "ANNEAL",
+    "BUCKLE",
+    "COMPLEX FREQUENCY",
+    "COUPLED TEMPERATURE DISPLACEMENT",
+    "COUPLED THERMAL ELECTRICAL",
+    "COUPLED THERMAL ELECTROCHEMICAL",
+    "DIRECT CYCLIC",
+    "DYNAMIC TEMPERATURE DISPLACEMENT",
+    "ELECTROMAGNETIC",
+    "FREQUENCY",
+    "GEOSTATIC",
+    "HEAT TRANSFER",
+    "MAGNETOSTATIC",
+    "MASS DIFFUSION",
+    "MATRIX GENERATE",
+    "MODAL DYNAMIC",
+    "ONE STEP INVERSE",
+    "RANDOM RESPONSE",
+    "RESPONSE SPECTRUM",
+    "SOILS",
+    "STEADY STATE DYNAMICS",
+    "STEADY STATE TRANSPORT",
+    "SUBSTRUCTURE GENERATE",
+    "VISCO",
+})
+
+
 class Step:
     """Analysis Step definition (Static, Dynamic, Visco, etc.) with parent-child step tree hierarchy."""
 
@@ -61,10 +94,18 @@ class Step:
         dt_max: float = 0.05,
         stabilize: Optional[Union[bool, float, dict]] = None,
         factor: Optional[float] = None,
-        allsdvtol: Optional[float] = None
+        allsdvtol: Optional[float] = None,
+        amplitude: Optional[str] = None
     ):
         self.name = str(name)
         self.procedure = str(procedure).upper()
+        # Variation over the step of loads and BCs without an amplitude of their own
+        # (*STEP, AMPLITUDE=STEP|RAMP); None: the procedure's Abaqus default.
+        self.amplitude: Optional[str] = None
+        if amplitude is not None:
+            self.amplitude = str(amplitude).strip().upper()
+            if self.amplitude not in ("STEP", "RAMP"):
+                raise ValueError(f"step {self.name!r}: amplitude must be 'STEP' or 'RAMP', got {amplitude!r}")
         self.time_period = float(time_period)
         self.nlgeom = bool(nlgeom)
         self.dt_init = float(dt_init)
@@ -104,6 +145,12 @@ class Step:
         self.iteration_hooks: Dict[str, IterationHook] = {}
         self.field_output_requests: Dict[str, Any] = {}
         self.history_output_requests: Dict[str, Any] = {}
+
+        # Source deck location and refused procedure tracking (A2)
+        self.source_location: Optional[str] = None
+        self.procedure_location: Optional[str] = None
+        self.refused_procedures: List[Tuple[str, Optional[str], str]] = []
+        self._has_explicit_procedure: bool = True
 
         # Abaqus Solution Controls
         self.control: SolutionControl = SolutionControl()
@@ -155,6 +202,23 @@ class Step:
         for k, v in kwargs.items():
             if hasattr(self, k):
                 setattr(self, k, v)
+
+    def record_refused_procedure(
+        self,
+        label: str,
+        location: Optional[str] = None,
+        reason: str = "",
+        procedure_name: Optional[str] = None,
+    ) -> None:
+        """Record an unsupported analysis procedure or procedure-changing option on this step."""
+        loc_str = str(location) if location is not None else None
+        entry = (str(label), loc_str, str(reason))
+        if entry not in self.refused_procedures:
+            self.refused_procedures.append(entry)
+        if loc_str and not self.procedure_location:
+            self.procedure_location = loc_str
+        if procedure_name:
+            self.procedure = str(procedure_name).upper()
 
     def propagate_from_parent(self, parent: Step) -> None:
         """Propagate active BCs, Loads, and Interactions from parent step as PROPAGATED, and inactive as DEACTIVATED."""
@@ -365,4 +429,45 @@ class InitialStep(Step):
 
     def __init__(self, name: str = "Initial"):
         super().__init__(name=name, procedure="INITIAL", time_period=0.0, parent_step=None)
+
+
+def validate_step_procedure(step: Any) -> None:
+    """Single validation gate refusing unsupported or missing step analysis procedures.
+
+    Called before lowering a step or creating a solver from a model. Reading
+    (.inp -> Model) intentionally succeeds; execution refuses here so unsupported
+    procedures never fall back silently to a static solve.
+    """
+    if step is None:
+        return
+    step_name = str(getattr(step, "name", "<unknown>"))
+    refused = getattr(step, "refused_procedures", None) or []
+    if refused:
+        parts = []
+        for label, loc, reason in refused:
+            at = f" at {loc}" if loc else ""
+            why = f" ({reason})" if reason else ""
+            parts.append(f"{label}{at}{why}")
+        raise NotImplementedError(
+            f"step {step_name!r}: unsupported analysis procedure "
+            + "; ".join(parts)
+            + " (supported: *STATIC, *DYNAMIC)"
+        )
+
+    proc = str(getattr(step, "procedure", "") or "").strip().upper()
+    if isinstance(step, InitialStep) or (proc == "INITIAL" and step_name == "Initial"):
+        return
+
+    loc = getattr(step, "procedure_location", None) or getattr(step, "source_location", None)
+    at = f" at {loc}" if loc else ""
+    if not proc or not getattr(step, "_has_explicit_procedure", True):
+        raise NotImplementedError(
+            f"step {step_name!r}{at}: missing analysis procedure "
+            f"(no supported procedure keyword such as *STATIC or *DYNAMIC was specified)"
+        )
+    if proc not in SUPPORTED_STEP_PROCEDURES:
+        raise NotImplementedError(
+            f"step {step_name!r}{at}: unsupported analysis procedure *{proc} "
+            f"(supported: *STATIC, *DYNAMIC)"
+        )
 

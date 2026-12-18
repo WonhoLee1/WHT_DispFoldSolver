@@ -409,19 +409,27 @@ class Material:
                     h_dict.setdefault(k, float(v))
             elif model_upper in ["YEOH", "REDUCED_POLYNOMIAL"]:
                 row = table[0] if isinstance(table[0], (list, tuple)) else table
-                if len(row) >= 2:
-                    h_dict.setdefault("c10", float(row[0]))
-                if len(row) >= 4:
-                    h_dict.setdefault("c20", float(row[1]))
-                    h_dict.setdefault("d1", float(row[2]))
-                elif len(row) >= 3:
-                    h_dict.setdefault("c20", float(row[1]))
-                    h_dict.setdefault("c30", float(row[2]))
-                if len(row) >= 6:
-                    h_dict.setdefault("c30", float(row[2]))
-                    h_dict.setdefault("d1", float(row[3]))
-                    h_dict.setdefault("d2", float(row[4]))
-                    h_dict.setdefault("d3", float(row[5]))
+                # REDUCED POLYNOMIAL has no C30 slot: N=1 -> (C10, D1),
+                # N=2 -> (C10, C20, D1, D2); N=3 IS Yeoh. (H4)
+                if model_upper == "REDUCED_POLYNOMIAL" and n <= 2 and len(row) <= 4:
+                    if len(row) >= 2:
+                        h_dict.setdefault("c10", float(row[0]))
+                        if n == 2:
+                            h_dict.setdefault("c20", float(row[1]))
+                            h_dict.setdefault("d1", float(row[2]))
+                            if len(row) >= 4:
+                                h_dict.setdefault("d2", float(row[3]))
+                        else:
+                            h_dict.setdefault("d1", float(row[1]))
+                else:
+                    # YEOH (Abaqus): (C10, C20, C30, D1, D2, D3) in fixed
+                    # positional order, trailing entries omitted = 0. The old
+                    # len>=4 branch read d1 = row[2] (= C30) and the later
+                    # setdefault could not override it, so d1 was C30 for any
+                    # direct table call. (H4)
+                    keys = ["c10", "c20", "c30", "d1", "d2", "d3"]
+                    for k, v in zip(keys, row):
+                        h_dict.setdefault(k, float(v))
             elif model_upper in ["ARRUDA_BOYCE", "ARRUDA-BOYCE"]:
                 row = table[0] if isinstance(table[0], (list, tuple)) else table
                 if len(row) >= 2:
@@ -921,6 +929,28 @@ class Material:
                 K = 2.0 / d1 if d1 > 1e-12 else 1e6
                 props["E"] = float((9.0 * K * mu_tot) / (3.0 * K + mu_tot)) if mu_tot > 0 else 1.0
                 props["nu"] = float((3.0 * K - 2.0 * mu_tot) / (2.0 * (3.0 * K + mu_tot))) if mu_tot > 0 else 0.49
+            elif "REDUCED" in h_model and "POLYNOMIAL" in h_model:
+                # REDUCED POLYNOMIAL: N=1 is Neo-Hooke, N>=2 is Yeoh with the
+                # C30 slot zero (H4). The old fallthrough matched "POLYNOMIAL"
+                # and packed the constants in the full-polynomial slots.
+                if int(self.hyperelastic.get("n", 3) or 3) == 1:
+                    props["mat_type"] = MAT_NEO_HOOKEAN  # alias of MAT_HYPERELASTIC_NEOHOOKEAN
+                    c10_v = float(self.hyperelastic.get("c10", self.hyperelastic.get("C10", 0.1)))
+                    d1_v = float(self.hyperelastic.get("d1", self.hyperelastic.get("D1", 0.01)))
+                    props["c10"] = c10_v
+                    props["d1"] = d1_v
+                    mu = 2.0 * c10_v
+                    K = 2.0 / d1_v if d1_v > 1e-12 else 1e6
+                else:
+                    props["mat_type"] = MAT_YEOH
+                    for k in ["c10", "c20", "c30", "d1", "d2", "d3"]:
+                        props[k] = float(self.hyperelastic.get(k, self.hyperelastic.get(k.upper(), 0.0)))
+                    if "d1" not in self.hyperelastic and "D1" not in self.hyperelastic:
+                        props["d1"] = 0.01
+                    c10_v = float(self.hyperelastic.get("c10", self.hyperelastic.get("C10", 0.1)))
+                    d1_v = float(props["d1"])
+                    mu = 2.0 * c10_v
+                    K = 2.0 / d1_v if d1_v > 1e-12 else 1e6
             elif "POLYNOMIAL" in h_model:
                 props["mat_type"] = MAT_HYPERELASTIC_POLYNOMIAL
                 for k in ["c10", "c01", "c20", "c11", "c02", "d1", "d2"]:
