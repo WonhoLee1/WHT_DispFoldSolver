@@ -147,6 +147,9 @@ class FlattenedSolverSystem:
     # 10. Variable DOF CSR map (node-major Abaqus labels 1-6, 11)
     dof_map: Optional[DofMap] = None
 
+    # 11. Section out-of-plane thickness per PID (*SOLID SECTION data line for 2D)
+    thickness_by_pid: Dict[int, float] = field(default_factory=dict)
+
     def to_mesh3d(self):
         """Construct a Mesh3D instance for DynamicSolver3D."""
         from dispsolver.mesh3d import Mesh3D
@@ -186,6 +189,8 @@ class FlattenedSolverSystem:
             
         if self.elem_controls is not None:
             mesh.elem_controls = self.elem_controls
+        if self.thickness_by_pid:
+            mesh.thickness_by_pid = dict(self.thickness_by_pid)
         return mesh
 
     def to_legacy_mesh2d(self):
@@ -208,6 +213,8 @@ class FlattenedSolverSystem:
             
         if self.elem_controls is not None:
             mesh.elem_controls = self.elem_controls
+        if self.thickness_by_pid:
+            mesh.thickness_by_pid = dict(self.thickness_by_pid)
         return mesh
 
 
@@ -316,6 +323,7 @@ class Assembly:
         materials_by_pid: Dict[int, Any] = {}
         material_names_by_pid: Dict[int, str] = {}
         controls_by_pid: Dict[int, Any] = {}
+        thickness_by_pid: Dict[int, float] = {}
         current_pid = 0
 
         # 1. Flatten Instances
@@ -452,6 +460,11 @@ class Assembly:
                     else:
                         materials_by_pid[assigned_pid] = {"E": 4000.0, "nu": 0.3}
                     material_names_by_pid[assigned_pid] = mat_name
+                    thickness_by_pid[assigned_pid] = (
+                        float(getattr(sec_obj, "thickness", getattr(sec_obj, "out_of_plane_thickness", 1.0)))
+                        if sec_obj is not None
+                        else 1.0
+                    )
 
                 all_elem_pids.append(section_to_pid[sec_name])
 
@@ -718,6 +731,7 @@ class Assembly:
             controls_by_pid=controls_by_pid,
             elem_controls=elem_controls,
             dof_map=dof_map,
+            thickness_by_pid=thickness_by_pid,
         )
 
         from dispsolver.model.nodal_transform import build_nodal_transforms

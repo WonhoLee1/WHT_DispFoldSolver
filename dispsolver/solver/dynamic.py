@@ -1257,13 +1257,20 @@ class DynamicSolver:
         # the element internal force, stiffness, and mass (plane-strain virtual
         # work integral). Constraints/contact are not auto-scaled.
         self._elem_thickness = np.ones(self.n_elem, dtype=np.float64)
-        if isinstance(section_thickness, dict):
+        # A14: a deck-built mesh carries thickness_by_pid (assembly); adopt it when
+        # the caller left the scalar default (1.0) untouched.
+        _eff_thickness = section_thickness
+        if not isinstance(_eff_thickness, dict) and float(_eff_thickness) == 1.0:
+            _tmap = getattr(mesh, "thickness_by_pid", None)
+            if _tmap:
+                _eff_thickness = _tmap
+        if isinstance(_eff_thickness, dict):
             for e in range(self.n_elem):
                 elem = mesh.elements[elem_ids[e]]
                 pid = elem.pid if elem.pid is not None else 0
-                self._elem_thickness[e] = float(section_thickness.get(pid, 1.0))
+                self._elem_thickness[e] = float(_eff_thickness.get(pid, 1.0))
         else:
-            self._elem_thickness[:] = float(section_thickness)
+            self._elem_thickness[:] = float(_eff_thickness)
 
         # --- mechanical state
         self.u = np.zeros(self.n_dofs, dtype=np.float64)

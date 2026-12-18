@@ -568,6 +568,18 @@ class GeneralContact3D:
         if self.use_numba and self._all_quad4 and self.law is None and self._faces_idx_arr is not None:
             from dispsolver.contact.general_contact_numba import assemble_general_contact_quad4_numba
             cand_arr = np.array(candidate_pairs, dtype=np.int32)
+            n_pairs = len(candidate_pairs)
+            anchor_valid = np.zeros((n_pairs, 4), dtype=np.uint8)
+            anchor_xi = np.zeros((n_pairs, 4), dtype=np.float64)
+            anchor_eta = np.zeros((n_pairs, 4), dtype=np.float64)
+            if self.mu > 0.0 and self._anchors:
+                for p_idx, (fa_idx, fb_idx) in enumerate(candidate_pairs):
+                    for qp_idx in range(4):
+                        anc = self._anchors.get((fa_idx, fb_idx, qp_idx))
+                        if anc is not None and len(anc) >= 2:
+                            anchor_valid[p_idx, qp_idx] = 1
+                            anchor_xi[p_idx, qp_idx] = anc[0]
+                            anchor_eta[p_idx, qp_idx] = anc[1]
             f_cont, r_buf, c_buf, v_buf, stats_arr = assemble_general_contact_quad4_numba(
                 cand_arr,
                 self._faces_idx_arr,
@@ -581,6 +593,9 @@ class GeneralContact3D:
                 self.tangent_fraction,
                 self.mu,
                 self.k_t,
+                anchor_valid,
+                anchor_xi,
+                anchor_eta,
             )
             # Symmetrize off-diagonals in sparse buffer: r_buf, c_buf, v_buf contains upper/lower parts
             # But assemble_general_contact_quad4_numba assembles all 8x8 pairs directly

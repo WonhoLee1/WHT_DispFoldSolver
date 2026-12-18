@@ -196,6 +196,9 @@ def assemble_general_contact_quad4_numba(
     tangent_fraction: float,
     mu: float,
     k_t: float,
+    anchor_valid: np.ndarray,         # (P, 4) uint8
+    anchor_xi: np.ndarray,            # (P, 4) float64
+    anchor_eta: np.ndarray,           # (P, 4) float64
 ):
     """Parallelized Numba kernel evaluating narrow-phase contact & friction for Quad4 faces.
 
@@ -208,9 +211,9 @@ def assemble_general_contact_quad4_numba(
     n_nodes = coords.shape[0]
     f_contact = np.zeros(3 * n_nodes, dtype=np.float64)
 
-    # Upper bound allocation for triplet buffers: 4 quad points * 64 entries * pairs
+    # Upper bound allocation for triplet buffers: 4 quad points * 64 node pairs * 9 (3x3) entries * pairs
     n_pairs = candidate_pairs.shape[0]
-    max_triplets = n_pairs * 4 * 64
+    max_triplets = n_pairs * 4 * 576
     rows = np.empty(max_triplets, dtype=np.int32)
     cols = np.empty(max_triplets, dtype=np.int32)
     vals = np.empty(max_triplets, dtype=np.float64)
@@ -313,16 +316,23 @@ def assemble_general_contact_quad4_numba(
 
             total_fn += p_total * w
 
-            # Tangential friction
+            # Tangential friction (from convected anchor on master quad)
             f_t = np.zeros(3, dtype=np.float64)
             K_tt = np.zeros((3, 3), dtype=np.float64)
-            if mu > 0.0 and p_total > 0.0:
-                # Relative sliding displacement vector
+            if mu > 0.0 and p_total > 0.0 and anchor_valid[p_idx, qp] != 0:
+                Na_m = _quad4_shape_funcs(anchor_xi[p_idx, qp], anchor_eta[p_idx, qp])
+                x_anchor = np.zeros(3, dtype=np.float64)
+                for k in range(4):
+                    for d in range(3):
+                        x_anchor[d] += Na_m[k] * qb[k, d]
+
+                d_vec = x_qp - x_anchor
+                dot_d = d_vec[0] * nb[0] + d_vec[1] * nb[1] + d_vec[2] * nb[2]
+                s_t = d_vec - dot_d * nb
                 t1, t2 = _tangent_basis_numba(nb)
-                s_t = diff_p - (diff_p[0] * nb[0] + diff_p[1] * nb[1] + diff_p[2] * nb[2]) * nb
                 s1 = s_t[0] * t1[0] + s_t[1] * t1[1] + s_t[2] * t1[2]
                 s2 = s_t[0] * t2[0] + s_t[1] * t2[1] + s_t[2] * t2[2]
-                s_mag = np.sqrt(s1**2 + s2**2)
+                s_mag = np.sqrt(s1 * s1 + s2 * s2)
                 s_crit = (mu * p_total / k_t_pair) if k_t_pair > 0.0 else 0.0
 
                 T = np.zeros((3, 3), dtype=np.float64)
