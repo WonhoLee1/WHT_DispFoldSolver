@@ -192,6 +192,11 @@ _KERNELS_3D = _KERNEL_TABLE[3]
 _CR_WRAPPED_KERNELS = _cr_wrapped_kernels(3)
 _HYPERELASTIC_RULES = _hyperelastic_rules(3)
 
+# A13 정정: native kernels whose assemble calls feed elem_stress_init (A16/A13:
+# the element frame carries the initial stress).  A "native" kernel outside
+# this set with a nonzero s0 is refused by the guard in _assemble_physical.
+_NATIVE_S0_FED_3D = frozenset({1, 2, 3, 4, 7, 11, 13, 16, 17, 19, 20})
+
 
 
 class DynamicSolver3D(EliminationMixin):
@@ -1298,6 +1303,16 @@ class DynamicSolver3D(EliminationMixin):
                             np.ascontiguousarray(node_coords_all, dtype=np.float64),
                             np.ascontiguousarray(sub_conn, dtype=np.int64),
                             np.ascontiguousarray(sub_stress_init, dtype=np.float64))
+                    elif (_KERNELS_3D[k].initial_stress == "native"
+                          and k not in _NATIVE_S0_FED_3D
+                          and np.any(sub_stress_init != 0.0)):
+                        # A13 정정 structural guard: a "native" kernel whose assemble
+                        # call does not feed elem_stress_init would silently drop a
+                        # nonzero s0.
+                        raise NotImplementedError(
+                            f"3D kernel {k} ({_KERNELS_3D[k].name}) is initial_stress='native' but its "
+                            f"assemble call does not feed elem_stress_init; a nonzero initial stress "
+                            f"would be silently dropped")
 
                     if cr_R is not None:
                         from dispsolver.element3d.cr_generic_3d import corotational_to_global

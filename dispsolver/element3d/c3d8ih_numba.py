@@ -176,7 +176,14 @@ def compute_c3d8ih_nonlinear_numba(
             strain_bar[2] = eps[2] - tr_eps + eps_vol_mean / 3.0
 
             sdv_gp = sdv0[g, :n_sdv].copy() if n_sdv > 0 else np.zeros(0, dtype=np.float64)
-            E_gl_gp, F_loc_gp, detF_loc_gp = _hencky_to_green_gl_numba(strain_bar)
+            # A15: kernel 19 is cataloged small_strain=True and is the NLGEOM=NO
+            # route (kernel 20 is the co-rotational NLGEOM=YES variant).  The
+            # B-bar strain IS the strain measure here -- the Hencky ->
+            # Green-Lagrange conversion added an O(eps^2) error to every
+            # non-elastic stress.
+            E_gl_gp = strain_bar.copy()
+            F_loc_gp = np.eye(3, dtype=np.float64)
+            detF_loc_gp = 1.0
             stress_bar, C_tangent, sdv_gp_new, mat_err = material_dispatch_3d(
                 mat_type, props, sdv_gp, E_gl_gp, F_loc_gp, detF_loc_gp, dt
             )
@@ -433,7 +440,11 @@ def compute_c3d8ih_element_numba(
                     strain_bar[2] = eps[2] - tr_eps + eps_vol_mean / 3.0
 
                     sdv_gp = sdvs[gp_idx] if (sdvs is not None and sdvs.shape[0] > gp_idx) else np.zeros(0, dtype=np.float64)
-                    E_gl_gp, F_loc_gp, detF_loc_gp = _hencky_to_green_gl_numba(strain_bar)
+                    # A15: small-strain kernel (see compute_c3d8ih_nonlinear_numba) --
+                    # no Hencky -> Green-Lagrange conversion.
+                    E_gl_gp = strain_bar.copy()
+                    F_loc_gp = np.eye(3, dtype=np.float64)
+                    detF_loc_gp = 1.0
                     stress_bar, C_tangent, sdv_gp_new, mat_err = material_dispatch_3d(
                         mat_type, props, sdv_gp, E_gl_gp, F_loc_gp, detF_loc_gp, dt
                     )

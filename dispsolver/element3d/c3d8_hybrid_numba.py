@@ -466,7 +466,18 @@ def compute_c3d8_hybrid_element_umat_numba(
                     strain_bar[2] += eps_vol_mean / 3.0
                     sdv_gp = sdvs[gp_idx] if sdvs.shape[0] > gp_idx else np.zeros(0, dtype=np.float64)
 
-                    E_gl_gp, F_loc_gp, detF_loc_gp = _hencky_to_green_gl_numba(strain_bar)
+                    if small_strain:
+                        # A15: NLGEOM=NO -- the B-bar strain IS the strain measure
+                        # (material_dispatch_3d at F = I, same convention as the
+                        # 2D dispatcher's nonlinear path).  The Hencky ->
+                        # Green-Lagrange conversion below is the large-deformation
+                        # kinematics of the NLGEOM=YES kernel (2) and added an
+                        # O(eps^2) error to every non-elastic stress here.
+                        E_gl_gp = strain_bar.copy()
+                        F_loc_gp = np.eye(3, dtype=np.float64)
+                        detF_loc_gp = 1.0
+                    else:
+                        E_gl_gp, F_loc_gp, detF_loc_gp = _hencky_to_green_gl_numba(strain_bar)
 
                     stress_bar, C_tangent, sdv_gp_new, mat_err = material_dispatch_3d(
                         mat_type, props, sdv_gp, E_gl_gp, F_loc_gp, detF_loc_gp, dt

@@ -71,6 +71,11 @@ def test_the_finite_strain_kernels_give_the_exact_stress(element, X):
     stress = force.T @ (X @ F[:dim, :dim].T) / volume
     exact = 2 * C10 / J ** (5 / 3) * (B - np.trace(B) / 3 * np.eye(3)) + 2 / D1 * (J - 1) * np.eye(3)
     np.testing.assert_allclose(stress, exact[:dim, :dim], atol=1e-6)
+    from dispsolver.output.recovery2d import recover_2d_fields
+    from dispsolver.output.recovery3d import recover_3d_fields
+    output = np.asarray((recover_2d_fields if dim == 2 else recover_3d_fields)(solver, ["S"])["S"].data)[0]
+    order = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)][:len(output)]
+    np.testing.assert_allclose(output, [exact[ij] for ij in order], atol=1e-6)
 
 
 WRONG = [("CPE4IH", QUAD), ("CPS4", QUAD), ("C3D8R", HEX), ("C3D8IH", HEX),

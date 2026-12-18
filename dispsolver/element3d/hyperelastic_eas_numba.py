@@ -259,3 +259,35 @@ def assemble_finite_strain_hyperelastic(rule, node_coords, elem_conn, u_global, 
     from dispsolver.element3d.hyperelastic_tl_numba import assemble_mesh_hyperelastic_tl, element_table
     return assemble_mesh_hyperelastic_tl(node_coords, elem_conn, u_global, elem_mat_types, elem_props, elem_sdvs, dt,
                                          *element_table(rule))
+
+
+def element_cauchy(rule, X, u, mat_type, props, sdvs):
+    """(stresses, F, volumes) at the integration points of one element: Cauchy stress and deformation gradient as the
+    element uses them (3 x 3), and the current volumes; None where the element has no valid state."""
+    X, u, n = np.array(X, float), np.array(u, float), X.shape[1]
+    props, sdvs = np.array(props, float), np.array(sdvs, float)
+    if rule == "TRI6_MODIFIED":
+        from dispsolver.element2d.cpe6m_hyperelastic_numba import cell_deformation
+        points = cell_deformation(X, u, mat_type, props, sdvs)
+    elif rule.endswith("_INCOMPATIBLE"):
+        # the modes were integrated over the increments: the converged Fbar is kept with the state
+        nodes, gp = corner_points(n)
+        ns = sdvs.shape[1] - extra_state(n)
+        gradients = [_shape_gradient(nodes, xi) for xi in gp]
+        points = [(np.eye(n) + sdvs[q, ns:ns + n * n].reshape(n, n), np.linalg.det(X.T @ g))
+                  for q, g in enumerate(gradients)]
+    else:
+        from dispsolver.element3d.hyperelastic_tl_numba import element_kinematics, element_table
+        F, _, _, dV, ratio, _, _, err = element_kinematics(X, X + u, *element_table(rule))
+        points = None if err else [(F[q] * ratio[q], dV[q]) for q in range(len(dV))]
+    if points is None:
+        return None
+    stresses, gradients, volumes = [], [], []
+    for q, (F, volume) in enumerate(points):
+        Fb, S, _, _, err = material_point(np.ascontiguousarray(F), 1.0, mat_type, props, sdvs[q].copy(), 0.0)
+        J = np.linalg.det(Fb)
+        if err or not J > 0.0:
+            return None
+        T = np.array([[S[0], S[3], S[5]], [S[3], S[1], S[4]], [S[5], S[4], S[2]]])
+        stresses.append(Fb @ T @ Fb.T / J); gradients.append(Fb); volumes.append(J * volume)
+    return stresses, gradients, volumes
