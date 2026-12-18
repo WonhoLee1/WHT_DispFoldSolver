@@ -713,6 +713,93 @@ def _face_owner_elements(faces, mesh) -> Dict[tuple, int]:
     return out
 
 
+def _section_thickness_for_elements(model: Any, eids: Set[int]) -> Dict[int, float]:
+    """Map element ID -> SolidSection/CohesiveSection thickness when `sys`/`mesh.thickness_by_pid` are absent."""
+    out: Dict[int, float] = {}
+    if model is None or not eids:
+        return out
+    sections = getattr(model, "sections", None) or {}
+    for part in getattr(model, "parts", {}).values():
+        for sa in getattr(part, "section_assignments", ()):
+            sec = sections.get(sa.section_name)
+            if sec is None:
+                continue
+            t = float(getattr(sec, "thickness", getattr(sec, "out_of_plane_thickness", 1.0)))
+            elset = part.element_sets.get(sa.region)
+            if elset is not None:
+                for eid in elset.element_ids:
+                    if eid in eids:
+                        out[eid] = t
+    return out
+
+
+def _resolve_2d_face_thicknesses(
+    faces: Sequence[Sequence[int]],
+    mesh: Any,
+    model: Any = None,
+    sys: Any = None,
+) -> Union[float, List[float]]:
+    """Resolve out-of-plane thickness per 2D edge facet from *SOLID SECTION; 1.0 for 3D or unassigned."""
+    if not faces or any(len(f) != 2 for f in faces):
+        return 1.0
+    owners = _face_owner_elements(faces, mesh)
+    if not owners:
+        return 1.0
+    t_by_pid = getattr(sys, "thickness_by_pid", None) or getattr(mesh, "thickness_by_pid", None)
+    elements = getattr(mesh, "elements", None) or {}
+    fallback_t = {} if t_by_pid else _section_thickness_for_elements(model, set(owners.values()))
+    per_face: List[float] = []
+    for f in faces:
+        eid = owners.get(tuple(f))
+        if eid is None:
+            per_face.append(1.0)
+        elif t_by_pid:
+            pid = getattr(elements.get(eid), "pid", 0)
+            per_face.append(float(t_by_pid.get(pid, 1.0)))
+        else:
+            per_face.append(float(fallback_t.get(eid, 1.0)))
+    if all(abs(t - 1.0) <= 1e-15 for t in per_face):
+        return 1.0
+    return per_face
+
+
+def _resolve_2d_uniform_thickness(
+    faces: Sequence[Sequence[int]],
+    mesh: Any,
+    model: Any = None,
+    sys: Any = None,
+) -> float:
+    """Uniform out-of-plane thickness across 2D mortar facets (refuses non-uniform mixed thicknesses)."""
+    resolved = _resolve_2d_face_thicknesses(faces, mesh, model=model, sys=sys)
+    if isinstance(resolved, (int, float)):
+        return float(resolved)
+    first = resolved[0]
+    if any(abs(t - first) > 1e-12 for t in resolved[1:]):
+        raise NotImplementedError(
+            "2D mortar contact requires a uniform *SOLID SECTION thickness along the slave surface; "
+            f"got varying thicknesses {sorted(set(resolved))}"
+        )
+    return float(first)
+
+
+def _resolve_2d_nts_auto_thickness_scale(
+    slave_ref: Any,
+    mesh: Any,
+    model: Any = None,
+    sys: Any = None,
+) -> float:
+    """Uniform thickness scale for a 2D nodal-spring (area-ignoring) AUTO penalty stiffness.
+
+    Node-to-surface hard/AL constraints carry force per node (``nodal_pressure_areas`` is unit
+    for non-soft laws), so their auto stiffness must grow with the out-of-plane thickness for
+    CPRESS to stay thickness-independent. Returns 1.0 for 3D/unassigned/all-1.0 (callers then
+    keep the existing stiffness bit-identically); refuses non-uniform slave thickness like the
+    mortar uniform resolver. Explicit user ``penalty_stiffness`` never reaches this helper.
+    """
+    faces = _resolve_master_faces(slave_ref, mesh, model=model, sys=sys)
+    return _resolve_2d_uniform_thickness(faces, mesh, model=model, sys=sys)
+
+
 def _master_face_interior_points(master_faces, mesh) -> Dict[tuple, np.ndarray]:
     """Centroid of the element owning each master face. Contact constraints
     orient the face normal AWAY from this point (outward), instead of from the
@@ -1191,7 +1278,8 @@ class ContactPair:
             faces = _resolve_master_faces(self.slave, mesh, model=model, sys=kwargs.get("sys"))
             if faces:
                 from dispsolver.contact.nodal_output import SlaveArea
-                constraint.slave_area = SlaveArea(faces, nid_to_idx, constraint.coords, self.sliding == "FINITE")
+                t_2d = _resolve_2d_face_thicknesses(faces, mesh, model=model, sys=kwargs.get("sys"))
+                constraint.slave_area = SlaveArea(faces, nid_to_idx, constraint.coords, self.sliding == "FINITE", thickness=t_2d)
         return constraint
 
     def _build_constraint(
@@ -1372,7 +1460,10 @@ class ContactPair:
                 return 1.0
             if coords is not None:
                 from dispsolver.contact.nodal_output import SlaveArea
-                sa = SlaveArea(s_faces, nid_to_idx, coords, False)
+                # Auto soft laws derive a pressure/length slope; thickness multiplies the
+                # unit-width result, so normalize by per-unit-thickness area (length only).
+                # 3D faces never carry a thickness (SlaveArea ignores it for k != 2).
+                sa = SlaveArea(s_faces, nid_to_idx, coords, False, thickness=1.0)
                 node_areas = sa(np.zeros(coords.size, dtype=np.float64))
                 pos = node_areas[node_areas > 0.0]
                 if len(pos) > 0:
@@ -1488,6 +1579,7 @@ class ContactPair:
                         mortar_type=m_type,
                         name=self.name,
                         master_interior=_master_face_interior_points(master_faces, mesh),
+                        thickness=_resolve_2d_uniform_thickness(slave_faces, mesh, model=model, sys=sys_obj),
                         augmented_lagrange=enforcement == "AUGMENTED_LAGRANGE",
                         augmentation_tolerance=_augmentation_tolerance(
                             lambda: mean_face_edge_length(master_faces, coords, nid_to_idx)),
@@ -1504,18 +1596,35 @@ class ContactPair:
                                            else float(k_hard_for_augmented)),
                         formulation=form,
                         mortar_type=m_type,
+                        thickness=_resolve_2d_uniform_thickness(slave_faces, mesh, model=model, sys=sys_obj),
                         name=self.name,
                     )
                 else:
                     _warn_elastic_slip_unused(f"ContactPair '{self.name}'", prop)
+                    k_nts, law_nts = float(k_hard_for_augmented), law
+                    if penalty_stiffness is None and prop.normal_behavior == "HARD":
+                        # Nodal-spring (area-ignoring) hard/AL stiffness must grow with the
+                        # out-of-plane thickness for CPRESS to stay thickness-independent.
+                        # Explicit penalty_stiffness is never scaled here.
+                        t_nts = _resolve_2d_nts_auto_thickness_scale(
+                            self.slave, mesh, model=model, sys=sys_obj)
+                        if t_nts != 1.0:
+                            k_nts = float(k_hard_for_augmented) * t_nts
+                            if prop.penalty_form == "NONLINEAR":
+                                law_nts = NonlinearPenaltyLaw(
+                                    k_i=k_i * t_nts, k_f=k_f * t_nts, e=e, d=d,
+                                    c0=prop.clearance_at_zero_pressure)
+                            else:
+                                law_nts = HardLaw(k_contact=k_nts,
+                                                  c0=prop.clearance_at_zero_pressure)
                     return spec2.load()(
                         slave_node_ids=slave_node_ids,
                         master_segments=master_faces,
                         nid_to_idx=nid_to_idx,
                         coords=coords,
 
-                        penalty_stiffness=float(k_hard_for_augmented),
-                        law=law,
+                        penalty_stiffness=k_nts,
+                        law=law_nts,
                         augmented_lagrange=(enforcement == "AUGMENTED_LAGRANGE"),
                         chatter_stabilization=bool(chatter_stabilization),
                         hysteresis_band=float(hysteresis_band),
@@ -1631,17 +1740,31 @@ class ContactPair:
                 elif sys_obj is not None and hasattr(sys_obj, "global_nsets") and str(ref_n) in sys_obj.global_nsets:
                     ref_idx = int(sys_obj.global_nsets[str(ref_n)][0])
 
+            k_rigid, law_rigid = float(k_hard_for_augmented), law
+            if penalty_stiffness is None and prop.normal_behavior == "HARD":
+                # Same nodal-spring thickness scaling as the 2D deformable NTS branch above.
+                t_rigid = _resolve_2d_nts_auto_thickness_scale(
+                    self.slave, mesh, model=model, sys=sys_obj)
+                if t_rigid != 1.0:
+                    k_rigid = float(k_hard_for_augmented) * t_rigid
+                    if prop.penalty_form == "NONLINEAR":
+                        law_rigid = NonlinearPenaltyLaw(
+                            k_i=k_i * t_rigid, k_f=k_f * t_rigid, e=e, d=d,
+                            c0=prop.clearance_at_zero_pressure)
+                    else:
+                        law_rigid = HardLaw(k_contact=k_rigid,
+                                            c0=prop.clearance_at_zero_pressure)
             return spec_r.load()(
                 slave_node_ids=slave_node_ids,
                 rigid_line_point=m_pt,
                 rigid_line_normal=m_n,
                 nid_to_idx=nid_to_idx,
                 coords=coords,
-                penalty_stiffness=float(k_hard_for_augmented),
+                penalty_stiffness=k_rigid,
                 strain_free_adjust=self.adjust,
                 stabilization_coefficient=float(stabilization_coefficient),
                 augmented_lagrange=(enforcement == "AUGMENTED_LAGRANGE"),
-                law=law,
+                law=law_rigid,
                 chatter_stabilization=bool(chatter_stabilization),
                 hysteresis_band=float(hysteresis_band),
                 friction_coefficient=float(mu),

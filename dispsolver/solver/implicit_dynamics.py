@@ -143,6 +143,11 @@ def lumped_mass(solver: Any, dim: int) -> np.ndarray:
                     f"element {getattr(elem, 'id', e_idx)} type {elem.elem_type}: no lumped mass in the {dim}D "
                     f"dynamic solver (solid continuum elements only); a dynamic step cannot run it")
             w = lumped_mass_weights(coords[idx], et) * float(solver.elem_density[e_idx])
+            if dim == 2:
+                # A14: 2D lumped weights are per unit out-of-plane thickness.
+                _tarr = getattr(solver, "_elem_thickness", None)
+                if _tarr is not None:
+                    w = w * float(_tarr[e_idx])
             dm = getattr(solver, "dof_map", None)
             for d in range(dim):
                 gdofs = dm.transl_dofs[idx, d] if dm is not None else (dim * idx + d)

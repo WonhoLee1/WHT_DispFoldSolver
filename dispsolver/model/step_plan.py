@@ -217,10 +217,23 @@ class _NodalLoad:
         self.load, self.label, self.nodes, self.dim = load, label, nodes, dim
 
 
+def _face_thickness(mesh: Any, sys: Any, elem: Any, dim: int) -> float:
+    """Out-of-plane thickness of one element's face load (A14). 2D only: face
+    pressure is force per unit thickness on a plane element. CAX (axisymmetric),
+    T2D2 (section area) and COH2D4 keep their own convention (factor 1)."""
+    if dim != 2:
+        return 1.0
+    et = str(getattr(elem, "elem_type", "")).upper()
+    if et.startswith(("CAX", "CGAX")) or et in ("T2D2", "COH2D4"):
+        return 1.0
+    tmap = getattr(mesh, "thickness_by_pid", None) or getattr(sys, "thickness_by_pid", None) or {}
+    return float(tmap.get(getattr(elem, "pid", 0), 1.0))
+
+
 class _PressureLoad:
     """Face pressure: faces = [(node index array of the element, elem_type,
-    face)]. `dofs`/`unit` hold the p = 1 reference forces when the load is
-    not a follower load."""
+    face, thickness)]. `dofs`/`unit` hold the p = 1 reference forces when the
+    load is not a follower load."""
 
     def __init__(self, name: str, load: Any, label: str, faces: list):
         self.name = name
@@ -344,9 +357,11 @@ class StepPlan:
                 continue
             # follower: integrate on X + u
             U = None if u is None else dm.gather_translational(u).reshape(-1, dim)
-            for conn, etype, face in term.faces:
+            for conn, etype, face, t_face in term.faces:
                 Xe = self._coords[conn] + (0.0 if U is None else U[conn])
                 loc, forces = self._face(Xe, etype, face, 1.0, term)
+                if t_face != 1.0:
+                    forces = np.asarray(forces, dtype=np.float64) * t_face
                 nodes = conn[loc]
                 for d in range(dim):
                     gdofs = dm.transl_dofs[nodes, d]
@@ -441,16 +456,32 @@ def _lower_loads(plan: StepPlan, sys: Any, mesh: Any, explicit_density: Optional
         for load_name, load in step.get_active_loads().items():
             is_grav = hasattr(load, "get_acceleration_vector")
             if is_grav or type(load).__name__ == "BodyForce" or hasattr(load, "b1"):
-                if dim == 2:
-                    raise NotImplementedError(f"load {load_name}: body/gravity loads are not implemented "
-                                              f"in the 2D solver")
                 label = _describe(load, f"load {load_name}")
+                if dim == 2:
+                    # A19: plane elements take BX/BY/GRAV (force per unit volume,
+                    # weights are per unit out-of-plane thickness and scaled by t
+                    # below). The out-of-plane (BZ / g3) component has no 2D DOF,
+                    # and axisymmetric elements take GRAV only (ring weights).
+                    z_comp = float(getattr(load, "b3", 0.0) or 0.0) if not is_grav \
+                        else float(getattr(load, "comp3", 0.0) or 0.0)
+                    if z_comp != 0.0:
+                        raise NotImplementedError(f"{label}: out-of-plane body force component "
+                                                  f"is not applicable to 2D elements")
                 elems = _elements_of(sys, mesh, load.region, label, allow_blank_all=is_grav)
                 row_of = {e.id if hasattr(e, "id") else e.eid: r for r, e in enumerate(mesh.elements.values())}
                 node_idx: List[int] = []
                 weights: List[float] = []
                 scale: List[float] = []
                 for e in elems:
+                    if dim == 2:
+                        et_up = str(e.elem_type).upper()
+                        if et_up.startswith(("CAX", "CGAX")) and not is_grav:
+                            raise NotImplementedError(f"{label}: BX/BY body force on axisymmetric "
+                                                      f"element {e.id if hasattr(e, 'id') else e.eid} "
+                                                      f"is not implemented (use GRAV; BR/BZ labels are not read)")
+                        if et_up in ("T2D2", "COH2D4") or et_up.startswith("COH"):
+                            raise NotImplementedError(f"{label}: body force on {e.elem_type} "
+                                                      f"is not implemented in the 2D solver")
                     conn = np.array([nid_map[n] for n in e.node_ids], dtype=np.int64)
                     w = body_force_weights(coords[conn], e.elem_type)
                     s = 1.0
@@ -460,6 +491,9 @@ def _lower_loads(plan: StepPlan, sys: Any, mesh: Any, explicit_density: Optional
                         if s <= 0.0:
                             raise ValueError(f"{label}: *DLOAD GRAV on element row {row} whose "
                                              f"material has no *DENSITY")
+                    # A14/A19: plane weights are per unit thickness; CAX weights are
+                    # already ring volumes (factor 1 from _face_thickness).
+                    s *= _face_thickness(mesh, sys, e, dim)
                     node_idx.extend(conn.tolist())
                     weights.extend(np.asarray(w, dtype=np.float64).tolist())
                     scale.extend([s] * len(conn))
@@ -486,20 +520,22 @@ def _lower_loads(plan: StepPlan, sys: Any, mesh: Any, explicit_density: Optional
                     for gid, fid in surf:
                         e = mesh.elements[gid]
                         faces.append((np.array([nid_map[n] for n in e.node_ids], dtype=np.int64),
-                                      e.elem_type, int(fid)))
+                                      e.elem_type, int(fid), _face_thickness(mesh, sys, e, dim)))
                 else:
                     face = _face_number(load, label)
                     for e in _elements_of(sys, mesh, load.region, label):
                         faces.append((np.array([nid_map[n] for n in e.node_ids], dtype=np.int64),
-                                      e.elem_type, face))
+                                      e.elem_type, face, _face_thickness(mesh, sys, e, dim)))
                 if not faces:
                     raise ValueError(f"{label}: region {load.region!r} resolved to no element faces")
                 term = _PressureLoad(load_name, load, label, faces)
                 if not plan.nlgeom:
                     d_all: List[np.ndarray] = []
                     f_all: List[np.ndarray] = []
-                    for conn, etype, face in faces:
+                    for conn, etype, face, t_face in faces:
                         loc, forces = plan._face(coords[conn], etype, face, 1.0, term)
+                        if t_face != 1.0:
+                            forces = np.asarray(forces, dtype=np.float64) * t_face
                         nodes = conn[loc]
                         d_all.append(dof_map.transl_dofs[nodes, :].ravel())
                         f_all.append(np.asarray(forces, dtype=np.float64).ravel())

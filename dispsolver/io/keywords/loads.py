@@ -146,9 +146,10 @@ class DLoad(Keyword):
             if mag is None:                    # blank / omitted numeric item: zero (Input Syntax Rules)
                 mag = 0.0
             if lt == "GRAV":
-                if len(r.comps) < 3:
+                # Omitted trailing components are zero (Input Syntax Rules); a 2D deck gives two.
+                d = ([c or 0.0 for c in r.comps[:3]] + [0.0, 0.0, 0.0])[:3]
+                if not any(d):
                     raise InputError(f"*DLOAD GRAV on {region!r} at {r.loc}: direction vector missing")
-                d = [c or 0.0 for c in r.comps[:3]]
                 yield GravityRecord(ctx.step, region, (mag * d[0], mag * d[1], mag * d[2]), p.amplitude, loc=r.loc)
             elif lt in ("BX", "BY", "BZ"):
                 b = {"BX": (mag, 0.0, 0.0), "BY": (0.0, mag, 0.0), "BZ": (0.0, 0.0, mag)}[lt]

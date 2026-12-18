@@ -288,6 +288,14 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         from dispsolver.model.element_catalog import ElementCatalog, material_refusal
         from dispsolver.material3d.numba_materials import is_hyperelastic_material
         elem_kernel_indices: Dict[int, List[int]] = {}
+        # Out-of-plane thickness per element (A14): from the deck's *SOLID SECTION
+        # data line via mesh.thickness_by_pid (assembly). Kernels integrate per unit
+        # thickness; the group carries one thickness and f/K are scaled by it in
+        # _assemble_physical. Excluded: CAX (axisymmetric), T2D2 (section area),
+        # COH2D4 (already reads props[9]).
+        _tmap = getattr(self.mesh, "thickness_by_pid", None) or {}
+        _NO_THICK_KERNELS = {15, 16, 17, 18, 19}
+        self._elem_thickness = np.ones(len(elements_list), dtype=np.float64)
         failures: Dict[str, str] = {}
         subst: Dict[str, str] = {}
         for idx, elem in enumerate(elements_list):
@@ -331,7 +339,14 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 continue
             if notes:
                 subst[et] = "; ".join(notes)
-            elem_kernel_indices.setdefault((k, len(elem.node_ids)), []).append(idx)
+            t_e = 1.0 if k in _NO_THICK_KERNELS else float(_tmap.get(pid, 1.0))
+            self._elem_thickness[idx] = t_e
+            if k == 19 and pid in _tmap:
+                # COH2D4 kernel reads its out-of-plane thickness from props[9]
+                # (coh2d4_numba); the deck *SOLID/*COHESIVE SECTION thickness must
+                # reach it there (it never came from the material dict alone).
+                self.elem_props[idx, 9] = float(_tmap[pid])
+            elem_kernel_indices.setdefault((k, len(elem.node_ids), t_e), []).append(idx)
 
         if failures:
             raise NotImplementedError("; ".join(failures.values()))
@@ -350,7 +365,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         self._lumped_mass_cache = None          # regrouped: the lumped mass follows the kernels' nodes
         self.elem_conn_groups = {}
         for g_key, indices in self.elem_kernel_groups.items():
-            k_val, n_nodes_val = g_key
+            k_val, n_nodes_val = g_key[0], g_key[1]
             n_use = min(n_nodes_val, _KERNELS[2][k_val].nodes)   # kernel consumes its own node count
             self.elem_conn_groups[g_key] = np.array(
                 [[nid_map[nid] for nid in elements_list[i].node_ids[:n_use]] for i in indices],
@@ -512,6 +527,9 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                     coords_e = node_coords[conn_e]
                     f_th_e = np.zeros(8, dtype=np.float64)
                     compute_element_thermal_force_2d(coords_e, alpha, delta_T, E_val, nu_val, f_th_e)
+                    # A14: the thermal force integral is over the element volume
+                    # (area x out-of-plane thickness); the kernel helper is per unit t.
+                    f_th_e *= float(getattr(self, "_elem_thickness", np.ones(len(elements_list)))[e])
                     for a in range(4):
                         nid_idx = conn_e[a]
                         dx_dof = self.dof_map.transl_dofs[nid_idx, 0]
@@ -685,6 +703,15 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                     np.ascontiguousarray(node_coords_all[:, :2], dtype=np.float64),
                     np.ascontiguousarray(sub_conn, dtype=np.int64),
                     np.ascontiguousarray(self.elem_stress_init[elem_indices], dtype=np.float64))
+
+            # Out-of-plane thickness (A14): kernels are per unit thickness, so scale
+            # force and tangent by the group thickness (initial-stress force above
+            # included). Stress/strain/SDV fields are intensive and unchanged.
+            # Skipped at t == 1 so existing results stay bit-identical.
+            t_g = float(g_key[2]) if isinstance(g_key, tuple) and len(g_key) > 2 else 1.0
+            if t_g != 1.0:
+                f_sub = np.asarray(f_sub, dtype=np.float64) * t_g
+                K_sub = np.asarray(K_sub, dtype=np.float64) * t_g
 
             if cr_cs is not None:
                 from dispsolver.element2d.cr_generic_2d import corotational_to_global_2d
@@ -1295,7 +1322,16 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
     def _lower_step(self, step: Any, sys: Optional[Any], total_time: Optional[float] = None):
         """The step's BCs and loads, resolved once (dispsolver.model.step_plan)."""
         from dispsolver.model.step_plan import lower_step
-        return lower_step(step, sys, self.mesh, 2, self.nlgeom, total_time=total_time)
+        return lower_step(step, sys, self.mesh, 2, self.nlgeom, total_time=total_time,
+                          explicit_density=self._explicit_density)
+
+    def _explicit_density(self, row: int) -> float:
+        """Density the deck gives element `row` (0.0 when its material has none)
+        -- mirrors DynamicSolver3D._explicit_density for *DLOAD GRAV."""
+        from dispsolver.solver.implicit_dynamics import material_density
+        elem = list(self.mesh.elements.values())[row]
+        mat = self.materials.get(getattr(elem, "pid", 0)) if isinstance(getattr(self, "materials", None), dict) else None
+        return float(material_density(mat))
 
     def _apply_plan_bcs(self, plan: Any, t: float) -> None:
         """Replace the Dirichlet set by the plan's prescribed DOFs at time t."""

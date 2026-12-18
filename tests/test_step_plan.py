@@ -200,9 +200,12 @@ def test_unknown_amplitude_and_region_raise_with_location():
         _plan(deck2("*DLOAD\nNOPE, P3, 1.\n"), 2, False)
 
 
-def test_2d_body_load_still_refused():
-    with pytest.raises(NotImplementedError):
-        _plan(deck2("*DLOAD\nE1, BX, 1.\n"), 2, False)
+def test_2d_body_load_runs():
+    # A19: 2D body forces are implemented (BX here: unit element E1, area 1,
+    # t=1 in deck2, BX=1 -> total Fx = 1 at the end of the STATIC ramp).
+    _solver, plan = _plan(deck2("*DLOAD\nE1, BX, 1.\n"), 2, False)
+    f = plan.f_ext(1.0, np.zeros(plan.num_dofs))
+    assert float(f[0::2].sum()) == pytest.approx(1.0, rel=1e-12)
 
 
 # -------------------------------------------------- follower vs reference

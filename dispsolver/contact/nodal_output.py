@@ -73,6 +73,35 @@ def _by_size(faces: Sequence[Sequence[int]], nid_to_idx: Dict[int, int]):
     return [np.array(g, dtype=np.int64) for g in groups.values()]
 
 
+def _by_size_with_thickness(faces: Sequence[Sequence[int]], nid_to_idx: Dict[int, int], thickness: Any):
+    """Facets as arrays of node indices plus optional per-facet 2D thickness arrays, grouped by node count."""
+    if isinstance(thickness, (int, float, np.floating, np.integer)):
+        t_val = float(thickness)
+        if not np.isfinite(t_val) or t_val <= 0.0:
+            raise ValueError(f"SlaveArea thickness must be positive, got {thickness!r}")
+        t_list = [t_val] * len(faces)
+    else:
+        t_list = [float(v) for v in thickness]
+        if len(t_list) != len(faces):
+            raise ValueError(f"SlaveArea thickness length ({len(t_list)}) != faces length ({len(faces)})")
+        for v in t_list:
+            if not np.isfinite(v) or v <= 0.0:
+                raise ValueError(f"SlaveArea thickness values must be positive, got {v!r}")
+    groups: Dict[int, list] = {}
+    t_groups: Dict[int, list] = {}
+    for f, tv in zip(faces, t_list):
+        ids = list(dict.fromkeys(f))  # a collapsed quad is a triangle
+        k = len(ids)
+        groups.setdefault(k, []).append([nid_to_idx[n] for n in ids])
+        t_groups.setdefault(k, []).append(tv)
+    out = []
+    for k, g in groups.items():
+        ts = t_groups[k]
+        t_arr = np.array(ts, dtype=np.float64) if (k == 2 and any(abs(v - 1.0) > 1e-15 for v in ts)) else None
+        out.append((np.array(g, dtype=np.int64), t_arr))
+    return out
+
+
 def _moved(coords: np.ndarray, u: np.ndarray) -> np.ndarray:
     x = np.asarray(coords, dtype=float)
     return x + np.asarray(u)[: x.size].reshape(x.shape)
@@ -81,8 +110,17 @@ def _moved(coords: np.ndarray, u: np.ndarray) -> np.ndarray:
 class SlaveArea:
     """Slave surface area attributed to each node."""
 
-    def __init__(self, faces: Sequence[Sequence[int]], nid_to_idx: Dict[int, int], coords: np.ndarray, current: bool):
-        self._groups, self._coords, self._current = _by_size(faces, nid_to_idx), coords, bool(current)
+    def __init__(
+        self,
+        faces: Sequence[Sequence[int]],
+        nid_to_idx: Dict[int, int],
+        coords: np.ndarray,
+        current: bool,
+        thickness: Any = 1.0,
+    ):
+        self._groups_with_t = _by_size_with_thickness(faces, nid_to_idx, thickness)
+        self._groups = [g for g, _ in self._groups_with_t]
+        self._coords, self._current = coords, bool(current)
         self._reference: Optional[np.ndarray] = None  # the constant areas of small sliding, from the first call
 
     def __call__(self, u: np.ndarray) -> np.ndarray:
@@ -91,8 +129,11 @@ class SlaveArea:
             return self._reference
         x = _moved(self._coords, u) if self._current else np.asarray(self._coords, dtype=float)
         area = np.zeros(len(x))
-        for nodes in self._groups:
-            np.add.at(area, nodes, np.linalg.norm(facet_node_areas(nodes, x), axis=2))
+        for nodes, t_arr in self._groups_with_t:
+            nodal_mag = np.linalg.norm(facet_node_areas(nodes, x), axis=2)
+            if t_arr is not None:
+                nodal_mag = nodal_mag * t_arr[:, None]
+            np.add.at(area, nodes, nodal_mag)
         if not self._current:
             area.flags.writeable = False
             self._reference = area
@@ -107,12 +148,15 @@ class SlaveArea:
         if not self._current:
             return grads
         x = _moved(self._coords, u)
-        for nodes in self._groups:
+        for nodes, t_arr in self._groups_with_t:
             k = nodes.shape[1]
             pairs = np.stack([np.repeat(nodes, k, axis=1), np.tile(nodes, (1, k))], axis=2).reshape(-1, 2)
             unique, where = np.unique(pairs, axis=0, return_inverse=True)
             total = np.zeros((len(unique), x.shape[1]))
-            np.add.at(total, where.ravel(), _facet_area_gradients(nodes, x).reshape(-1, x.shape[1]))
+            g_facets = _facet_area_gradients(nodes, x)
+            if t_arr is not None:
+                g_facets = g_facets * t_arr[:, None, None, None]
+            np.add.at(total, where.ravel(), g_facets.reshape(-1, x.shape[1]))
             for (s, v), g in zip(unique.tolist(), total):
                 row = grads.setdefault(s, {})
                 row[v] = row[v] + g if v in row else g
@@ -196,19 +240,24 @@ def from_spring_forces(constraint: Any, u: np.ndarray, node_ids: Sequence[int], 
 
 def from_nodal_force(faces: Sequence[Sequence[int]], closed: Dict[Tuple[int, ...], np.ndarray], nid_to_idx: Dict[int, int],
                      coords: np.ndarray, u: np.ndarray, internal_force: np.ndarray,
-                     sliding: Collection[int] = ()) -> NodalContactOutput:
+                     sliding: Collection[int] = (), thickness: float = 1.0) -> NodalContactOutput:
     """Output, at the nodes of `faces`, of a class that integrates tractions without nodal pressures: the
     assembled (internal) force of each node over the area of its closed facets.  Exact for a uniform pressure.
 
     closed: the facets with a closed contact point, each with the normal of the opposite surface there (it
     points to the facet, so it tells the outward side whatever the node order).  sliding: node numbers whose
     friction is at its limit."""
+    t_val = float(thickness)
+    if not np.isfinite(t_val) or t_val <= 0.0:
+        raise ValueError(f"from_nodal_force thickness must be positive, got {thickness!r}")
     x = _moved(coords, u)
     f = np.asarray(internal_force)[: x.size].reshape(x.shape)
     area = np.zeros_like(x)
     for face, normal in closed.items():
         nodes, = _by_size([face], nid_to_idx)
         a = facet_node_areas(nodes, x)[0]
+        if nodes.shape[1] == 2 and t_val != 1.0:
+            a = a * t_val
         np.add.at(area, nodes[0], -np.sign(a.sum(axis=0) @ normal) * a)
     ids = np.array(sorted({n for face in faces for n in face}), dtype=np.int64)
     idx = np.array([nid_to_idx[n] for n in ids], dtype=np.int64)
