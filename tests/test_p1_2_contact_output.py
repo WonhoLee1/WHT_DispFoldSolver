@@ -79,7 +79,17 @@ def test_surface_classes_report_the_uniform_pressure(kind):
 def test_nodal_force_classes_report_force_per_slave_area(kind, option):
     law = ExponentialSoftLaw(c0=0.02, p0=3.0)
     c, u = _build3d(kind, **{"hard": {}, "augmented": {"augmented_lagrange": True}, "soft": {"law": law}}[option])
-    force = np.full(9, {"hard": K * DEPTH, "soft": law.evaluate(DEPTH)[0]}.get(option))
+    if option == "soft":
+        # Pressure-soft law scales nodal force by tributary area (ctc_normalinteraction.txt 64-71),
+        # so CPRESS recovers uniform p(h) with slave_area and falls back to unit area without it.
+        expected_p = law.evaluate(DEPTH)[0]
+        out = c.nodal_output(u.ravel())
+        np.testing.assert_allclose(out.pressure, expected_p, rtol=1e-9)
+        np.testing.assert_allclose(out.opening, -DEPTH, rtol=1e-9)
+        c.slave_area = None
+        np.testing.assert_allclose(c.nodal_output(u.ravel()).pressure, expected_p, rtol=1e-9)
+        return
+    force = np.full(9, K * DEPTH)
     if option == "augmented":
         c._lam = {n: 0.2 * n for n in range(1, 10)}
         force = K * DEPTH + 0.2 * np.arange(1, 10)

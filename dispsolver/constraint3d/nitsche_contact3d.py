@@ -275,12 +275,18 @@ class NitscheContactConstraint3D:
             })
 
     def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
-        """Contact state per slave node (contact.nodal_output); the opening is not available."""
-        return from_nodal_force(self.slave_faces, self.nid_to_idx, self.coords, u, self.assemble(u)[0])
+        """Contact state per slave node (contact.nodal_output); the opening is not available.  The class has
+        no friction: a closed node has no shear and never counts as sliding."""
+        return from_nodal_force(self.slave_faces, self._closed_faces(u), self.nid_to_idx, self.coords, u,
+                                self.assemble(u)[0])
 
     def get_active_set(self, u: np.ndarray) -> frozenset:
         """Return frozenset of slave node IDs that participate in active penetrating contact."""
-        active_nodes: Set[int] = set()
+        return frozenset(n for face in self._closed_faces(u) for n in face)
+
+    def _closed_faces(self, u: np.ndarray) -> Dict[Tuple[int, ...], np.ndarray]:
+        """Slave faces with a contact point under pressure, each with the master normal there."""
+        closed: Dict[Tuple[int, ...], np.ndarray] = {}
         for pair in self.pairs:
             s_face = pair["slave_face"]
             idx_s = [self.nid_to_idx[nid] for nid in s_face]
@@ -302,10 +308,10 @@ class NitscheContactConstraint3D:
                        if (self.consistency and self._solver is not None) else 0.0)
                 gam = qp.get("gamma", self.gamma)
                 if gam * g_n - (sig if sig is not None else 0.0) > 0.0:
-                    active_nodes.update(s_face)
+                    closed[tuple(s_face)] = n
                     break
 
-        return frozenset(active_nodes)
+        return closed
 
     # ------------------------------------------------------------------
     # Bulk normal stress on the slave side (the Nitsche consistency term)

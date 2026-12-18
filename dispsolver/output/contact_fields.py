@@ -20,8 +20,8 @@ def recover_contact_fields(solver: Any, requested_vars: Sequence[str], dim: int)
     wanted = [v for v in CONTACT_VARIABLES if v in requested_vars]
     if not wanted:
         return {}
-    labels = np.array(list(solver.mesh.nodes.keys()), dtype=np.int32)
     row = solver.mesh.node_id_to_index()
+    labels = np.array(sorted(row, key=row.get), dtype=np.int32)
     n_nodes = len(labels)
     data = {"CPRESS": np.zeros(n_nodes), "COPEN": np.full(n_nodes, np.nan), "CSTATUS": np.zeros(n_nodes),
             "CSHEAR": np.zeros((n_nodes, dim - 1)), "CSLIP": np.full((n_nodes, dim - 1), np.nan)}

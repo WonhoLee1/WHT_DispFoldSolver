@@ -471,13 +471,13 @@ class ContactProperty:
             With `table`, the Abaqus meaning: allowable elastic slip as a fraction of the characteristic
             surface dimension (default 0.005). Without `table`, a scalar friction coefficient.
         absoluteDistance (keyword) : Optional[float]
-            Allowable elastic slip as a length. Both are used by the finite-sliding 3D mortar classes.
+            Allowable elastic slip as a length. Both are used by the finite-sliding mortar classes.
 
         [ABAQUS PARITY & THEORETICAL DIVERGENCE SPECIFICATION]
         In Abaqus/Standard, non-zero friction introduces non-symmetric tangent stiffness
         terms when sliding occurs (|tau| = mu * p), which forces the use of non-symmetric
         solvers (unsymm=YES), doubling memory and solve time.
-        The finite-sliding 3D mortar class uses the exact unsymmetric tangent. In the other
+        The finite-sliding mortar classes use the exact unsymmetric tangent. In the other
         contact classes, stick-slip tangential friction is regularized using a symmetric
         projection tangent:
             K_tt = (mu * p / s_mag) * (T - s_hat (x) s_hat)
@@ -738,7 +738,7 @@ def mortar_penalty_stiffness(owner: str, enforcement: str, prop: Optional["Conta
     linear = soft or (prop.normal_behavior == "HARD" and prop.penalty_form != "NONLINEAR")
     if prop.friction and not friction:
         raise NotImplementedError(f"{owner}: friction with {enforcement} enforcement is implemented for "
-                                  "finite-sliding 3D surface-to-surface contact only")
+                                  "finite-sliding surface-to-surface contact only")
     if not linear or prop.clearance_at_zero_pressure:
         raise NotImplementedError(
             f"{owner}: {enforcement} enforcement supports "
@@ -765,7 +765,7 @@ def mortar_friction(prop: Optional["ContactProperty"]) -> Dict[str, float]:
 
 def _warn_elastic_slip_unused(owner: str, prop: Optional["ContactProperty"]) -> None:
     if prop is not None and prop.friction and (prop.slip_tolerance or prop.elastic_slip):
-        warnings.warn(f"{owner}: SLIP TOLERANCE / ELASTIC SLIP is used by finite-sliding 3D mortar contact only; "
+        warnings.warn(f"{owner}: SLIP TOLERANCE / ELASTIC SLIP is used by finite-sliding mortar contact only; "
                       "this contact class sticks with its own tangential stiffness", UserWarning)
 
 
@@ -1366,6 +1366,24 @@ class ContactPair:
         law: Any
         k_hard_for_augmented = k_ref
 
+        def _soft_auto_area_scale() -> float:
+            s_faces = _resolve_master_faces(self.slave, mesh, model=model, sys=sys_obj)
+            if not s_faces:
+                return 1.0
+            if coords is not None:
+                from dispsolver.contact.nodal_output import SlaveArea
+                sa = SlaveArea(s_faces, nid_to_idx, coords, False)
+                node_areas = sa(np.zeros(coords.size, dtype=np.float64))
+                pos = node_areas[node_areas > 0.0]
+                if len(pos) > 0:
+                    return float(np.mean(pos))
+            dim_s = (
+                int(coords.shape[1])
+                if (coords is not None and getattr(coords, "ndim", 0) == 2 and coords.shape[1] in (2, 3))
+                else 3
+            )
+            return float(max(L_char, 1e-12) ** max(dim_s - 1, 1))
+
         if prop.normal_behavior == "HARD":
             if penalty_stiffness is not None:
                 k_hard = float(penalty_stiffness)
@@ -1393,7 +1411,7 @@ class ContactPair:
                 _warn_if_absolute_and_scale_both_set(prop.softness_scale == 1.0)
                 K_target = float(prop.linear_stiffness)
             else:
-                K_target = prop.softness_scale * k_default_hard
+                K_target = prop.softness_scale * k_default_hard / _soft_auto_area_scale()
             law = LinearSoftLaw(
                 k=K_target * prop.stiffness_scale_factor,
                 c0=prop.clearance_at_zero_pressure,
@@ -1408,7 +1426,7 @@ class ContactPair:
                 p0 = float(prop.exponential_p0)
             else:
                 delta = _resolve_delta()
-                K_target = prop.softness_scale * k_default_hard
+                K_target = prop.softness_scale * k_default_hard / _soft_auto_area_scale()
                 c0 = delta
                 p0 = 0.9 * K_target * delta / np.log(10.0)
             law = ExponentialSoftLaw(c0=c0, p0=p0 * prop.stiffness_scale_factor)
@@ -1422,7 +1440,7 @@ class ContactPair:
                 p_pts = list(prop.tabular_pressure)
             else:
                 delta = _resolve_delta()
-                K_target = prop.softness_scale * k_default_hard
+                K_target = prop.softness_scale * k_default_hard / _soft_auto_area_scale()
                 c0 = delta
                 p0 = 0.9 * K_target * delta / np.log(10.0)
                 sample_law = ExponentialSoftLaw(c0=c0, p0=p0 * prop.stiffness_scale_factor)
@@ -1449,15 +1467,32 @@ class ContactPair:
             elif master_faces and len(master_faces[0]) == 2:
                 is_2d = True
 
-            if surface_to_surface and is_2d and enforcement in ("PENALTY", "AUGMENTED_LAGRANGE"):
-                raise NotImplementedError(
-                    f"ContactPair '{self.name}': surface-to-surface {enforcement} contact is implemented in 3D only")
+            clipped = surface_to_surface and enforcement in ("PENALTY", "AUGMENTED_LAGRANGE")
             if is_2d:
-                spec2 = resolve_contact(2, enforcement, sliding_upper,
+                if clipped and sliding_upper != "FINITE":
+                    raise NotImplementedError(f"ContactPair '{self.name}': small-sliding surface-to-surface "
+                                              f"{enforcement} contact is implemented in 3D only")
+                spec2 = resolve_contact(2, "DUAL_MORTAR" if clipped else enforcement, sliding_upper,
                                         bool(kwargs.get("nlgeom", True)))
                 check_spec_honored(spec2, f"ContactPair '{self.name}'")
+                m_type = "STANDARD" if enforcement == "STANDARD_MORTAR" else "DUAL"
+                if spec2.family == "mortar2d_finite":
+                    slave_faces = _resolve_master_faces(self.slave, mesh, model=model, sys=sys_obj)
+                    return spec2.load()(
+                        slave_segments=slave_faces,
+                        master_segments=master_faces,
+                        nid_to_idx=nid_to_idx,
+                        coords=coords,
+                        penalty_stiffness=_mortar_stiffness(slave_faces, friction=True),
+                        **mortar_friction(prop),
+                        mortar_type=m_type,
+                        name=self.name,
+                        master_interior=_master_face_interior_points(master_faces, mesh),
+                        augmented_lagrange=enforcement == "AUGMENTED_LAGRANGE",
+                        augmentation_tolerance=_augmentation_tolerance(
+                            lambda: mean_face_edge_length(master_faces, coords, nid_to_idx)),
+                    )
                 if spec2.family == "mortar2d":
-                    m_type = "STANDARD" if enforcement == "STANDARD_MORTAR" else "DUAL"
                     form = "nitsche" if enforcement == "NITSCHE" else "dual_mortar"
                     slave_faces = _resolve_master_faces(self.slave, mesh, model=model, sys=sys_obj)
                     return spec2.load()(
@@ -1472,6 +1507,7 @@ class ContactPair:
                         name=self.name,
                     )
                 else:
+                    _warn_elastic_slip_unused(f"ContactPair '{self.name}'", prop)
                     return spec2.load()(
                         slave_node_ids=slave_node_ids,
                         master_segments=master_faces,
@@ -1491,7 +1527,6 @@ class ContactPair:
                             lambda: mean_face_edge_length(master_faces, coords, nid_to_idx)),
                     )
 
-            clipped = surface_to_surface and enforcement in ("PENALTY", "AUGMENTED_LAGRANGE")
             spec3 = resolve_contact(3, "DUAL_MORTAR" if clipped else enforcement, sliding_upper,
                                     bool(kwargs.get("nlgeom", True)))
             check_spec_honored(spec3, f"ContactPair '{self.name}'")
@@ -1936,6 +1971,7 @@ class GeneralContact:
             materials = sys_obj.materials_by_pid
 
         # Default GeneralContact3D with full Nitsche / Pure SPD / Harmonic Scaling
+        _warn_elastic_slip_unused(f"GeneralContact '{self.name}'", prop)
         return gspec.load()(
             faces=faces,
             coords=coords,

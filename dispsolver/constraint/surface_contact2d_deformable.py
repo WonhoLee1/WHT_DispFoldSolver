@@ -22,7 +22,13 @@ from typing import Any, Dict, List, Optional, Tuple, Set
 import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix
 
-from dispsolver.contact.nodal_output import NodalContactOutput, from_spring_forces, tangent_frame
+from dispsolver.contact.nodal_output import (
+    NodalContactOutput,
+    from_spring_forces,
+    nodal_pressure_areas,
+    node_area_value,
+    tangent_frame,
+)
 from dispsolver.constraint3d.augmentation import augment_multipliers, augmentation_violation
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
 
@@ -229,18 +235,20 @@ class DeformableSurfaceContactConstraint2D:
         pairs = {n: self._find_active_pair(u, n, nodal_normals=normals) for n in self.slave_node_ids}
         return {n: -pair[2] for n, pair in pairs.items() if pair is not None}
 
-    def _force(self, nid: int, pen: float) -> Tuple[float, float]:
+    def _force(self, nid: int, pen: float, area: float = 1.0) -> Tuple[float, float]:
         """(normal force, stiffness) of a slave node; (0, 0) when open. Under AL a node frozen by the
         solver's chatter control stays closed until u has followed a multiplier update."""
         if self.augmented_lagrange:
             f = self._lam[nid] + self.k_contact * pen
             frozen = nid in (self.frozen_active_nodes or ())
             return (f, self.k_contact) if f > 0.0 or frozen else (0.0, 0.0)
-        return self.law.evaluate(pen)
+        p, dp = self.law.evaluate(pen)
+        return p * area, dp * area
 
     def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
         """Contact state per slave node that faces a main segment (contact.nodal_output)."""
         normals = self._compute_nodal_normals(u)
+        areas = nodal_pressure_areas(self, u)
         pairs = {n: self._find_active_pair(u, n, nodal_normals=normals) for n in self.slave_node_ids}
         pairs = {n: pair for n, pair in pairs.items() if pair is not None}
         count = len(pairs)
@@ -248,7 +256,8 @@ class DeformableSurfaceContactConstraint2D:
         sliding, shear = np.zeros(count, dtype=bool), np.zeros((count, 1))
         x = u if self._u_inc_start is None else u - self._u_inc_start
         for i, (nid, (m1, m2, gap[i], normal, tangent, xi, _)) in enumerate(pairs.items()):
-            force[i] = self._force(nid, -gap[i])[0]
+            area = node_area_value(areas, self.nid_to_idx[nid])
+            force[i] = self._force(nid, -gap[i], area)[0]
             if self.mu > 0.0 and force[i] > 0.0:
                 s, a, b = (self.nid_to_idx[n] for n in (nid, m1, m2))
                 du = x[2 * s: 2 * s + 2] - (1.0 - xi) * x[2 * a: 2 * a + 2] - xi * x[2 * b: 2 * b + 2]
@@ -284,6 +293,7 @@ class DeformableSurfaceContactConstraint2D:
 
         du = u - self._u_inc_start
         nodal_normals = self._compute_nodal_normals(u)
+        areas = nodal_pressure_areas(self, u)
 
         if self.mu > 0.0:
             for s_nid in self.slave_node_ids:
@@ -292,13 +302,13 @@ class DeformableSurfaceContactConstraint2D:
                     self._elastic_slip[s_nid] = 0.0
                     continue
                 m1_nid, m2_nid, gap, normal, tangent, xi, _ = res
-                f_mag, k_n = self._force(s_nid, -gap)
+                s_idx = self.nid_to_idx[s_nid]
+                area = node_area_value(areas, s_idx)
+                f_mag, k_n = self._force(s_nid, -gap, area)
                 if not (f_mag or k_n):
                     self._elastic_slip[s_nid] = 0.0
                     continue
                 f_mag = max(f_mag, 0.0)
-
-                s_idx = self.nid_to_idx[s_nid]
                 m1_idx = self.nid_to_idx[m1_nid]
                 m2_idx = self.nid_to_idx[m2_nid]
 
@@ -347,6 +357,12 @@ class DeformableSurfaceContactConstraint2D:
         max_pen = 0.0
         total_fn = 0.0
         total_ft = 0.0
+        areas = nodal_pressure_areas(self, u)
+        area_grads = (
+            self.slave_area.area_gradients(u)
+            if (areas is not None and getattr(self.slave_area, "_current", False))
+            else {}
+        )
 
         for s_nid in self.slave_node_ids:
             res = self._find_active_pair(u, s_nid, nodal_normals=nodal_normals)
@@ -355,7 +371,9 @@ class DeformableSurfaceContactConstraint2D:
 
             m1_nid, m2_nid, gap, normal, tangent, xi, _ = res
             penetration = -gap
-            f_mag, k_diag = self._force(s_nid, penetration)
+            s_idx = self.nid_to_idx[s_nid]
+            area = node_area_value(areas, s_idx)
+            f_mag, k_diag = self._force(s_nid, penetration, area)
             if not (f_mag or k_diag):  # zero stiffness with a force: a flat part of a tabular law
                 continue
 
@@ -364,8 +382,6 @@ class DeformableSurfaceContactConstraint2D:
                 max_pen = penetration
 
             total_fn += f_mag
-
-            s_idx = self.nid_to_idx[s_nid]
             m1_idx = self.nid_to_idx[m1_nid]
             m2_idx = self.nid_to_idx[m2_nid]
 
@@ -378,6 +394,8 @@ class DeformableSurfaceContactConstraint2D:
             # Tangential friction
             f_t_2d = np.zeros(2, dtype=np.float64)
             Ktt = np.zeros((2, 2), dtype=np.float64)
+            is_slip = False
+            sgn = 0.0
 
             if self.mu > 0.0:
                 dus = du[2 * s_idx : 2 * s_idx + 2]
@@ -397,6 +415,7 @@ class DeformableSurfaceContactConstraint2D:
                     Ktt = self.k_t * T
                 else:
                     # Slip state: Coulomb limit traction with continuous secant tangent
+                    is_slip = True
                     sgn = 1.0 if s_trial > 0.0 else -1.0
                     ft = f_stick * sgn
                     k_sec = f_stick / max(abs(s_trial), s_crit)
@@ -427,6 +446,17 @@ class DeformableSurfaceContactConstraint2D:
                     rows.extend([dofs_a[0], dofs_a[0], dofs_a[1], dofs_a[1]])
                     cols.extend([dofs_b[0], dofs_b[1], dofs_b[0], dofs_b[1]])
                     data.extend([K_block[0, 0], K_block[0, 1], K_block[1, 0], K_block[1, 1]])
+
+            if area_grads and area > 0.0:
+                p_raw = f_mag / area
+                if p_raw != 0.0:
+                    dir_vec = (normal - self.mu * sgn * tangent) if (is_slip and f_mag > 0.0) else normal
+                    for m_idx, g_vec in area_grads.get(s_idx, {}).items():
+                        for a, idx_a in enumerate(node_indices):
+                            K_area = (-weights[a] * p_raw) * np.outer(dir_vec, g_vec)
+                            rows.extend([2 * idx_a, 2 * idx_a, 2 * idx_a + 1, 2 * idx_a + 1])
+                            cols.extend([2 * m_idx, 2 * m_idx + 1, 2 * m_idx, 2 * m_idx + 1])
+                            data.extend([float(K_area[0, 0]), float(K_area[0, 1]), float(K_area[1, 0]), float(K_area[1, 1])])
 
         if rows:
             K_c = csr_matrix((data, (rows, cols)), shape=(n_dofs, n_dofs))

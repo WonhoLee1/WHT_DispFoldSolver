@@ -46,7 +46,7 @@ def test_catalog_classes_equal_classes_reachable_from_builders():
     for p in paths:
         mod, _, name = p.rpartition(".")
         assert (ROOT / (mod.replace(".", "/") + ".py")).exists(), p
-    assert len(paths) == 9
+    assert len(paths) == 10
 
 
 def test_every_resolved_combination_builds_its_catalog_class():

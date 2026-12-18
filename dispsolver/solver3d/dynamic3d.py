@@ -20,6 +20,7 @@ except ImportError:
     from scipy.sparse.linalg import spsolve as pardiso_spsolve
     HAS_PARDISO = False
 
+from dispsolver.solver.pardiso_manager import is_numerically_symmetric
 try:
     from dispsolver.solver.pardiso_manager import PardisoNonlinearSolver, PARDISO_AVAILABLE as _PARDISO_MGR_AVAILABLE
 except Exception:
@@ -185,10 +186,11 @@ def _volume_shape_integrals(X: np.ndarray, what: str = "body load") -> np.ndarra
 
 # Small-strain kernels co-rotated under NLGEOM (element3d/cr_generic_3d); the
 # list lives in model/element_catalog.KERNELS.
-from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels
+from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels, hyperelastic_rules as _hyperelastic_rules
 from dispsolver.model.element_catalog import KERNELS as _KERNEL_TABLE
 _KERNELS_3D = _KERNEL_TABLE[3]
 _CR_WRAPPED_KERNELS = _cr_wrapped_kernels(3)
+_HYPERELASTIC_RULES = _hyperelastic_rules(3)
 
 
 
@@ -567,26 +569,14 @@ class DynamicSolver3D(EliminationMixin):
         return pardiso_spsolve(K_bc, r_bc)
 
     @staticmethod
-    def _is_symmetric(K) -> bool:
-        """Numerical symmetry test for the mtype="auto" Pardiso path, which
-        otherwise assumes SPD (mtype=2) and factors only the UPPER triangle
-        -- an unsymmetric tangent (e.g. the consistent Coulomb friction
-        block, 18.6% asymmetric on the Hertz roller deck) would be silently
-        replaced by its upper-triangle symmetrization. Scaled by the largest
-        OFF-diagonal entry because apply_boundary_conditions() puts a 1e15
-        penalty on the diagonal of prescribed DOFs."""
-        from scipy.sparse import diags
-        K = K.tocsr()
-        off = K - diags(K.diagonal())
-        scale = abs(off).max() if off.nnz else 0.0
-        if scale == 0.0:
-            return True
-        # bool(): this used to return numpy.bool_, and the Pardiso mtype
-        # resolver tests `is_symmetric is False` -- never true for np.False_,
-        # so every UNSYMMETRIC tangent was sent to the SPD path, failed
-        # Cholesky (error -4) and was silently refactored as symmetric
-        # indefinite (mtype -2) from its upper triangle only.
-        return bool(abs(K - K.T).max() <= 1e-10 * scale)
+    def _is_symmetric(K, tol: float = 1e-10) -> bool:
+        """Numerical symmetry test for the mtype="auto" Pardiso path.
+
+        Delegates to the shared entry-wise diagonal-scaled check in
+        ``dispsolver.solver.pardiso_manager.is_numerically_symmetric`` so that
+        stiff boundary/penalty rows do not mask asymmetry in soft rows.
+        """
+        return is_numerically_symmetric(K, tol=tol)
 
     def close(self):
         """Release the Pardiso solver's native MKL memory (factorization
@@ -726,7 +716,8 @@ class DynamicSolver3D(EliminationMixin):
         # Element type -> kernel: model/element_catalog.py is the only place
         # that decides it (NLGEOM, near-incompressibility and the material
         # only pick among the kernels the catalog lists for the type).
-        from dispsolver.model.element_catalog import ElementCatalog
+        from dispsolver.model.element_catalog import ElementCatalog, material_refusal
+        from dispsolver.material3d.numba_materials import is_hyperelastic_material
         elem_kernel_indices: Dict[int, List[int]] = {}
         failures: Dict[str, str] = {}
         subst: Dict[str, str] = {}
@@ -741,11 +732,16 @@ class DynamicSolver3D(EliminationMixin):
             mt = int(self.elem_mat_types[idx]) if getattr(self, "elem_mat_types", None) is not None else MAT_LINEAR_ELASTIC
             try:
                 k, notes = ElementCatalog.resolve(et, 3, bool(self.nlgeom), nu=nu,
-                                                  linear_elastic=is_linear_elastic(mt))
+                                                  linear_elastic=is_linear_elastic(mt),
+                                                  hyperelastic=is_hyperelastic_material(mt))
             except NotImplementedError as exc:
                 failures.setdefault(et, str(exc))
                 continue
             if k is None:
+                continue
+            why = material_refusal(et, 3, k, mt, bool(self.nlgeom)) if k >= 0 else None
+            if why:
+                failures.setdefault(et, why)
                 continue
             if notes:
                 subst[et] = "; ".join(notes)
@@ -1149,7 +1145,11 @@ class DynamicSolver3D(EliminationMixin):
                             np.ascontiguousarray(sub_conn, dtype=np.int64),
                             np.ascontiguousarray(u_eval, dtype=np.float64))
 
-                    if k == 0:
+                    if k in _HYPERELASTIC_RULES:
+                        from dispsolver.element3d.hyperelastic_eas_numba import assemble_finite_strain_hyperelastic
+                        f_sub, K_sub, err = assemble_finite_strain_hyperelastic(
+                            _HYPERELASTIC_RULES[k], node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt)
+                    elif k == 0:
                         from dispsolver.element3d.c3d8_eas_tl_numba import assemble_mesh_c3d8_eas_tl_numba
                         f_sub, K_sub, err = assemble_mesh_c3d8_eas_tl_numba(
                             node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_stress_init=sub_stress_init

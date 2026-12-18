@@ -64,6 +64,23 @@ except Exception:
     PARDISO_AVAILABLE = False
 
 
+def is_numerically_symmetric(K, tol: float = 1e-10) -> bool:
+    """True when |K_ij - K_ji| <= tol * sqrt(|K_ii K_jj|) for every entry.
+
+    Entry-wise against the diagonal scale -- the scale an equilibrated solve sees -- not
+    against the global max entry: in a model that mixes a rigid plate / penalty diagonal
+    with a soft adhesive, the global max hides the soft rows' asymmetry (ex12, 2026-10-09:
+    F-bar PSA asymmetry ~1e-5 relative to its rows read ~1e-10 globally, so the system went
+    to Cholesky on the upper triangle and the Newton direction was wrong by up to 15%).
+    """
+    K = sps.csr_matrix(K)
+    d = np.sqrt(np.maximum(np.abs(K.diagonal()), 1e-300))
+    D = sps.diags(1.0 / d)
+    A = (D @ K @ D).tocsr()
+    diff = A - A.T
+    return bool((abs(diff).max() if diff.nnz else 0.0) <= tol)
+
+
 def _resolve_mtype(
     mtype_spec: Union[str, int],
     has_lagrange_multipliers: bool = False,

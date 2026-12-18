@@ -393,11 +393,12 @@ def test_solution_control_parameters_are_not_physics_gaps():
         assert not reader.physics_gaps(), (head, reader.physics_gaps())
 
 
-def test_step_amplitude_the_solver_does_not_apply_is_a_gap():
+def test_step_amplitude_is_stored_on_the_step_and_is_not_a_gap():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         reader, _ = _parse_source(deck(head="*STEP, AMPLITUDE=STEP\n*STATIC\n0.1, 1.0\n"), dim=3)
-    assert any("AMPLITUDE=STEP" in g for g in reader.physics_gaps())
+    assert not reader.physics_gaps()
+    assert [s.amplitude for n, s in reader.model.steps.items() if n != "Initial"] == ["STEP"]
 
 
 def test_equation_block_with_several_equations_and_node_sets():

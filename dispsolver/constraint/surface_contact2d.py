@@ -13,7 +13,12 @@ from typing import Any, List, Tuple, Dict, Optional, Set
 import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix
 
-from dispsolver.contact.nodal_output import NodalContactOutput, from_spring_forces
+from dispsolver.contact.nodal_output import (
+    NodalContactOutput,
+    from_spring_forces,
+    nodal_pressure_areas,
+    node_area_value,
+)
 from dispsolver.constraint3d.augmentation import augment_multipliers, augmentation_violation
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
 
@@ -123,19 +128,24 @@ class SurfaceContactConstraint2D:
             out[nid] = -float(np.dot(X0 + u[2 * idx: 2 * idx + 2] - curr_pt, self.normal)) - self.initial_offsets[nid]
         return out
 
-    def _force(self, nid: int, pen: float) -> Tuple[float, float]:
+    def _force(self, nid: int, pen: float, area: float = 1.0) -> Tuple[float, float]:
         """(force, stiffness) of a slave node; (0, 0) when open. A node frozen by the solver's chatter
         control stays closed: a multiplier update alone must not open it before u has followed."""
         if self.augmented_lagrange:
             f = self._lam[nid] + self.penalty_stiffness * pen
             frozen = nid in (self.frozen_active_nodes or ())
             return (f, self.penalty_stiffness) if f > 0.0 or frozen else (0.0, 0.0)
-        return self.law.evaluate(pen)
+        p, dp = self.law.evaluate(pen)
+        return p * area, dp * area
 
     def nodal_output(self, u: np.ndarray) -> NodalContactOutput:
         """Contact state per slave node (contact.nodal_output)."""
         pen = self._penetrations(u)
-        force = np.array([self._force(nid, g)[0] for nid, g in pen.items()])
+        areas = nodal_pressure_areas(self, u)
+        force = np.array([
+            self._force(nid, g, node_area_value(areas, self.nid_to_idx[nid]))[0]
+            for nid, g in pen.items()
+        ])
         return from_spring_forces(self, u, list(pen), force, -np.array(list(pen.values())),
                                   np.zeros(len(pen), dtype=bool), np.zeros((len(pen), 1)))
 
@@ -174,10 +184,17 @@ class SurfaceContactConstraint2D:
         total_normal_force = 0.0
 
         has_ref = (self.ref_idx is not None and (2 * self.ref_idx + 1 < n_dofs))
+        areas = nodal_pressure_areas(self, u)
+        area_grads = (
+            self.slave_area.area_gradients(u)
+            if (areas is not None and getattr(self.slave_area, "_current", False))
+            else {}
+        )
 
         for nid, pen in self._penetrations(u).items():
             idx = self.nid_to_idx[nid]
-            f_mag, k_pen = self._force(nid, pen)
+            area = node_area_value(areas, idx)
+            f_mag, k_pen = self._force(nid, pen, area)
             if f_mag or k_pen:  # zero stiffness with a force: a flat part of a tabular law
                 active_count += 1
                 max_pen = max(max_pen, pen)
@@ -217,6 +234,23 @@ class SurfaceContactConstraint2D:
                             rows.append(2 * self.ref_idx + a)
                             cols.append(2 * idx + b)
                             data.append(-val)
+
+                if area_grads and area > 0.0:
+                    p_raw = f_mag / area
+                    if p_raw != 0.0:
+                        for m_idx, g_vec in area_grads.get(idx, {}).items():
+                            for a in range(2):
+                                n_a = nx if a == 0 else ny
+                                for b in range(2):
+                                    val = -p_raw * n_a * g_vec[b]
+                                    if val != 0.0:
+                                        rows.append(2 * idx + a)
+                                        cols.append(2 * m_idx + b)
+                                        data.append(val)
+                                        if has_ref:
+                                            rows.append(2 * self.ref_idx + a)
+                                            cols.append(2 * m_idx + b)
+                                            data.append(-val)
 
         stats = {
             "active_count": active_count,

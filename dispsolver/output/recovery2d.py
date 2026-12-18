@@ -33,7 +33,7 @@ def recover_2d_fields(
     u = solver.dof_map.gather_translational(solver.u)  # dim * node + d, whatever the global numbering
     elements_list = list(mesh.elements.values())
     n_elems = len(elements_list)
-    node_labels = np.array(list(mesh.nodes.keys()), dtype=np.int32)
+    node_labels = np.array(sorted(nid_to_idx, key=nid_to_idx.get), dtype=np.int32)  # in row order
     elem_labels = np.array([el.id for el in elements_list], dtype=np.int32)
 
     # 1. Nodal Displacement Field 'U' & Coordinates 'COORD'

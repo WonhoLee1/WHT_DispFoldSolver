@@ -74,6 +74,7 @@ def recover_3d_fields(
     mesh = solver.mesh
     n_nodes = len(mesh.nodes)
     nid_to_idx = mesh.node_id_to_index()
+    node_labels = np.array(sorted(nid_to_idx, key=nid_to_idx.get), dtype=np.int32)  # in row order
     u = solver.dof_map.gather_translational(solver.u)  # dim * node + d, whatever the global numbering
     elements_list = list(mesh.elements.values())
     n_elems = len(elements_list)
@@ -81,7 +82,6 @@ def recover_3d_fields(
     # 1. Nodal Displacement Field 'U'
     if "U" in requested_vars or "COORD" in requested_vars:
         u_arr = u.reshape(-1, 3)
-        node_labels = np.array(list(mesh.nodes.keys()), dtype=np.int32)
         if "U" in requested_vars:
             res["U"] = FieldOutput(
                 name="U",
@@ -112,7 +112,6 @@ def recover_3d_fields(
         fixed = list(getattr(solver, "fixed_dofs", ()))
         reaction[fixed] = solver.f_int[fixed]
         rf_arr = solver.dof_map.gather_translational(reaction).reshape(n_nodes, 3)
-        node_labels = np.array(list(mesh.nodes.keys()), dtype=np.int32)
         res["RF"] = FieldOutput(
             name="RF",
             description="Reaction force",
@@ -142,7 +141,6 @@ def recover_3d_fields(
         e_data = np.zeros((n_elems, 6), dtype=np.float64)
         peeq_data = np.zeros(n_elems, dtype=np.float64)
         elem_labels = np.array([el.id for el in elements_list], dtype=np.int32)
-        node_labels = np.array(list(mesh.nodes.keys()), dtype=np.int32)
 
         elem_mat_types = getattr(solver, "elem_mat_types", np.zeros(n_elems, dtype=np.int32))
         elem_props = getattr(solver, "elem_props", np.zeros((n_elems, 10), dtype=np.float64))

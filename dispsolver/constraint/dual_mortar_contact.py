@@ -356,8 +356,8 @@ class DualMortarContactConstraint2D:
         """Contact state per slave node (contact.nodal_output)."""
         self.reproject_deformed(u)
         if self.formulation == "nitsche":
-            return from_nodal_force(self.slave_segments, self.nid_to_idx, np.asarray(self.coords)[:, :2], u,
-                                    self.assemble(u)[0])
+            return from_nodal_force(self.slave_segments, self._closed_segments(u), self.nid_to_idx,
+                                    np.asarray(self.coords)[:, :2], u, self.assemble(u)[0])
         g = self._compute_g_tilde(u)
         p = self._node_pressures(g)
         return NodalContactOutput(
@@ -373,29 +373,31 @@ class DualMortarContactConstraint2D:
             g_tilde = self._compute_g_tilde(u)
             p = self._node_pressures(g_tilde)
             return frozenset(nid for nid, pi in p.items() if pi > 0.0)
-        else:
-            # Nitsche: active if any attached quadrature point penetrates
-            active_nodes: Set[int] = set()
-            for seg in self.segments:
-                s_nodes = self.slave_segments[seg["slave_seg_idx"]]
-                m_nodes = seg["master_seg"]
-                idx_s = [self.nid_to_idx[nid] for nid in s_nodes]
-                idx_m = [self.nid_to_idx[nid] for nid in m_nodes]
-                for qp in seg["quad_points"]:
-                    Ns1, Ns2 = _line2_shape_functions(qp["xi_s"])
-                    Nm1, Nm2 = _line2_shape_functions(qp["xi_m"])
-                    xs = (
-                        Ns1 * (self.coords[idx_s[0], :2] + u[2 * idx_s[0] : 2 * idx_s[0] + 2])
-                        + Ns2 * (self.coords[idx_s[1], :2] + u[2 * idx_s[1] : 2 * idx_s[1] + 2])
-                    )
-                    xm = (
-                        Nm1 * (self.coords[idx_m[0], :2] + u[2 * idx_m[0] : 2 * idx_m[0] + 2])
-                        + Nm2 * (self.coords[idx_m[1], :2] + u[2 * idx_m[1] : 2 * idx_m[1] + 2])
-                    )
-                    if -float(np.dot(xs - xm, qp["n"])) > 0.0:
-                        active_nodes.update(s_nodes)
-                        break
-            return frozenset(active_nodes)
+        return frozenset(n for segment in self._closed_segments(u) for n in segment)
+
+    def _closed_segments(self, u: np.ndarray) -> Dict[Tuple[int, int], np.ndarray]:
+        """Nitsche: slave segments with a penetrating quadrature point, each with the master normal there."""
+        closed: Dict[Tuple[int, int], np.ndarray] = {}
+        for seg in self.segments:
+            s_nodes = self.slave_segments[seg["slave_seg_idx"]]
+            m_nodes = seg["master_seg"]
+            idx_s = [self.nid_to_idx[nid] for nid in s_nodes]
+            idx_m = [self.nid_to_idx[nid] for nid in m_nodes]
+            for qp in seg["quad_points"]:
+                Ns1, Ns2 = _line2_shape_functions(qp["xi_s"])
+                Nm1, Nm2 = _line2_shape_functions(qp["xi_m"])
+                xs = (
+                    Ns1 * (self.coords[idx_s[0], :2] + u[2 * idx_s[0] : 2 * idx_s[0] + 2])
+                    + Ns2 * (self.coords[idx_s[1], :2] + u[2 * idx_s[1] : 2 * idx_s[1] + 2])
+                )
+                xm = (
+                    Nm1 * (self.coords[idx_m[0], :2] + u[2 * idx_m[0] : 2 * idx_m[0] + 2])
+                    + Nm2 * (self.coords[idx_m[1], :2] + u[2 * idx_m[1] : 2 * idx_m[1] + 2])
+                )
+                if -float(np.dot(xs - xm, qp["n"])) > 0.0:
+                    closed[tuple(s_nodes)] = qp["n"]
+                    break
+        return closed
 
     def assemble(
         self, u: np.ndarray

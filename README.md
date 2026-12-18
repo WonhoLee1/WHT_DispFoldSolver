@@ -52,7 +52,7 @@ WHT_DispFoldSolver는 단순한 인터페이스 래퍼가 아닌, **공인 원�
 
 ## 📋 지원하는 표준 입력 데크(*KEYWORD) 전수 분류표 (Supported Standard Keywords)
 
-WHT_DispFoldSolver는 유한요소 표준 입력 데크(`.inp`)의 주요 키워드 카드 **76종**을 자체 렉서 및 파서로 등록·파싱하며, 실제 비선형 유한요소 해석 모델에 1:1 바인딩합니다:
+WHT_DispFoldSolver는 Abaqus Keywords Guide의 키워드 593개 중 **79개**를 등록해 읽습니다. 키워드별 지원 범위, 미지원 매개변수, 미등록 키워드는 코드에서 자동 생성한 [Abaqus 키워드 호환표](docs/abaqus_keyword_support.md)가 기준입니다. 아래 표는 주요 키워드의 요약입니다:
 
 ### 1. 메쉬, 형상 및 모델 토폴로지 (Mesh, Geometry & Scope)
 | 표준 키워드 카드 | 지원 수준 | 설명 및 구현 기능 |
@@ -133,7 +133,7 @@ flowchart TD
     end
 
     subgraph Parser ["2. Lexer, Parser & Model Resolution (dispsolver/io, model)"]
-        LEX["KeywordLexer & Registry\n(76 Standard Keyword Handlers)"]
+        LEX["KeywordLexer & Registry\n(79 Standard Keywords)"]
         RESOLVE["Model & Assembly Resolver\n(Instance Placement, Transforms & Boundary Sets)"]
     end
 
@@ -335,7 +335,7 @@ WHT_DispFoldSolver/
 │   ├── solver2d/                 # 2D 비선형 음해법 솔버 (DynamicSolver2D)
 │   ├── solver3d/                 # 3D 비선형 음해법 솔버 (DynamicSolver3D, oneMKL PARDISO 결합)
 │   ├── mesh/ & mesh2d/ & mesh3d/ # 절점/요소 생성기 및 메쉬 토폴로지 유틸리티
-│   ├── io/                       # 76개 표준 키워드 렉서, 파서 및 입력 진단기
+│   ├── io/                       # 79개 표준 키워드 렉서, 파서 및 입력 진단기
 │   ├── model/                    # 객체지향 Python 모델링 API 클래스 (Model, Step, Assembly)
 │   ├── parallel/                 # 멀티스레드 병렬화 및 oneMKL 스레드 풀 바인딩
 │   └── postprocess/ & export/    # 결과 필드 추출, 실시간 로그 및 VTK/HDF5 익스포터
