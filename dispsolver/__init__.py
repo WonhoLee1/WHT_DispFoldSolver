@@ -26,3 +26,8 @@ try:
         jax.config.update("jax_enable_x64", True)
 except ImportError:
     pass
+
+# Import first, for its effect: it points Numba at the folder named after DISPFOLD_CACHE_VERSION. Numba fixes the
+# folder of a kernel when it is decorated, so a plain @njit(cache=True) decorated earlier would cache in
+# __pycache__ and keep running an old inlined callee after the version is bumped (C3D8 did).
+from . import _jit_cache  # noqa: F401,E402
