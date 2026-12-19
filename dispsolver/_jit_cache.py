@@ -40,10 +40,10 @@ Controls, all read once at import time:
   confirming every machine that will load the cache has an identical CPU
   feature set to the one that built it (e.g. a homogeneous deployment
   fleet), or accept the SIGILL risk knowingly.
-- `DISPFOLD_CACHE_VERSION` (default "v22"). Bump it whenever a function that cache=True wrappers inline is
+- `DISPFOLD_CACHE_VERSION` (default "v23"). Bump it whenever a function that cache=True wrappers inline is
   changed (AGENTS.md section 4.19). "v10" to "v17": material kernels in numba_materials.py and plasticity_hill.py
   (engineering-shear plastic strain, concrete DP, ductile damage) and the single `elastic_moduli` decode of the
-  mixed elements; "v18": those together with the finite-strain hyperelastic kernels; "v20": friction anchors in the general-contact kernel; "v22": C3D10M after the Abaqus formulation and C3D20/tetrahedron materials; "v21": variational tangent
+  mixed elements; "v18": those together with the finite-strain hyperelastic kernels; "v20": friction anchors in the general-contact kernel; "v22": C3D10M after the Abaqus formulation and C3D20/tetrahedron materials; "v23": all bundles together; "v21": variational tangent
   of the 2D co-rotational quads; "v19": initial stress in the element
   frame, C3D8R shear order, and the small-strain CPE4R kernel; "v9" was bumped from "v8" for
   P2-1 Stage A CPE4H hyperelastic TL Q1P0, cr_wrapper_2d bypass, and numba_materials finite-kinematics guard;
@@ -92,7 +92,7 @@ import functools
 
 _CACHE_ENABLED = os.environ.get("DISPFOLD_JIT_CACHE", "1") not in ("0", "false", "False")
 _JAX_CACHE_ENABLED = os.environ.get("DISPFOLD_JAX_CACHE", "0") not in ("0", "false", "False")
-_CACHE_VERSION = os.environ.get("DISPFOLD_CACHE_VERSION", "v22")
+_CACHE_VERSION = os.environ.get("DISPFOLD_CACHE_VERSION", "v23")
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 _CACHE_ROOT = os.path.join(_REPO_ROOT, ".cache")

@@ -419,8 +419,11 @@ class AbaqusSolverConfig:
         lines.append(
             f"  {self.time_incrementation.I_0}, {self.time_incrementation.I_R}, "
             f"{self.time_incrementation.I_P}, {self.time_incrementation.I_C}, "
-            f"{self.time_incrementation.I_L}, {self.time_incrementation.I_G}, "
-            f"{self.time_incrementation.dt_growth_factor}, {self.time_incrementation.dt_cutback_factor}"
+            f"{self.time_incrementation.I_L}, {self.time_incrementation.I_G}"
+        )
+        # second data line: D_f (cutback) is item 1, D_D (growth) is item 7
+        lines.append(
+            f"  {self.time_incrementation.dt_cutback_factor}, , , , , , {self.time_incrementation.dt_growth_factor}"
         )
         lines.append("**")
         lines.append("*CONTROLS, PARAMETERS=FIELD")
@@ -481,14 +484,16 @@ class AbaqusSolverConfig:
                 if idx + 1 < len(lines) and not lines[idx + 1].startswith("*"):
                     idx += 1
                     tokens = [t.strip() for t in lines[idx].split(",")]
-                    if len(tokens) >= 1: cfg.time_incrementation.I_0 = int(tokens[0])
-                    if len(tokens) >= 2: cfg.time_incrementation.I_R = int(tokens[1])
-                    if len(tokens) >= 3: cfg.time_incrementation.I_P = int(tokens[2])
-                    if len(tokens) >= 4: cfg.time_incrementation.I_C = int(tokens[3])
-                    if len(tokens) >= 5: cfg.time_incrementation.I_L = int(tokens[4])
-                    if len(tokens) >= 6: cfg.time_incrementation.I_G = int(tokens[5])
-                    if len(tokens) >= 7: cfg.time_incrementation.dt_growth_factor = float(tokens[6])
-                    if len(tokens) >= 8: cfg.time_incrementation.dt_cutback_factor = float(tokens[7])
+                    for name, tok in zip(("I_0", "I_R", "I_P", "I_C", "I_L", "I_G"), tokens):
+                        if tok:
+                            setattr(cfg.time_incrementation, name, int(tok))
+                if idx + 1 < len(lines) and not lines[idx + 1].startswith("*"):
+                    idx += 1
+                    tokens = [t.strip() for t in lines[idx].split(",")]
+                    if tokens and tokens[0]:
+                        cfg.time_incrementation.dt_cutback_factor = float(tokens[0])
+                    if len(tokens) >= 7 and tokens[6]:
+                        cfg.time_incrementation.dt_growth_factor = float(tokens[6])
             elif upper_line.startswith("*CONTROLS, PARAMETERS=FIELD"):
                 if idx + 1 < len(lines) and not lines[idx + 1].startswith("*"):
                     idx += 1

@@ -26,6 +26,67 @@ if TYPE_CHECKING:
     from dispsolver.io.abaqus_reader import AbaqusInputReader
 
 
+# *CONTROLS, PARAMETERS=TIME INCREMENTATION, data lines of the Keywords Guide: (Abaqus symbol,
+# TimeIncrementationControl attribute, Abaqus default) by line and position. D_f and D_D are held
+# in the attributes this solver has always called D_C (cutback) and D_G (growth).
+_TIME_INCREMENTATION_LINES = (
+    (("I_0", "I_0", 4), ("I_R", "I_R", 8), ("I_P", "I_P", 9), ("I_C", "I_C", 16), ("I_L", "I_L", 10),
+     ("I_G", "I_G", 4), ("I_S", "I_S", 12), ("I_A", "I_A", 5), ("I_J", "I_J", 6), ("I_T", "I_T", 3),
+     ("I_S^c", "I_Sc", 50), ("I_J^c", "I_Jc", 50), ("I_A^c", "I_Ac", 50)),
+    (("D_f", "D_C", 0.25), ("D_C", "D_C_rate", 0.5), ("D_B", "D_B", 0.75), ("D_A", "D_A", 0.85),
+     ("D_S", "D_S", 0.25), ("D_H", "D_H", 0.25), ("D_D", "D_G", 1.5), ("W_G", "W_G", 0.75)),
+    (("D_G", "D_G_accuracy", 0.8), ("D_M", "D_M", 1.5), ("D_M (dynamic)", "D_M_dynamic", 1.25),
+     ("D_M (diffusion)", "D_M_diffusion", 2.0), ("D_L", "D_L", 0.95), ("D_E", "D_E", 0.1),
+     ("D_R", "D_R", 1.0), ("D_F", "D_F", 0.95)),
+    (("D_T", "D_T", (1.0, 1.25)),),
+)
+_TIME_INCREMENTATION_APPLIED = frozenset({"I_P", "I_Ac"})
+
+# What the deck solve does instead. These numbers must match DynamicSolver2D.solve and
+# DynamicSolver3D.execute_step (with AdaptiveDtController).
+_FIXED_INCREMENT_RULE = {
+    2: "after an increment with <= 4 iterations dt x 1.5, with >= 10 iterations dt x 0.85; a failed "
+       "increment is retried with dt x 0.5; 50 equilibrium iterations per increment; no limit on "
+       "attempts (the step stops when dt falls below the minimum of *STATIC/*DYNAMIC)",
+    3: "after an increment that needed no more than the target iterations (16 with contact, 8 without) "
+       "dt x min(target/iterations, 1.5), otherwise dt unchanged; a failed increment is retried with "
+       "dt x 0.5; 80 (with contact) or 50 equilibrium iterations per increment; no limit on attempts "
+       "(the step stops when dt reaches the minimum of *STATIC/*DYNAMIC)",
+}
+
+
+def report_unapplied_controls(reader: AbaqusInputReader) -> None:
+    """One warning per deck, after parsing, for every control value that was stored but not used."""
+    entries = getattr(reader, "unapplied_controls", None)
+    if not entries:
+        return
+    items = ", ".join(dict.fromkeys(entry for entry, _ in entries))
+    reader.report("warning", "unsupported-feature",
+                  f"*CONTROLS, PARAMETERS=TIME INCREMENTATION: {items}. This program does not use these "
+                  f"values; it computes with a fixed rule instead: {_FIXED_INCREMENT_RULE[reader.dim]}. "
+                  "Only I_P and I_A^c are taken from the deck.", entries[0][1])
+
+
+def _read_time_incrementation(reader: AbaqusInputReader, block: AbaqusKeywordBlock, ctrl: Any) -> None:
+    """Store every data item at its documented position and report the ones the solve ignores."""
+    discontinuous = str(block.params.get("analysis", "DEFAULT")).strip().upper() == "DISCONTINUOUS"
+    # positions are per line: a trailing comma does not continue a line here
+    for line, items in zip(block.data_lines, _TIME_INCREMENTATION_LINES):
+        for text, (symbol, attr, default) in zip(line.split(","), items):
+            if not text.strip():
+                continue
+            value = float(text)
+            if isinstance(getattr(ctrl.time_incrementation, attr), int):
+                value = int(value)
+            if discontinuous and attr in ("I_0", "I_R"):    # ANALYSIS=DISCONTINUOUS overrides them
+                continue
+            setattr(ctrl.time_incrementation, attr, value)
+            defaults = default if isinstance(default, tuple) else (default,)
+            if attr not in _TIME_INCREMENTATION_APPLIED and value not in defaults:
+                wanted = " or ".join(f"{d:g}" for d in defaults)
+                reader.unapplied_controls.append((f"{symbol}={value:g} (Abaqus default {wanted})", block))
+
+
 @GLOBAL_KEYWORD_REGISTRY.register(
     "CONTROLS",
     valid_contexts={KeywordContext.GLOBAL, KeywordContext.STEP},
@@ -57,7 +118,7 @@ if TYPE_CHECKING:
             control=True,
         ),
     },
-    rows=RowSpec(min_columns=0, max_columns=8),
+    rows=RowSpec(min_columns=0, max_columns=13),
     description="Specify solution control parameters and convergence criteria",
 )
 def _handle_controls(reader: AbaqusInputReader, block: AbaqusKeywordBlock) -> None:
@@ -107,29 +168,12 @@ def _handle_controls(reader: AbaqusInputReader, block: AbaqusKeywordBlock) -> No
 
     # 5. Parse data lines according to PARAMETERS type
     param_type = str(block.params.get("parameters", "TIME INCREMENTATION")).strip().upper()
+    if param_type == "TIME INCREMENTATION":
+        _read_time_incrementation(reader, block, ctrl)
+        return
     rows = _parse_data_rows(block.data_lines, dtype=float, default=None)
 
-    if param_type == "TIME INCREMENTATION" and rows:
-        row0 = rows[0]
-        t = ctrl.time_incrementation
-        if len(row0) > 0 and row0[0] is not None:
-            t.I_0 = int(row0[0])
-        if len(row0) > 1 and row0[1] is not None:
-            t.I_R = int(row0[1])
-        if len(row0) > 2 and row0[2] is not None:
-            t.I_P = int(row0[2])
-        if len(row0) > 3 and row0[3] is not None:
-            t.I_C = int(row0[3])
-        if len(row0) > 4 and row0[4] is not None:
-            t.I_L = int(row0[4])
-        if len(row0) > 5 and row0[5] is not None:
-            t.I_G = int(row0[5])
-        if len(row0) > 6 and row0[6] is not None:
-            t.D_G = float(row0[6])
-        if len(row0) > 7 and row0[7] is not None:
-            t.D_C = float(row0[7])
-
-    elif param_type == "FIELD" and rows:
+    if param_type == "FIELD" and rows:
         row0 = rows[0]
         f = ctrl.field
         if len(row0) > 0 and row0[0] is not None:

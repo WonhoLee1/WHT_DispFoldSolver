@@ -207,6 +207,8 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
     # then returns the dynamic effective system to the (single) Newton loop
     _dyn_ctx = None
     _stab_ctx = None
+    # I_A^c, augmentations per increment of the deck path (solve() reads *CONTROLS, TIME INCREMENTATION)
+    _max_augmentations = 50
 
     def __init__(
         self,
@@ -1758,6 +1760,10 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
             if hasattr(c, "frozen_active_nodes"):
                 c.frozen_active_nodes = None
 
+    def _frozen_sets(self) -> list:
+        """The frozen contact sets: part of the contact law an iterate is assembled with."""
+        return [getattr(c, "frozen_active_nodes", None) for c in self.constraints]
+
     @staticmethod
     def _node_ids_of(active_set) -> set:
         ids = set()
@@ -1916,6 +1922,39 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
 
         return correction_ok(c_tol) and equilibrium_ok(r_tol)
 
+    def _correction_state(self, u_k: np.ndarray, u_next: np.ndarray, bc_err: float, iter_count: int,
+                          f_ext: np.ndarray, free_dof_mask: np.ndarray, dt: float, sdi: Dict[str, Any],
+                          check_multipliers: bool = True) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        """(state the correction branch accepts, iterate to continue from); either may be None.
+
+        `_converged_by_correction` judged du with the residual of u_k, the iterate du was computed from.
+        u_k + du is accepted only if it balances too (Abaqus tests the residual after the update): under
+        stiff contact a correction within tolerance can leave a force of the size of the load. Else u_k,
+        whose residual the criterion measured, is the solution if its prescribed DOFs are in place (they are
+        not after a partial line-search step). Else the iteration goes on from u_k + du, the whole Newton
+        step: a line search measured against the residual of u_k, already within tolerance, finds no
+        reduction and would cut the increment back. With a frozen contact set the usual step is taken."""
+        controls = getattr(self, "solution_controls", None)
+        if getattr(controls, "convergence_check", "STRICT") in ("RELAXED", "CONCEPT DESIGN"):
+            ok = self._freeze_lift_ok(u_next, f_ext, free_dof_mask, dt, sdi, resid_tol=self._CORR_RESID_TOL,
+                                      check_multipliers=check_multipliers)
+            return (u_next if ok else None), None      # the user asked for the correction test alone
+        r_tol = self._CORR_RESID_TOL
+        if controls is not None:
+            r_tol = controls.get_effective_tolerances(cutback_count=getattr(self, "cutback_count", 0),
+                                                      iter_count=iter_count, is_stalling=iter_count >= 6)[2]
+        was_frozen = any(f is not None for f in self._frozen_sets())
+        u_go = None
+        for u in (u_next, u_k) if bc_err < 1e-5 else (u_next,):
+            frozen = any(f is not None for f in self._frozen_sets())
+            if self._freeze_lift_ok(u, f_ext, free_dof_mask, dt, sdi, verify=True,
+                                    resid_tol=self._CORR_RESID_TOL if frozen else r_tol,
+                                    check_multipliers=check_multipliers):
+                return u, None
+            if u is u_next and not was_frozen and self.last_assembly_error == 0:
+                u_go = u_next
+        return None, u_go
+
     def _converged_on_exhaustion(self, is_sdi: bool, bc_err: float, r_norm: float, q: float, *,
                                  residual: np.ndarray, f_int: np.ndarray, f_ext: np.ndarray,
                                  free_dof_mask: np.ndarray) -> bool:
@@ -1924,18 +1963,42 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         return not is_sdi and bc_err < 1e-5 and self._equilibrium_ok(
             r_norm, q, residual, f_int, f_ext, free_dof_mask, self._residual_tol())
 
-    def _update_contact_state(self, u: np.ndarray, omega: float) -> np.ndarray:
+    def _update_contact_state(self, u: np.ndarray, omega: float,
+                              update_multipliers: bool = True) -> np.ndarray:
         """Multipliers and chatter gates at an iterate the Newton loop moved to. Returns the iterate with
-        eliminated DOFs (*RIGID BODY) at their exact values: contact reads positions from it directly."""
+        eliminated DOFs (*RIGID BODY) at their exact values: contact reads positions from it directly.
+
+        `update_multipliers=False` is the deck (.inp) path's scheme
+        (opencode_a3_al.md §5, t12-approved): the Uzawa update happens only
+        at a converged equilibrium (Abaqus's documented AL sequence), so a non-equilibrated iterate's
+        transient penetration is no longer absorbed by the multiplier --
+        measured on the capstan deck: per-iterate updates made lambda
+        chatter 0 <-> 3.5e4 (k*g of a node at the tolerance edge), the
+        friction limit exploded with it, and the step aborted after 20
+        cutbacks."""
         u = self._enforce_elimination(u)
-        for c in self.constraints:
-            if getattr(c, "augmented_lagrange", False):
-                c.update_augmented_multipliers(constraint_u(self.dof_map, c, u), omega=omega)
+        if update_multipliers:
+            for c in self.constraints:
+                if getattr(c, "augmented_lagrange", False):
+                    c.update_augmented_multipliers(constraint_u(self.dof_map, c, u), omega=omega)
         self._update_contact_chatter_state(u)
         return u
 
+    def _augmentation_due(self, u: np.ndarray) -> bool:
+        """True while an augmented-Lagrange multiplier violation at `u` exceeds the penetration tolerance."""
+        u = self._enforce_elimination(u)
+        return max_violation(self.constraints, self.dof_map.gather_translational(u)) > 1.0
+
+    def _augment(self, u: np.ndarray) -> None:
+        """One Uzawa update at a converged iterate of the deck path."""
+        u = self._enforce_elimination(u)
+        for c in self.constraints:
+            if getattr(c, "augmented_lagrange", False) and hasattr(c, "update_augmented_multipliers"):
+                c.update_augmented_multipliers(constraint_u(self.dof_map, c, u), omega=1.0)
+
     def _freeze_lift_ok(self, u: np.ndarray, f_ext: np.ndarray, free_dof_mask: np.ndarray,
-                        dt: float, sdi: Dict[str, Any], resid_tol: Optional[float] = None) -> bool:
+                        dt: float, sdi: Dict[str, Any], resid_tol: Optional[float] = None,
+                        check_multipliers: bool = True, verify: bool = False) -> bool:
         """Gate in front of every acceptance, in both Newton loops.
 
         Augmented Lagrangian: equilibrium alone is not the solution while the
@@ -1943,22 +2006,29 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         k_s/(k_s + k)), so an iterate whose multiplier violation exceeds the
         penetration tolerance is refused and the iteration goes on.
 
+        `check_multipliers=False` is for the deck path's converged iterates:
+        there a violation is not refused but augmented (`_augment`), and the
+        same increment goes on iterating.
+
         Frozen contact set: a frozen set is a
         numerical device (bilateral pairs, labels pinned) -- the answer must
         satisfy the real one-sided law. With no freeze active this is a
-        no-op returning True. Otherwise the freeze is lifted, the state
+        no-op returning True unless `verify` asks for the residual of a state
+        nobody assembled yet. Otherwise the freeze is lifted, the state
         re-assembled, and the iterate accepted only if the true residual
         still meets the branch's tolerance (`resid_tol` * q, default the
         residual-branch rule). If not, the freeze STAYS lifted and the SDI
         counters restart, so iteration continues on the real law (and ends
         in a cutback if it cannot converge) -- never a silent accept."""
         u = self._enforce_elimination(u)
-        if max_violation(self.constraints, self.dof_map.gather_translational(u)) > 1.0:
+        if check_multipliers and max_violation(self.constraints, self.dof_map.gather_translational(u)) > 1.0:
             return False
-        if not any(getattr(c, "frozen_active_nodes", None) is not None for c in self.constraints):
+        if not verify and not any(f is not None for f in self._frozen_sets()):
             return True
         self._clear_contact_freeze()
         _, f_free = self.assemble_system(u, dt=dt)
+        if self.last_assembly_error > 0:
+            return False
         residual = f_ext - f_free
         r = float(np.linalg.norm(residual[free_dof_mask]))
         q = self._force_scale(f_free, f_ext, free_dof_mask)
@@ -2214,13 +2284,19 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
             r_free = residual[free_dof_mask]
             r_norm = float(np.linalg.norm(r_free))
 
-            # Apply BCs for linear system solve
-            K_bc, r_bc = self.apply_boundary_conditions(K_g, residual, u_k)
-
             # Severe-discontinuity-iteration (SDI) check
+            frozen = self._frozen_sets()
             current_active_set = self._contact_full_state(u_k)
             is_sdi = self._sdi_update(sdi, current_active_set, u_k, freeze_window=2)
+            if self._frozen_sets() != frozen:
+                # frozen just now: K, the residual and the line search must see one contact law
+                K_g, f_int = self.assemble_system(u_k, dt=dt)
+                residual = f_ext - f_int
+                r_norm = float(np.linalg.norm(residual[free_dof_mask]))
             q = self._force_scale(f_int, f_ext, free_dof_mask)
+
+            # Apply BCs for linear system solve
+            K_bc, r_bc = self.apply_boundary_conditions(K_g, residual, u_k)
             if getattr(self, "debug_sdi", False):
                 print(f"[SDI] raw_iter={raw_iter} equil_iters={sdi['equil_iters']} is_sdi={is_sdi} "
                       f"n_active={len(current_active_set)} r_norm={r_norm:.4g} r/q={r_norm / max(q, 1e-300):.4g}", flush=True)
@@ -2244,12 +2320,16 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
             bc_err_next = max([abs(target_val - u_next[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
             du_free_max = float(np.max(np.abs(du[free_dof_mask]))) if np.any(free_dof_mask) else 0.0
             du_inc_max = float(np.max(np.abs(u_next - u_start)))
-            if (self._converged_by_correction(iter_count, is_sdi, bc_err_next, du_free_max, du_inc_max, r_norm, q,
-                                              du=du, u_inc=u_next - u_start,
-                                              residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
-                    and self._freeze_lift_ok(u_next, f_ext, free_dof_mask, dt, sdi, resid_tol=self._CORR_RESID_TOL)):
-                self._accept_increment(u_next, "correction", f_ext, iter_count, dt, reset_tuner=True)
-                return True, iter_count
+            if self._converged_by_correction(iter_count, is_sdi, bc_err_next, du_free_max, du_inc_max, r_norm, q,
+                                             du=du, u_inc=u_next - u_start,
+                                             residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask):
+                u_ok, u_go = self._correction_state(u_k, u_next, bc_err, iter_count, f_ext, free_dof_mask, dt, sdi)
+                if u_ok is not None:
+                    self._accept_increment(u_ok, "correction", f_ext, iter_count, dt, reset_tuner=True)
+                    return True, iter_count
+                if u_go is not None:
+                    u_k = self._update_contact_state(u_go, augment_relaxation)
+                    continue
 
             # Displacement correction limiter: prevent artificial element inversion during contact release/SDI shock
             du_free_max = float(np.max(np.abs(du[free_dof_mask]))) if np.any(free_dof_mask) else 0.0
@@ -2310,7 +2390,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         self.u = u_k
         if (self._converged_on_exhaustion(is_sdi, bc_err, r_norm, q,
                                           residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
-                and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi)):
+                and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi, verify=True)):
             self._accept_increment(u_k, "fallthrough", f_ext, raw_iter, dt, reset_tuner=True)
             return True, raw_iter
 
@@ -2603,6 +2683,11 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         prev_r_norm = float("inf")
         is_sdi = False
         self._last_n_sdi = 0
+        # Augmented Lagrange (Abaqus sequence, Interaction Guide "Augmented Lagrange Method"):
+        # converge, update the multipliers if the penetration tolerance is violated, iterate the
+        # SAME increment again. Nothing is committed in between (history, friction anchors, the
+        # increment start of *STABILIZE / *DYNAMIC); after I_A^c updates the increment is cut back.
+        n_aug, series_start, just_augmented = 0, 0, False
 
         while sdi["equil_iters"] < max_iters and raw_iter < max_raw_iters:
             raw_iter += 1
@@ -2616,7 +2701,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
             r_free = residual[free_dof_mask]
             r_norm = float(np.linalg.norm(r_free))
 
-            if iter_count > 16 and r_norm >= prev_r_norm * 0.999 and not is_sdi:
+            if iter_count - series_start > 16 and r_norm >= prev_r_norm * 0.999 and not is_sdi:
                 consecutive_r_growth += 1
                 if consecutive_r_growth >= 6:
                     # Abaqus standard: Cutback on persistent residual stagnation
@@ -2633,39 +2718,67 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                     if act == ControlAction.ABORT_STEP:
                         return False, iter_count
 
-            K_bc, r_bc = self.apply_boundary_conditions(K_g, residual, u_k)
-
+            frozen = self._frozen_sets()
             current_active_set = self._contact_full_state(u_k)
             is_sdi = self._sdi_update(sdi, current_active_set, u_k, freeze_window=2)
+            if self._frozen_sets() != frozen:
+                # frozen just now: K, the residual and the line search must see one contact law
+                K_g, f_int = self.assemble_system(u_k, dt=dt)
+                residual = f_ext - f_int
+                r_free = residual[free_dof_mask]
+                r_norm = float(np.linalg.norm(r_free))
+            K_bc, r_bc = self.apply_boundary_conditions(K_g, residual, u_k)
             if is_sdi:
                 self._last_n_sdi += 1
             q = self._force_scale(f_int, f_ext, free_dof_mask)
             if getattr(self, "debug_sdi", False) or (iter_count <= 5 or iter_count % 5 == 0):
                 print(f"      [Iter {iter_count:2d}] r={r_norm:.2e} r/q={r_norm / max(q, 1e-300):.2e} q={q:.2e} sdi={is_sdi} act={len(current_active_set)}", flush=True)
             bc_err = max([abs(target_val - u_k[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
-            if (self._converged_by_residual(iter_count, is_sdi, bc_err, r_norm, q,
-                                            residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
-                    and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi)):
-                self._accept_increment(u_k, "residual", f_ext, iter_count, dt, reset_tuner=False)
-                return True, iter_count
+            converged_at = branch = None
+            if (not just_augmented
+                    and self._converged_by_residual(iter_count, is_sdi, bc_err, r_norm, q, residual=residual,
+                                                    f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
+                    and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi, check_multipliers=False)):
+                converged_at, branch = u_k, "residual"
 
-            try:
-                du = self._solve_linear(K_bc, r_bc)
-            except Exception as e:
-                import traceback
-                traceback.print_exc()
-                raise RuntimeError("Pardiso linear solver failed (matrix is likely singular). Check boundary conditions or rigid body modes.") from e
+            if converged_at is None:
+                try:
+                    du = self._solve_linear(K_bc, r_bc)
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    raise RuntimeError("Pardiso linear solver failed (matrix is likely singular). Check boundary conditions or rigid body modes.") from e
+                just_augmented = False
 
-            u_next = u_k + du
-            bc_err_next = max([abs(target_val - u_next[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
-            du_free_max = float(np.max(np.abs(du[free_dof_mask]))) if np.any(free_dof_mask) else 0.0
-            du_inc_max = float(np.max(np.abs(u_next - u_start)))
-            if (self._converged_by_correction(iter_count, is_sdi, bc_err_next, du_free_max, du_inc_max, r_norm, q,
-                                              du=du, u_inc=u_next - u_start,
-                                              residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
-                    and self._freeze_lift_ok(u_next, f_ext, free_dof_mask, dt, sdi, resid_tol=self._CORR_RESID_TOL)):
-                self._accept_increment(u_next, "correction", f_ext, iter_count, dt, reset_tuner=False)
-                return True, iter_count
+                u_next = u_k + du
+                bc_err_next = max([abs(target_val - u_next[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
+                du_free_max = float(np.max(np.abs(du[free_dof_mask]))) if np.any(free_dof_mask) else 0.0
+                du_inc_max = float(np.max(np.abs(u_next - u_start)))
+                if self._converged_by_correction(iter_count, is_sdi, bc_err_next, du_free_max, du_inc_max, r_norm, q,
+                                                 du=du, u_inc=u_next - u_start,
+                                                 residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask):
+                    converged_at, u_go = self._correction_state(u_k, u_next, bc_err, iter_count, f_ext,
+                                                                free_dof_mask, dt, sdi, check_multipliers=False)
+                    branch = "correction"
+                    if u_go is not None:
+                        u_k = self._update_contact_state(u_go, 1.0, update_multipliers=False)
+                        continue
+
+            if converged_at is not None:
+                if not self._augmentation_due(converged_at):
+                    self._accept_increment(converged_at, branch, f_ext, iter_count, dt, reset_tuner=False)
+                    return True, iter_count
+                if n_aug >= self._max_augmentations:
+                    self._clear_contact_freeze()
+                    return False, iter_count
+                self._augment(converged_at)
+                u_k = converged_at
+                n_aug, series_start, just_augmented = n_aug + 1, iter_count, True
+                # a new series of equilibrium iterations on the same increment
+                sdi.update(recent=[], sdi_iters=0, equil_iters=0)
+                max_raw_iters = iter_count + max_iters + 200
+                consecutive_r_growth, prev_r_norm, is_sdi = 0, float("inf"), False
+                continue
 
             # Displacement correction limiter: prevent artificial element inversion during contact release/SDI shock
             du_free_max = float(np.max(np.abs(du[free_dof_mask]))) if np.any(free_dof_mask) else 0.0
@@ -2690,7 +2803,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                         break
                     s_sdi *= 0.5
                 if accepted_sdi:
-                    u_k = self._update_contact_state(u_k, 1.0)
+                    u_k = self._update_contact_state(u_k, 1.0, update_multipliers=False)
                     continue
 
             if r_norm > 1e4 and iter_count <= 4:
@@ -2709,13 +2822,13 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                 self._clear_contact_freeze()
                 return False, iter_count
             u_k = u_new
-            u_k = self._update_contact_state(u_k, 1.0)
+            u_k = self._update_contact_state(u_k, 1.0, update_multipliers=False)
 
         # Fallthrough check on stable state
         self.u = u_k
         if (self._converged_on_exhaustion(is_sdi, bc_err, r_norm, q,
                                           residual=residual, f_int=f_int, f_ext=f_ext, free_dof_mask=free_dof_mask)
-                and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi)):
+                and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi, verify=True)):
             self._accept_increment(u_k, "fallthrough", f_ext, raw_iter, dt, reset_tuner=False)
             return True, raw_iter
         self._clear_contact_freeze()
@@ -2820,6 +2933,9 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                             self.add_constraint(rc)
 
         max_step_iters = getattr(step, "max_iters", 80 if len(self.constraints) > 0 else 50)
+        controls = getattr(getattr(step, "parent_model", None), "solution_controls", None)
+        controls = (controls.get("DEFAULT") if controls else None) or self.solution_controls
+        self._max_augmentations = int(controls.time_incrementation.I_Ac)
         plan = self._lower_step(step, sys, T_total)
         apply_interference = interference_schedule(step, getattr(step, "parent_model", None), self.constraints,
                                                    self.num_nodes * 3)

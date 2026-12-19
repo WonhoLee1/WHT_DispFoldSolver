@@ -2,7 +2,7 @@
 
 Implements:
 1. FieldControl: Abaqus *CONTROLS, PARAMETERS=FIELD (R_n, C_n, q_0, c_0, R_p, C_a)
-2. TimeIncrementationControl: Abaqus *CONTROLS, PARAMETERS=TIME INCREMENTATION (I_0, I_R, I_P, I_C, I_L, I_G, D_G, D_C)
+2. TimeIncrementationControl: Abaqus *CONTROLS, PARAMETERS=TIME INCREMENTATION (the solver applies I_P and I_A^c)
 3. LineSearchControl: Abaqus *CONTROLS, PARAMETERS=LINE SEARCH (N_ls, s_ls, f_ls, eta_ls)
 4. ActiveToleranceEngine: Dynamic active tolerance adaptation to prevent cutbacks and speed up convergence
 5. SolutionControl: Unified container with 4 presets: STANDARD, RELAXED, CONCEPTUAL, ADAPTIVE
@@ -79,8 +79,15 @@ class TimeIncrementationControl:
         Number of iterations below which dt can be increased. Default = 4.
     D_G : float
         Factor by which time increment size is multiplied when expanding dt. Default = 1.25.
+        This is Abaqus D_D (not Abaqus D_G, which is `D_G_accuracy` below).
     D_C : float
         Factor by which time increment size is multiplied during a cutback. Default = 0.25.
+        This is Abaqus D_f (not Abaqus D_C, which is `D_C_rate` below).
+    I_Ac : int
+        Abaqus I_A^c, augmentations per increment of augmented-Lagrange contact. Default = 50.
+
+    The remaining items of the Abaqus data lines are stored under their Abaqus names with the
+    Abaqus defaults (I_Sc, I_Jc: I_S^c, I_J^c). The deck solve applies I_P and I_Ac only.
     """
     I_0: int = 16
     I_R: int = 16
@@ -90,6 +97,32 @@ class TimeIncrementationControl:
     I_G: int = 4
     D_G: float = 1.25
     D_C: float = 0.25
+    I_Ac: int = 50
+    # first data line
+    I_S: int = 12
+    I_A: int = 5
+    I_J: int = 6
+    I_T: int = 3
+    I_Sc: int = 50
+    I_Jc: int = 50
+    # second data line (D_f is D_C above, D_D is D_G above)
+    D_C_rate: float = 0.5
+    D_B: float = 0.75
+    D_A: float = 0.85
+    D_S: float = 0.25
+    D_H: float = 0.25
+    W_G: float = 0.75
+    # third data line
+    D_G_accuracy: float = 0.8
+    D_M: float = 1.5
+    D_M_dynamic: float = 1.25
+    D_M_diffusion: float = 2.0
+    D_L: float = 0.95
+    D_E: float = 0.1
+    D_R: float = 1.0
+    D_F: float = 0.95
+    # fourth data line; the Abaqus default depends on exact-time output (1.25) or not (1.0)
+    D_T: Optional[float] = None
 
     def to_tuple(self) -> Tuple[Any, ...]:
         return (self.I_0, self.I_R, self.I_P, self.I_C, self.I_L, self.I_G, self.D_G, self.D_C)
@@ -404,7 +437,8 @@ class SolutionControl:
         # Time incrementation
         t = self.time_incrementation
         lines.append("*CONTROLS, PARAMETERS=TIME INCREMENTATION")
-        lines.append(f"  {t.I_0}, {t.I_R}, {t.I_P}, {t.I_C}, {t.I_L}, {t.I_G}, {t.D_G}, {t.D_C}")
+        lines.append(f"  {t.I_0}, {t.I_R}, {t.I_P}, {t.I_C}, {t.I_L}, {t.I_G}, , , , , , , {t.I_Ac}")
+        lines.append(f"  {t.D_C}, , , , , , {t.D_G}")
 
         # Field controls
         f = self.field

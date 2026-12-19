@@ -939,13 +939,46 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             check_local_nodal=(self._dyn_ctx is None),
         )
 
+    # Deck (.inp) steps run augmented-Lagrange contact in the Abaqus order: converge with the multipliers
+    # held, update them if the penetration tolerance is violated, iterate the SAME increment again, and
+    # commit history once. solve() switches this on; solve_step() called directly updates at every iterate.
+    _augment_at_convergence = False
+    _max_augmentations = 50          # Abaqus I_A^c
+    _augment_due_at: Optional[np.ndarray] = None
+    _newton_guess: Optional[np.ndarray] = None
+
+    def _augment(self, u: np.ndarray, omega: float = 1.0) -> None:
+        for c in self.constraints:
+            if getattr(c, "augmented_lagrange", False) and hasattr(c, "update_augmented_multipliers"):
+                c.update_augmented_multipliers(constraint_u(self.dof_map, c, u), omega=omega)
+
+    def _solve_step_augmented(self, *args, **kwargs) -> Tuple[bool, int]:
+        """_solve_step_newton, repeated on the same increment after each multiplier update."""
+        total, ok = 0, False
+        base = self._increment_base             # every repeat is the same increment, from the same converged state
+        try:
+            for n_aug in range(self._max_augmentations + 1):
+                self._augment_due_at = None
+                self._increment_base = base
+                ok, iters = self._solve_step_newton(*args, **kwargs)
+                total += iters
+                if not ok or self._augment_due_at is None:
+                    break
+                if n_aug == self._max_augmentations:
+                    ok = False              # still violating: cut the increment back
+                else:
+                    self._augment(self._augment_due_at)
+                    self._newton_guess = self._augment_due_at
+        finally:
+            self._newton_guess = self._augment_due_at = None
+        return ok, total
+
     def _update_multipliers(self, u: np.ndarray, omega: float) -> np.ndarray:
         """Uzawa update at an iterate the Newton loop moved to. Returns the iterate with eliminated DOFs
         (*RIGID BODY) at their exact values: contact reads positions from it directly."""
         u = self._enforce_elimination(u)
-        for c in self.constraints:
-            if getattr(c, "augmented_lagrange", False) and hasattr(c, "update_augmented_multipliers"):
-                c.update_augmented_multipliers(constraint_u(self.dof_map, c, u), omega=omega)
+        if not self._augment_at_convergence:
+            self._augment(u, omega)
         return u
 
     def _freeze_lift_ok(
@@ -958,7 +991,9 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         r_tol: float,
     ) -> bool:
         u = self._enforce_elimination(u)
-        if max_violation(self.constraints, self.dof_map.gather_translational(u)) > 1.0:  # multipliers not settled: equilibrium is not the solution yet
+        # multipliers not settled: equilibrium is not the solution yet (deck path: _accept_increment augments)
+        if not self._augment_at_convergence and max_violation(
+                self.constraints, self.dof_map.gather_translational(u)) > 1.0:
             return False
         if not any(getattr(c, "frozen_active_nodes", None) is not None for c in self.constraints):
             return True
@@ -981,6 +1016,11 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         self, u_acc: np.ndarray, branch: str, f_ext: np.ndarray, iters: int, dt: float
     ) -> None:
         u_acc = self._enforce_elimination(u_acc)
+        if self._augment_at_convergence and max_violation(
+                self.constraints, self.dof_map.gather_translational(u_acc)) > 1.0:
+            self._augment_due_at = u_acc        # converged, but not yet the increment: commit nothing
+            self._clear_contact_freeze()
+            return
         self.u = u_acc
         _, f_acc = self.assemble_system(u_acc, dt=dt, update_state=True)
         self._record_acceptance(branch, f_acc, f_ext, iters)
@@ -1018,7 +1058,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         # HHT / Newmark: the same Newton loop on the dynamic effective system
         # (implicit_dynamics.run_increment); a static integrator runs it as is.
         from dispsolver.solver.implicit_dynamics import run_increment
-        return run_increment(self, 2, self._solve_step_newton, dt, f_ext, f_ext_n,
+        return run_increment(self, 2, self._solve_step_augmented, dt, f_ext, f_ext_n,
                              tol=tol, max_iters=max_iters, use_anderson_accel=use_anderson_accel,
                              anderson_m=anderson_m, anderson_beta=anderson_beta,
                              augment_relaxation=augment_relaxation)
@@ -1050,6 +1090,8 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
 
         u_k = self.u.copy()
         u_start = self._take_increment_base(u_k)
+        if self._newton_guess is not None:       # after an augmentation: same increment, converged iterate
+            u_k = self._newton_guess.copy()
 
         accelerator = None
         if use_anderson_accel:
@@ -1113,7 +1155,14 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             r_hist2, r_hist1 = r_hist1, r_norm
 
             current_active_set = self._contact_full_state(u_k)
+            frozen = [getattr(c, "frozen_active_nodes", None) for c in self.constraints]
             is_sdi = sdi_update(sdi, current_active_set, self.constraints, u_k, freeze_window=2)
+            if [getattr(c, "frozen_active_nodes", None) for c in self.constraints] != frozen:
+                # frozen just now: K, the residual and the line search must see one contact law
+                K_g, f_int = self.assemble_system(u_k, dt=dt)
+                residual = f_ext - f_int
+                r_free = residual[free_dof_mask]
+                r_norm = float(np.linalg.norm(r_free)) if np.any(free_dof_mask) else 0.0
             R_n_eff, C_n_eff, R_p_eff, C_a_eff, check_mode, I_P = effective_field_tolerances(
                 getattr(self, "solution_controls", None),
                 has_constraints=has_constraints,
@@ -1418,6 +1467,10 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                             )
                             self.add_constraint(rc)
 
+        controls = getattr(getattr(step, "parent_model", None), "solution_controls", None)
+        controls = (controls.get("DEFAULT") if controls else None) or getattr(self, "solution_controls", None)
+        if getattr(controls, "time_incrementation", None) is not None:
+            self._max_augmentations = int(controls.time_incrementation.I_Ac)
         plan = self._lower_step(step, sys, total_time)
         dynamic = _dyn.is_dynamic(self)
         if restart is None and step_ti is not None and dynamic and step_ti.get("initial_acceleration", True):
@@ -1472,7 +1525,11 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 for c in self.constraints
             ]
 
-            converged, iters = self.solve_step(dt=dt, f_ext=f_ext, max_iters=50, f_ext_n=f_ext_n)
+            self._augment_at_convergence = True
+            try:
+                converged, iters = self.solve_step(dt=dt, f_ext=f_ext, max_iters=50, f_ext_n=f_ext_n)
+            finally:
+                self._augment_at_convergence = False
             total_iters += iters
             if converged:
                 self.last_solve_stats["increments"] += 1
