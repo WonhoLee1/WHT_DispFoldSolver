@@ -64,8 +64,16 @@ def test_deck_prescribed_displacement_history_drives_the_body(dim):
     tip = float(res["u"][dim * 1])                    # node 2, x
     root = float(res["u"][0])
     assert root == pytest.approx(U, rel=1e-9)          # 1e214a4: prescribed DOF never moved (0.0)
-    exact = U / Tr * (Tr - np.sin(om * Tr) / om)
-    assert abs(tip - exact) < 2e-3 * U                 # 1e214a4: 0.0
+    # The trapezoidal rule (ALPHA=0) on the same one-DOF equation. Its own error against the continuous solution is
+    # 2.05e-3 U at 40 increments per period, so the solver is compared with the discrete solution.
+    n = round(Tr / dt)
+    x = v = acc = 0.0
+    for k in range(1, n + 1):
+        x_pred, v_pred = x + dt * v + dt * dt / 4 * acc, v + dt / 2 * acc
+        acc = K * (U * k / n - x_pred) / (M + K * dt * dt / 4)
+        x, v = x_pred + dt * dt / 4 * acc, v_pred + dt / 2 * acc
+    assert abs(x - U / Tr * (Tr - np.sin(om * Tr) / om)) < 2.1e-3 * U
+    assert abs(tip - x) < 1e-9 * U                     # 1e214a4: tip = 0.0
     assert tip == pytest.approx(U, rel=0.05)           # slow drive: close to the static limit
 
 

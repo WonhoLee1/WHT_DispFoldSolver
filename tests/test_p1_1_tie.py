@@ -361,6 +361,7 @@ def test_plain_and_hooks_newton_loops_agree_and_reactions_balance(dim):
     m, st = _stack(dim, nlgeom=True, n_inc=4, etype=_EXACT_TANGENT[dim])
     m.DisplacementBC(name="Base", createStepName="S", region="LO.BOT", **fixed)
     m.DisplacementBC(name="Drive", createStepName="S", region="UP.TOP", **drive)
+    st.extrapolation = "NO"                                        # solve_step has no initial estimate either
     ref, sys = _run(m, st)                                         # solver.solve
 
     m2, _ = _stack(dim, nlgeom=True, n_inc=4, etype=_EXACT_TANGENT[dim])

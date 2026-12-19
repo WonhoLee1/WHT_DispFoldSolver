@@ -839,6 +839,13 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         is_fixed = np.zeros(K_global.shape[0], dtype=bool)
         is_fixed[fixed] = True
         tgt = np.fromiter(self.fixed_dofs.values(), dtype=np.float64, count=len(self.fixed_dofs))
+        # The free equations see the part of the prescribed values still to be applied:
+        # K_ff du_f = r_f - K_fp (target - u_p).
+        change = tgt - u_k[fixed]
+        if np.any(change):
+            step = np.zeros(len(r_bc))
+            step[fixed] = change
+            r_bc -= K_global @ step
 
         if isinstance(K_global, csr_matrix):
             K_bc_data = K_global.data.copy()
@@ -846,7 +853,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 K_bc_data, K_global.indptr, K_global.indices, is_fixed, penalty
             )
             K_bc = csr_matrix((K_bc_data, K_global.indices, K_global.indptr), shape=K_global.shape)
-            r_bc[fixed] = penalty * (tgt - u_k[fixed])
+            r_bc[fixed] = penalty * change
         else:
             # Fallback for non-CSR format
             from scipy.sparse import coo_matrix
@@ -856,7 +863,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             cols = np.concatenate([coo.col[keep], fixed])
             data = np.concatenate([coo.data[keep], np.full(fixed.shape, penalty)])
             K_bc = coo_matrix((data, (rows, cols)), shape=K_global.shape).tocsr()
-            r_bc[fixed] = penalty * (tgt - u_k[fixed])
+            r_bc[fixed] = penalty * change
 
         row_nnz = K_bc.indptr[1:] - K_bc.indptr[:-1]
         empty_rows = np.where(row_nnz == 0)[0]
