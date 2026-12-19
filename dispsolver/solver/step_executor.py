@@ -181,6 +181,13 @@ class MultiStepExecutor:
         if save_dir is not None:
             os.makedirs(save_dir, exist_ok=True)
         for step_name, step in self.model.steps.items():
+            # The Initial step is a container for base BCs / predefined fields
+            # (procedure "INITIAL", time_period=0), not an analysis step --
+            # the CLI (cli/run_inp.py) skips it for the same reason. Running
+            # it would engage NLGEOM (Step.nlgeom defaults True) and force a
+            # NLGEOM=NO analysis to run with large deformation.
+            if getattr(step, "procedure", "") == "INITIAL":
+                continue
             ok = self.execute_step(step, from_parent_checkpoint=True)
             if ok and save_dir is not None:
                 p_path = os.path.join(save_dir, f"result_branch_{step_name}.pkl")

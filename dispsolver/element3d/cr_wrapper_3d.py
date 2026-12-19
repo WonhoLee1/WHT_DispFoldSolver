@@ -86,6 +86,9 @@ def _transform_corotational_system_hex3d(R: np.ndarray, f_local: np.ndarray, K_l
     return f_global, K_global
 
 
+from dispsolver.element3d.initial_stress3d import initial_stress_force_single_3d
+
+
 # ==============================================================================
 # Specific Element Compute Kernels (C3D8I_CR, C3D8H_CR, C3D8R_CR)
 # ==============================================================================
@@ -120,6 +123,11 @@ def compute_c3d8i_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, el
         ], dtype=np.float64)
 
     K_loc, f_loc, _ = compute_c3d8_eas_element_numba(coords, u_loc, C_mat)
+    # A13-1: *INITIAL CONDITIONS, TYPE=STRESS is carried with the element --
+    # add its force in the element frame (reference coords) before the
+    # co-rotational transform, like the "native" kernels do.
+    if elem_stress_init is not None and elem_stress_init.shape[0] > 0:
+        f_loc += initial_stress_force_single_3d(coords, elem_stress_init[0])
     f_glob, K_glob = _transform_corotational_system_hex3d(R, f_loc, K_loc)
     return f_glob, K_glob, 0
 
@@ -138,6 +146,11 @@ def compute_c3d8r_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, el
     R, u_loc, _ = _extract_corotational_frame_hex3d(coords, u_elem)
     ctrl = elem_controls if elem_controls is not None else np.empty(0, dtype=np.float64)
     K_loc, f_loc, err = compute_c3d8r_element_numba(coords, u_loc, mat_type, props, sdvs, dt, ctrl)
+    # A13-1: *INITIAL CONDITIONS, TYPE=STRESS is carried with the element --
+    # add its force in the element frame (reference coords) before the
+    # co-rotational transform, like the "native" kernels do.
+    if elem_stress_init is not None and elem_stress_init.shape[0] > 0:
+        f_loc += initial_stress_force_single_3d(coords, elem_stress_init[0])
     f_glob, K_glob = _transform_corotational_system_hex3d(R, f_loc, K_loc)
     return f_glob, K_glob, err
 
@@ -160,7 +173,9 @@ def assemble_mesh_c3d8i_cr_numba(node_coords, elem_conn, u_global, elem_mat_type
             nid = conn[i]
             elem_nodes[i, :] = node_coords[nid, :]
             u_elem[3*i:3*i+3] = u_global[3*nid:3*nid+3]
-        f_e, K_e, err = compute_c3d8i_cr_element_numba(elem_nodes, u_elem, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt)
+        f_e, K_e, err = compute_c3d8i_cr_element_numba(elem_nodes, u_elem, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt,
+                                                       elem_controls[e] if elem_controls is not None else np.empty(0, dtype=np.float64),
+                                                       elem_stress_init[e] if elem_stress_init is not None else np.empty((0, 6), dtype=np.float64))
         f_elems[e] = f_e
         K_elems[e] = K_e
         err_flags[e] = err
@@ -186,8 +201,9 @@ def assemble_mesh_c3d8r_cr_numba(node_coords, elem_conn, u_global, elem_mat_type
             nid = conn[i]
             elem_nodes[i, :] = node_coords[nid, :]
             u_elem[3*i:3*i+3] = u_global[3*nid:3*nid+3]
-        ctrl = elem_controls[e] if elem_controls is not None else None
-        f_e, K_e, err = compute_c3d8r_cr_element_numba(elem_nodes, u_elem, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, ctrl)
+        ctrl = elem_controls[e] if elem_controls is not None else np.empty(0, dtype=np.float64)
+        s_init_e = elem_stress_init[e] if elem_stress_init is not None else np.empty((0, 6), dtype=np.float64)
+        f_e, K_e, err = compute_c3d8r_cr_element_numba(elem_nodes, u_elem, elem_mat_types[e], elem_props[e], elem_sdvs[e], dt, ctrl, s_init_e)
         f_elems[e] = f_e
         K_elems[e] = K_e
         err_flags[e] = err

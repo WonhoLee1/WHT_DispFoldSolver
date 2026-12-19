@@ -10,6 +10,8 @@ Equivalents: Abaqus CPE4 with *SECTION CONTROLS.
 import numpy as np
 from numba import njit, prange
 
+from dispsolver.element2d.initial_stress2d import initial_stress_force_single_2d
+
 _GP1D = 1.0 / np.sqrt(3.0)
 _GPS = np.array([
     [-_GP1D, -_GP1D],
@@ -43,10 +45,14 @@ def compute_cpe4_cr_element_numba(
     props: np.ndarray,       # [E, nu, ...]
     sdvs: np.ndarray,        # (4, 7)
     dt: float,
-    elem_controls: np.ndarray = None
+    elem_controls: np.ndarray = None,
+    elem_stress_init: np.ndarray = None
 ):
     """
     Computes 8x8 Ke and 8-element fe for 1 CPE4_CR element with corotational kinematics.
+    elem_stress_init: (4,) Abaqus plane order xx yy zz xy -- *INITIAL CONDITIONS,
+    TYPE=STRESS carried with the element (force added in the element frame
+    before the co-rotational transform, A13-1).
     """
     E = props[0]
     nu = props[1]
@@ -203,6 +209,10 @@ def compute_cpe4_cr_element_numba(
     # Global transformation: T_block (8x8) consists of R.T blocks
     # f_global = T^T * f_loc, Ke_global = T^T * K_loc * T
     # Note: R transforms (x_curr -> x_local), so R.T transforms (local -> global).
+    # A13-1: the initial stress is carried with the element -- its force is
+    # added in the element frame (reference coords) before this transform.
+    if elem_stress_init is not None and elem_stress_init.shape[0] >= 4:
+        f_loc += initial_stress_force_single_2d(coords, elem_stress_init[:4])
     RT = R.T
     fe = np.zeros(8, dtype=np.float64)
     for a in range(4):
@@ -279,7 +289,7 @@ def assemble_mesh_cpe4_cr_numba(
         sdvs_e = elem_sdvs[e]
         ctrl_e = elem_controls[e] if elem_controls is not None else None
 
-        fe, Ke, err = compute_cpe4_cr_element_numba(coords_e, u_e, m_type, props_e, sdvs_e, dt, ctrl_e)
+        fe, Ke, err = compute_cpe4_cr_element_numba(coords_e, u_e, m_type, props_e, sdvs_e, dt, ctrl_e, elem_stress_init[e] if elem_stress_init is not None else np.empty(0, dtype=np.float64))
         f_elems[e] = fe
         k_elems[e] = Ke
         errors[e] = err

@@ -85,8 +85,9 @@ def _cell(X, x, mat_type, props, sdv, dt):
 
 
 @njit(cache=True)
-def cpe6m_hyperelastic_element(X6, u6, mat_type, props, sdvs, dt):
-    """(f, K, error) of the six nodes; sdvs is replaced by the new state."""
+def _with_centre_node(X6, u6, mat_type, props, sdvs, dt):
+    """(f, K, error) of the six nodes, and the reference and current positions of all seven; sdvs is replaced by the
+    new state."""
     X = np.empty((7, 2)); x = np.empty((7, 2))
     X[:6] = X6; x[:6] = X6 + u6
     for i in range(2):
@@ -111,17 +112,33 @@ def cpe6m_hyperelastic_element(X6, u6, mat_type, props, sdvs, dt):
                 for s in range(8):
                     K[rr, 2 * _CELLS[c, s // 2] + s % 2] += Kc[r, s]
         if failed:
-            return np.zeros(12), np.zeros((12, 12)), 1
+            return np.zeros(12), np.zeros((12, 12)), 1, X, x
         Kinv, det = _inv_det(K[12:, 12:].copy())
         if det == 0.0:
-            return np.zeros(12), np.zeros((12, 12)), 1
+            return np.zeros(12), np.zeros((12, 12)), 1, X, x
         dx = -(Kinv @ f[12:].copy())
         size = np.abs(X[:3] - X[6]).max()
         if np.abs(dx).max() <= 1e-13 * size:
             sdvs[:] = new
-            return f[:12].copy(), K[:12, :12] - K[:12, 12:].copy() @ (Kinv @ K[12:, :12].copy()), 0
+            return f[:12].copy(), K[:12, :12] - K[:12, 12:].copy() @ (Kinv @ K[12:, :12].copy()), 0, X, x
         x[6] += dx * min(1.0, 0.2 * size / max(np.abs(dx).max(), 1e-300))
-    return np.zeros(12), np.zeros((12, 12)), 1
+    return np.zeros(12), np.zeros((12, 12)), 1, X, x
+
+
+@njit(cache=True)
+def cpe6m_hyperelastic_element(X6, u6, mat_type, props, sdvs, dt):
+    """(f, K, error) of the six nodes; sdvs is replaced by the new state."""
+    f, K, err, _, _ = _with_centre_node(X6, u6, mat_type, props, sdvs, dt)
+    return f, K, err
+
+
+def cell_deformation(X6, u6, mat_type, props, sdvs):
+    """(F, area) of the three quadrilaterals at equilibrium of the centre node; the stored state is not changed."""
+    _, _, err, X, x = _with_centre_node(X6, u6, mat_type, props, sdvs[:3].copy(), 0.0)
+    if err:
+        return None
+    out = [_area_gradient(X[c].copy()) for c in _CELLS]
+    return [(x[c].T @ (g / A), A) for c, (A, g) in zip(_CELLS, out)]
 
 
 @njit(cache=True, parallel=True)

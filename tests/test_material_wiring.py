@@ -237,10 +237,26 @@ def test_unsupported_material_message_is_the_same_sentence_with_a_location():
     assert "carries id" not in str(ei.value)
 
 
-def test_reduced_polynomial_and_voce_without_b_exp_raise_instead_of_other_models():
-    red = _mat("HYPERELASTIC", hyperelastic={"model": "REDUCED POLYNOMIAL", "c10": 0.1, "d1": 0.01})
-    with pytest.raises(NotImplementedError, match="REDUCED POLYNOMIAL|is not implemented in 3D"):
-        resolve_material(red, 3)
+def test_reduced_polynomial_is_neo_hooke_for_n1_and_yeoh_above():
+    from dispsolver.material3d.numba_materials import material_dispatch_3d
+    F = np.array([[1.1, 0.2, 0.0], [0.0, 0.95, 0.1], [0.0, 0.0, 1.02]])
+    G = 0.5 * (F.T @ F - np.eye(3))
+    ev = np.array([G[0, 0], G[1, 1], G[2, 2], 2 * G[0, 1], 2 * G[1, 2], 2 * G[0, 2]])
+
+    def stress(hyper):
+        mat_id, vals = resolve_material(_mat("HYPERELASTIC", hyperelastic=hyper), 3)[:2]
+        props = np.zeros(64)
+        props[:len(vals)] = vals
+        return material_dispatch_3d(int(mat_id), props, np.zeros(64), ev, F, np.linalg.det(F), 0.0)[0]
+
+    c = {"c10": 0.1, "d1": 0.01}
+    np.testing.assert_allclose(stress({"model": "REDUCED POLYNOMIAL", "n": 1, **c}),
+                               stress({"model": "NEO_HOOKEAN", **c}), rtol=1e-12)
+    np.testing.assert_allclose(stress({"model": "REDUCED POLYNOMIAL", "n": 2, "c20": 0.03, **c}),
+                               stress({"model": "YEOH", "c20": 0.03, "c30": 0.0, **c}), rtol=1e-12)
+
+
+def test_voce_without_b_exp_raises_instead_of_another_model():
     voce = _mat("J2_PLASTICITY", elastic=(2e5, 0.3), plastic=[(250.0, 0.0)], extra={"R_inf": 100.0})
     with pytest.raises(NotImplementedError, match="R_inf and b_exp"):
         resolve_material(voce, 3)

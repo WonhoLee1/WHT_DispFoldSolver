@@ -29,9 +29,10 @@ _C_MAT = np.array([
 ])
 _PROPS_CUSTOM = np.zeros(36)
 _PROPS_CUSTOM[:36] = _C_MAT.ravel()[:36]
+# Neo-Hookean kernel layout is [mu, K] (H3: the value-shape guessing is gone)
 _PROPS_NH = np.zeros(36)
-_PROPS_NH[0] = E
-_PROPS_NH[1] = NU
+_PROPS_NH[0] = _MU
+_PROPS_NH[1] = E / (3.0 * (1.0 - 2.0 * NU))
 _SDV = np.zeros(0)
 _F_ID = np.eye(3)
 
