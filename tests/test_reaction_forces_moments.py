@@ -133,10 +133,18 @@ def test_2d_large_rotation_pure_moment_equilibrium():
         solver.fix_dof(nid, 0, 0.0)
         solver.fix_dof(nid, 1, 0.0)
 
-    # Smoothly ramp to 45 deg in 5 steps to maintain pure moment statics
+    # Smoothly ramp to 45 deg in 5 steps to maintain pure moment statics. solve_step makes no initial estimate, and
+    # 11 deg in one increment is outside the convergence radius of Newton's method, so each increment starts from the
+    # linear extrapolation of the previous one (what solve() does: Abaqus *STEP, EXTRAPOLATION=LINEAR).
+    u_prev, ramps = np.zeros(solver.num_dofs), [0.0]
     for s in range(1, 6):
         frac = s / 5.0
         ramp = frac * frac * (3.0 - 2.0 * frac)
+        u_conv = solver.u.copy()
+        if s > 1:
+            solver.u = u_conv + (u_conv - u_prev) * (ramp - ramps[-1]) / (ramps[-1] - ramps[-2])
+        u_prev = u_conv
+        ramps.append(ramp)
         theta_s = ramp * np.radians(45.0)
         for nid in tip_nodes:
             node = mesh.nodes[nid]

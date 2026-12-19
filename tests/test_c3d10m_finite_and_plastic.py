@@ -36,7 +36,7 @@ def _p(*values):
     return out
 
 
-NH = _p(100.0, 0.004)                                   # C10, D1
+NH = _p(200.0, 500.0)                                   # mu = 2 C10, K = 2/D1 for C10 = 100, D1 = 0.004
 HYPER = [
     (MAT_HYPERELASTIC_NEOHOOKEAN, NH),
     (MAT_HYPERELASTIC_NEOHOOKEAN, _p(1.0, 2000.0)),     # nearly incompressible (mu, K)

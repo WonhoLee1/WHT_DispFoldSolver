@@ -102,8 +102,13 @@ class DualMortarContactConstraint2D:
         gamma: Optional[float] = None,
         finite_sliding: bool = False,
         opposing_normal_threshold: float = -0.3,
+        thickness: float = 1.0,
         name: str = "DUAL_MORTAR_CONTACT_2D",
     ):
+        t_val = float(thickness)
+        if not np.isfinite(t_val) or t_val <= 0.0:
+            raise ValueError(f"{name}: thickness must be positive, got {thickness!r}")
+        self.thickness = t_val
         self.slave_segments = list(slave_segments)
         self.master_segments = list(master_segments)
         self.nid_to_idx = nid_to_idx
@@ -158,7 +163,7 @@ class DualMortarContactConstraint2D:
             length[s] = np.linalg.norm(p[1] - p[0])
             for nid, d in zip(nids, D[s]):
                 self.D_global[nid] += float(d)
-        self._uncovered = 1e-12 * float(length.mean())  # D_a below this: round-off, the node is off the master
+        self._uncovered = 1e-12 * float(length.mean()) * self.thickness  # D_a below this: round-off, the node is off the master
 
     def reproject_deformed(self, u: np.ndarray) -> None:
         """Dynamic re-clipping on deformed configuration under finite sliding."""
@@ -272,8 +277,8 @@ class DualMortarContactConstraint2D:
                     t_val = t1 + s_val * dt
                     # Map t in [0, 1] to master reference coordinate xi_m in [-1, 1]
                     xi_m = float(np.clip(2.0 * t_val - 1.0, -1.0, 1.0))
-                    # Physical quadrature weight: w = w_gauss * (d_xi / 2) * (L_s / 2)
-                    w = w_gauss * (0.5 * delta_xi) * (0.5 * L_s)
+                    # Physical quadrature weight: w = w_gauss * (d_xi / 2) * (L_s / 2) * thickness
+                    w = w_gauss * (0.5 * delta_xi) * (0.5 * L_s) * self.thickness
                     quad_points.append({
                         "w": w,
                         "xi_s": xi_s,
@@ -357,7 +362,8 @@ class DualMortarContactConstraint2D:
         self.reproject_deformed(u)
         if self.formulation == "nitsche":
             return from_nodal_force(self.slave_segments, self._closed_segments(u), self.nid_to_idx,
-                                    np.asarray(self.coords)[:, :2], u, self.assemble(u)[0])
+                                    np.asarray(self.coords)[:, :2], u, self.assemble(u)[0],
+                                    thickness=self.thickness)
         g = self._compute_g_tilde(u)
         p = self._node_pressures(g)
         return NodalContactOutput(

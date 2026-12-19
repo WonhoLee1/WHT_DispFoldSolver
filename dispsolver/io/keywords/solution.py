@@ -8,6 +8,7 @@ Implements Abaqus keywords:
 
 from __future__ import annotations
 
+import copy
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from dispsolver.io.abaqus_lexer import AbaqusKeywordBlock
@@ -18,6 +19,8 @@ from dispsolver.io.keyword_registry import (
     ParamSpec,
     RowSpec,
 )
+
+from dispsolver.model.control import LineSearchControl
 
 if TYPE_CHECKING:
     from dispsolver.io.abaqus_reader import AbaqusInputReader
@@ -66,6 +69,15 @@ def _handle_controls(reader: AbaqusInputReader, block: AbaqusKeywordBlock) -> No
             ctrl_name = f"{step.name}_CONTROL"
             ctrl = reader.model.SolutionControl(name=ctrl_name)
             step.control = ctrl
+        if not getattr(ctrl, "_deck_specified", False):
+            # controls stay in effect in the later steps: start from those of the previous step that has any
+            before = [s.control for s in reader.model.steps.values()
+                      if s is not step and getattr(getattr(s, "control", None), "_deck_specified", False)]
+            if before:
+                for key in ("field", "time_incrementation", "line_search", "tolerance_engine", "convergence_check",
+                            "preset", "adaptive_convergence", "max_relax_factor"):
+                    setattr(ctrl, key, copy.deepcopy(getattr(before[-1], key)))
+            ctrl._deck_specified = True
         reader.model.solution_controls[ctrl.name] = ctrl
     else:
         ctrl = reader.model.solution_controls.get("DEFAULT")
@@ -78,6 +90,7 @@ def _handle_controls(reader: AbaqusInputReader, block: AbaqusKeywordBlock) -> No
     if block.params.get("reset", False) or "reset" in block.params:
         ctrl.apply_preset("STANDARD")
         ctrl.set_convergence_check("STRICT")
+        ctrl.line_search = LineSearchControl()
 
     # 3. Check ANALYSIS=DISCONTINUOUS
     analysis = str(block.params.get("analysis", "DEFAULT")).strip().upper()
@@ -145,6 +158,9 @@ def _handle_controls(reader: AbaqusInputReader, block: AbaqusKeywordBlock) -> No
             ls.f_ls = float(row0[2])
         if len(row0) > 3 and row0[3] is not None:
             ls.eta_ls = float(row0[3])
+        # the deck actually gave the record (vs the dataclass defaults), read
+        # by DynamicSolver2D.solve to wire N^ls into the Newton loop
+        ls._deck_specified = True
 
 
 @GLOBAL_KEYWORD_REGISTRY.register(

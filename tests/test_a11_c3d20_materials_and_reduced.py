@@ -780,7 +780,7 @@ def test_mixed_c3d20_and_c3d20r_mesh_dispatches_per_element_and_persists_sdvs(or
 def test_c3d20_elastic_bit_exact_invariance():
     """C3D20 isotropic elastic & cylindrical orthotropic outputs remain bit-identical to saved Stage B1 baseline."""
     baseline_path = os.path.join(
-        os.path.dirname(os.path.dirname(__file__)), ".numba_cache", "c3d20_elastic_baseline.npz"
+        os.path.dirname(os.path.abspath(__file__)), "data", "c3d20_elastic_baseline.npz"
     )
     assert os.path.exists(baseline_path), f"Missing baseline file: {baseline_path}"
     base = np.load(baseline_path)

@@ -10,6 +10,12 @@ Equivalents: Abaqus CPE4 with *SECTION CONTROLS.
 import numpy as np
 from numba import njit, prange
 
+from dispsolver.element2d.cr_wrapper_2d import (
+    _extract_corotational_variational_quad2d,
+    _transform_corotational_variational_quad2d,
+)
+from dispsolver.element2d.initial_stress2d import initial_stress_force_single_2d
+
 _GP1D = 1.0 / np.sqrt(3.0)
 _GPS = np.array([
     [-_GP1D, -_GP1D],
@@ -43,10 +49,14 @@ def compute_cpe4_cr_element_numba(
     props: np.ndarray,       # [E, nu, ...]
     sdvs: np.ndarray,        # (4, 7)
     dt: float,
-    elem_controls: np.ndarray = None
+    elem_controls: np.ndarray = None,
+    elem_stress_init: np.ndarray = None
 ):
     """
     Computes 8x8 Ke and 8-element fe for 1 CPE4_CR element with corotational kinematics.
+    elem_stress_init: (4,) Abaqus plane order xx yy zz xy -- *INITIAL CONDITIONS,
+    TYPE=STRESS carried with the element (force added in the element frame
+    before the co-rotational transform, A13-1).
     """
     E = props[0]
     nu = props[1]
@@ -58,58 +68,17 @@ def compute_cpe4_cr_element_numba(
     C12 = c_fac * nu
     C33 = c_fac * 0.5 * (1.0 - 2.0 * nu)
 
-    # Deformed coordinates: x = coords + u
+    # Variational co-rotational frame: R cur->local, u_loc the deformational
+    # displacement, G/g/H the exact derivatives of the frame (P2-1 R6). The
+    # B-bar kernel below is a SMALL-STRAIN kernel, whose f_loc is in moment
+    # balance about the reference X, not the deformed y -- so the variational
+    # force (with its g m term) and tangent are required, not plain T^T.
+    R, u_loc, p_loc, q_loc, g_th, H_th, G_loc = _extract_corotational_variational_quad2d(coords, u_elem)
+
     x_curr = np.zeros((4, 2), dtype=np.float64)
     for a in range(4):
         x_curr[a, 0] = coords[a, 0] + u_elem[2 * a + 0]
         x_curr[a, 1] = coords[a, 1] + u_elem[2 * a + 1]
-
-    # Deformed side vectors to extract rigid rotation
-    # Vector along xi-axis: from edge 4-1 to edge 2-3
-    v1_ref = 0.5 * ((coords[1] + coords[2]) - (coords[0] + coords[3]))
-    v1_cur = 0.5 * ((x_curr[1] + x_curr[2]) - (x_curr[0] + x_curr[3]))
-
-    len_cur = np.sqrt(v1_cur[0] * v1_cur[0] + v1_cur[1] * v1_cur[1])
-    len_ref = np.sqrt(v1_ref[0] * v1_ref[0] + v1_ref[1] * v1_ref[1])
-
-    if len_cur < 1e-12:
-        len_cur = 1e-12
-    if len_ref < 1e-12:
-        len_ref = 1e-12
-
-    e1_ref = v1_ref / len_ref
-    e1_cur = v1_cur / len_cur
-
-    # Relative rotation angle theta
-    cos_th = e1_cur[0] * e1_ref[0] + e1_cur[1] * e1_ref[1]
-    sin_th = e1_cur[1] * e1_ref[0] - e1_cur[0] * e1_ref[1]
-
-    # Rotation matrix R (cur -> ref/local)
-    R = np.array([
-        [ cos_th, sin_th],
-        [-sin_th, cos_th]
-    ], dtype=np.float64)
-
-    # Centroid subtraction to rotate relative to element center
-    xc_ref0 = 0.25 * (coords[0, 0] + coords[1, 0] + coords[2, 0] + coords[3, 0])
-    xc_ref1 = 0.25 * (coords[0, 1] + coords[1, 1] + coords[2, 1] + coords[3, 1])
-
-    xc_cur0 = 0.25 * (x_curr[0, 0] + x_curr[1, 0] + x_curr[2, 0] + x_curr[3, 0])
-    xc_cur1 = 0.25 * (x_curr[0, 1] + x_curr[1, 1] + x_curr[2, 1] + x_curr[3, 1])
-
-    u_loc = np.zeros(8, dtype=np.float64)
-    for a in range(4):
-        dx_c0 = x_curr[a, 0] - xc_cur0
-        dx_c1 = x_curr[a, 1] - xc_cur1
-
-        dx_r0 = coords[a, 0] - xc_ref0
-        dx_r1 = coords[a, 1] - xc_ref1
-
-        xl_a = R[0, 0] * dx_c0 + R[0, 1] * dx_c1
-        yl_a = R[1, 0] * dx_c0 + R[1, 1] * dx_c1
-
-        u_loc[2 * a + 0] = xl_a - dx_r0
-        u_loc[2 * a + 1] = yl_a - dx_r1
 
     # Standard B-bar on local frame
     # Standard B-bar on local frame
@@ -200,35 +169,14 @@ def compute_cpe4_cr_element_numba(
             for j in range(8):
                 K_loc[i, j] += (B_bar[0, i] * CB[0, j] + B_bar[1, i] * CB[1, j] + B_bar[2, i] * CB[2, j]) * dV
 
-    # Global transformation: T_block (8x8) consists of R.T blocks
-    # f_global = T^T * f_loc, Ke_global = T^T * K_loc * T
-    # Note: R transforms (x_curr -> x_local), so R.T transforms (local -> global).
-    RT = R.T
-    fe = np.zeros(8, dtype=np.float64)
-    for a in range(4):
-        fl_x = f_loc[2 * a + 0]
-        fl_y = f_loc[2 * a + 1]
-        fe[2 * a + 0] = RT[0, 0] * fl_x + RT[0, 1] * fl_y
-        fe[2 * a + 1] = RT[1, 0] * fl_x + RT[1, 1] * fl_y
-
-    Ke = np.zeros((8, 8), dtype=np.float64)
-    for a in range(4):
-        for b in range(4):
-            # 2x2 block multiplication Kab = RT @ Klab @ R inlined for peak SIMD performance
-            k00 = K_loc[2 * a + 0, 2 * b + 0]
-            k01 = K_loc[2 * a + 0, 2 * b + 1]
-            k10 = K_loc[2 * a + 1, 2 * b + 0]
-            k11 = K_loc[2 * a + 1, 2 * b + 1]
-
-            m00 = k00 * R[0, 0] + k01 * R[1, 0]
-            m01 = k00 * R[0, 1] + k01 * R[1, 1]
-            m10 = k10 * R[0, 0] + k11 * R[1, 0]
-            m11 = k10 * R[0, 1] + k11 * R[1, 1]
-
-            Ke[2 * a + 0, 2 * b + 0] = RT[0, 0] * m00 + RT[0, 1] * m10
-            Ke[2 * a + 0, 2 * b + 1] = RT[0, 0] * m01 + RT[0, 1] * m11
-            Ke[2 * a + 1, 2 * b + 0] = RT[1, 0] * m00 + RT[1, 1] * m10
-            Ke[2 * a + 1, 2 * b + 1] = RT[1, 0] * m01 + RT[1, 1] * m11
+    # The initial stress is carried with the element: its force is added in the element frame
+    # (reference coordinates) before the transform, which then also gives its geometric stiffness.
+    if elem_stress_init is not None and elem_stress_init.shape[0] >= 4:
+        f_loc += initial_stress_force_single_2d(coords, elem_stress_init[:4])
+    # Variational pull-back to the global frame: fe = G^T f_loc,
+    # Ke = G^T K_loc G + a g^T + g a^T - g g^T (f_loc . y) + m H.
+    fe, Ke = _transform_corotational_variational_quad2d(
+        R, p_loc, q_loc, g_th, H_th, G_loc, f_loc, K_loc)
 
     # SectionControls: distortion control barrier
     if elem_controls is not None and len(elem_controls) > 3 and elem_controls[3] > 0.0:
@@ -279,7 +227,7 @@ def assemble_mesh_cpe4_cr_numba(
         sdvs_e = elem_sdvs[e]
         ctrl_e = elem_controls[e] if elem_controls is not None else None
 
-        fe, Ke, err = compute_cpe4_cr_element_numba(coords_e, u_e, m_type, props_e, sdvs_e, dt, ctrl_e)
+        fe, Ke, err = compute_cpe4_cr_element_numba(coords_e, u_e, m_type, props_e, sdvs_e, dt, ctrl_e, elem_stress_init[e] if elem_stress_init is not None else np.empty(0, dtype=np.float64))
         f_elems[e] = fe
         k_elems[e] = Ke
         errors[e] = err

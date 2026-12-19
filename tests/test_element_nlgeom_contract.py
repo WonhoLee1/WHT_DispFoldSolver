@@ -300,12 +300,22 @@ def test_c3d8i_plastic_material_routes_to_tl_kernel():
     assert any(k[0] == 0 for k in keys), f"C3D8I plastic did not switch to TL kernel 0: {keys}"
 
 
-def test_c3d10_nonlinear_material_rejection():
+def test_c3d10_hyperelastic_material_needs_nlgeom():
+    """C3D10 runs plastic materials (test_plastic_stress_output_3d.py); a hyperelastic one only at finite strain."""
+    with pytest.raises(NotImplementedError, match="C3D10.*hyperelastic.*use NLGEOM=YES"):
+        mesh = make_tet10_mesh("C3D10")
+        pid = next(iter(mesh.elements.values())).pid
+        DynamicSolver3D(mesh, materials={pid: {"mat_type": 1, "c10": 1.0, "d1": 0.01}}, nlgeom=False)
+
+
+@pytest.mark.parametrize("nlgeom", [False, True])
+def test_c3d10_stays_c3d10_when_nearly_incompressible(nlgeom):
+    """Abaqus runs the element asked for and warns; C3D10 was replaced by C3D10M above nu = 0.48 without a word."""
     mesh = make_tet10_mesh("C3D10")
-    solver = DynamicSolver3D(mesh, {"E": 200000.0, "nu": 0.3}, nlgeom=False)
-    solver.elem_mat_types[0] = MAT_J2_PLASTICITY
-    with pytest.raises(NotImplementedError, match="linear-elastic-only kernel"):
-        solver.assemble_system(np.zeros(solver.num_dofs))
+    pid = next(iter(mesh.elements.values())).pid
+    with pytest.warns(UserWarning, match="C3D10: Poisson's ratio 0.49.*use C3D10M or C3D10H"):
+        solver = DynamicSolver3D(mesh, materials={pid: {"E": 1000.0, "nu": 0.49}}, nlgeom=nlgeom)
+    assert list(solver.elem_kernel_groups) == [(5, 10)]
 
 
 # --- ElementCatalog Single Source of Truth Integrity ---
@@ -329,5 +339,5 @@ def test_element_catalog_integrity():
     # Test substitution notes
     substs = ElementCatalog.get_substitutions()
     assert "C3D8RH" in substs
-    assert "C3D20R" in substs
+    assert "C3D20R" not in substs    # runs with reduced integration of its own
     assert "C3D4H" in substs

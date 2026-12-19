@@ -301,6 +301,7 @@ def _tower_state(rot_deg=40.0):
     rv = np.deg2rad(rot_deg) * np.array([1.0, 2.0, 2.0]) / 3.0
     m.DisplacementBC(name="Drive", createStepName="S", region="I.RP", u1=0.05, u2=-0.03, u3=0.04,
                      ur1=rv[0], ur2=rv[1], ur3=rv[2])
+    st.extrapolation = "NO"                # the start state of the Newton test must not depend on the initial estimate
     exe = MultiStepExecutor(m, verbose=False)
     assert exe.execute_step(st) is True
     return exe.solver, exe.sys

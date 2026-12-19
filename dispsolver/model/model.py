@@ -1032,13 +1032,17 @@ class Model:
         """Flatten root assembly into global solver structures."""
         return self.root_assembly.build_solver_system(self, solver_dim=solver_dim)
 
-    def create_solver(self, step_name: Optional[str] = None, notices: Optional[list] = None, dim: Optional[int] = None):
-        """Create and configure a production DynamicSolver instance, auto-detecting 2D vs 3D."""
+    def create_solver(self, step_name: Optional[str] = None, notices: Optional[list] = None, dim: Optional[int] = None,
+                      nlgeom: Optional[bool] = None):
+        """Create and configure a production DynamicSolver instance, auto-detecting 2D vs 3D.
+
+        nlgeom: geometric nonlinearity the solver starts with. None takes it from ``step_name``, or True
+        without a step. It selects the element kernels, and with them which materials are refused."""
         self._refuse_unwired_temperature()
         if dim == 3:
-            return self.create_solver3d(step_name=step_name, notices=notices)
+            return self.create_solver3d(step_name=step_name, notices=notices, nlgeom=nlgeom)
         elif dim == 2:
-            return self.create_solver2d(step_name=step_name, notices=notices)
+            return self.create_solver2d(step_name=step_name, notices=notices, nlgeom=nlgeom)
 
         sys = self.build_solver_system()
         is_3d = False
@@ -1055,9 +1059,9 @@ class Model:
                     break
 
         if is_3d:
-            return self.create_solver3d(step_name=step_name, notices=notices)
+            return self.create_solver3d(step_name=step_name, notices=notices, nlgeom=nlgeom)
         else:
-            return self.create_solver2d(step_name=step_name, notices=notices)
+            return self.create_solver2d(step_name=step_name, notices=notices, nlgeom=nlgeom)
 
     def _note(self, notices, msg):
         warnings.warn(msg)
@@ -1121,7 +1125,8 @@ class Model:
             if st is not self.initial_step:
                 validate_step_procedure(st)
 
-    def create_solver3d(self, step_name: Optional[str] = None, notices: Optional[list] = None):
+    def create_solver3d(self, step_name: Optional[str] = None, notices: Optional[list] = None,
+                        nlgeom: Optional[bool] = None):
         """Create and configure a production DynamicSolver3D instance from this Model."""
         self._validate_step_procedures(step_name)
         from dispsolver.solver3d.dynamic3d import DynamicSolver3D
@@ -1129,7 +1134,16 @@ class Model:
         mesh3d = sys.to_mesh3d()
         
         st = self.steps.get(step_name) if step_name is not None and step_name in self.steps else None
-        step_nlgeom = bool(st.nlgeom) if st is not None and hasattr(st, "nlgeom") else True
+        if nlgeom is not None:
+            step_nlgeom = bool(nlgeom)
+        elif st is not None and hasattr(st, "nlgeom"):
+            step_nlgeom = bool(st.nlgeom)
+        else:
+            # No step named: take the first real (non-Initial) step's NLGEOM so a
+            # NLGEOM=NO deck does not construct with the Step.nlgeom=True default
+            # and refuse kernels that only exist for small strain (C3D4H).
+            first = next((s for n, s in self.steps.items() if getattr(s, "procedure", "") != "INITIAL"), None)
+            step_nlgeom = bool(first.nlgeom) if first is not None and hasattr(first, "nlgeom") else True
 
         solver = DynamicSolver3D(mesh=mesh3d, materials=sys.materials_by_pid, nlgeom=step_nlgeom, dof_map=sys.dof_map)
         if getattr(sys, "has_transforms", False) and getattr(sys, "node_transforms", None) is not None:
@@ -1176,12 +1190,6 @@ class Model:
                 continue
             for idx in self._get_elset_indices(sys, pf.region):
                 kern = solver._row_kernel.get(int(idx))
-                if not KERNELS[3][kern].initial_stress:
-                    supported = sorted(k for k, i in KERNELS[3].items() if i.initial_stress)
-                    raise NotImplementedError(
-                        f"initial stress (*INITIAL CONDITIONS, TYPE=STRESS, region {pf.region!r}): element row {idx} "
-                        f"runs kernel {kern} ({KERNELS[3][kern].name}), which does not apply it; "
-                        f"kernels that do: {supported}")
                 s_vec = np.zeros(6, dtype=np.float64)
                 if callable(pf.values):
                     # evaluated once at the element centroid, not per quadrature point
@@ -1197,11 +1205,42 @@ class Model:
                     s_vec[:3] = float(pf.values)   # scalar -> hydrostatic
                 # Abaqus orders the shears S12 S13 S23, the 3D kernels xy yz xz: swap the last two
                 s_vec[4], s_vec[5] = s_vec[5], s_vec[4]
+                # A16: history materials whose SDV[0:6] is the plastic strain
+                # (engineering shear) get the initial stress seeded as
+                # ep0 = -C_el^-1 s0, so the yield/flow/tangent see it and the
+                # element is in equilibrium at t=0 through the material state.
+                # The separate s0 force/output is then skipped (elem_stress_init
+                # zeroed) to avoid double counting.  No kernel support needed.
+                mt = int(solver.elem_mat_types[idx])
+                if mt in (2, 7, 12, 13, 14, 15):
+                    E_m = float(solver.elem_props[idx, 0])
+                    nu_m = float(solver.elem_props[idx, 1])
+                    a_c = (1.0 + nu_m) / E_m
+                    b_c = nu_m / E_m
+                    tr_s = s_vec[0] + s_vec[1] + s_vec[2]
+                    ep0 = -np.array([
+                        a_c * s_vec[0] - b_c * tr_s,
+                        a_c * s_vec[1] - b_c * tr_s,
+                        a_c * s_vec[2] - b_c * tr_s,
+                        2.0 * a_c * s_vec[3],
+                        2.0 * a_c * s_vec[4],
+                        2.0 * a_c * s_vec[5],
+                    ], dtype=np.float64)
+                    solver.elem_sdvs[idx, :, 0:6] = ep0
+                    solver.elem_stress_init[idx, :, :] = 0.0
+                    continue
+                if not KERNELS[3][kern].initial_stress:
+                    supported = sorted(k for k, i in KERNELS[3].items() if i.initial_stress)
+                    raise NotImplementedError(
+                        f"initial stress (*INITIAL CONDITIONS, TYPE=STRESS, region {pf.region!r}): element row {idx} "
+                        f"runs kernel {kern} ({KERNELS[3][kern].name}), which does not apply it; "
+                        f"kernels that do: {supported}")
                 solver.elem_stress_init[idx, :, :] = s_vec
 
         return solver, sys
 
-    def create_solver2d(self, step_name: Optional[str] = None, notices: Optional[list] = None):
+    def create_solver2d(self, step_name: Optional[str] = None, notices: Optional[list] = None,
+                        nlgeom: Optional[bool] = None):
         """Create and configure a production DynamicSolver2D instance from this Model."""
         self._validate_step_procedures(step_name)
         from dispsolver.solver2d.dynamic2d import DynamicSolver2D
@@ -1209,7 +1248,16 @@ class Model:
         mesh2d = sys.to_mesh2d()
         
         st = self.steps.get(step_name) if step_name is not None and step_name in self.steps else None
-        step_nlgeom = bool(st.nlgeom) if st is not None and hasattr(st, "nlgeom") else True
+        if nlgeom is not None:
+            step_nlgeom = bool(nlgeom)
+        elif st is not None and hasattr(st, "nlgeom"):
+            step_nlgeom = bool(st.nlgeom)
+        else:
+            # No step named: take the first real (non-Initial) step's NLGEOM so a
+            # NLGEOM=NO deck does not construct with the Step.nlgeom=True default
+            # and refuse kernels that only exist for small strain (CAX4/CAX8/C3D4H).
+            first = next((s for n, s in self.steps.items() if getattr(s, "procedure", "") != "INITIAL"), None)
+            step_nlgeom = bool(first.nlgeom) if first is not None and hasattr(first, "nlgeom") else True
 
         solver = DynamicSolver2D(mesh=mesh2d, materials=sys.materials_by_pid, nlgeom=step_nlgeom, dof_map=sys.dof_map)
         if getattr(sys, "has_transforms", False) and getattr(sys, "node_transforms", None) is not None:
@@ -1253,11 +1301,6 @@ class Model:
             if pf.field_type.upper() != "STRESS":
                 continue
             for idx in self._get_elset_indices(sys, pf.region):
-                kern = row_kernel[int(idx)]
-                if not KERNELS[2][kern].initial_stress:
-                    raise NotImplementedError(
-                        f"initial stress (*INITIAL CONDITIONS, TYPE=STRESS, region {pf.region!r}): element {idx} runs "
-                        f"2D kernel {kern} ({KERNELS[2][kern].name}), which does not apply it")
                 s_vec = np.zeros(4, dtype=np.float64)
                 if callable(pf.values):
                     # evaluated once at the element centroid, not per quadrature point
@@ -1271,6 +1314,35 @@ class Model:
                     s_vec[:vals.size] = vals       # omitted components are zero (Keywords Guide)
                 else:
                     s_vec[:3] = float(pf.values)   # scalar -> hydrostatic
+                # A16 (2D mirror): history materials get ep0 = -C_el^-1 s0 seeded
+                # into SDV[0:6] (3D std order; s33 enters slot 2), and the
+                # separate s0 force/output is skipped.
+                mt = int(solver.elem_mat_types[idx])
+                if mt in (2, 7, 12, 13, 14, 15):
+                    E_m = float(solver.elem_props[idx, 0])
+                    nu_m = float(solver.elem_props[idx, 1])
+                    a_c = (1.0 + nu_m) / E_m
+                    b_c = nu_m / E_m
+                    s3 = np.zeros(6, dtype=np.float64)
+                    s3[:3] = s_vec[:3]
+                    s3[3] = s_vec[3]
+                    tr_s = s3[0] + s3[1] + s3[2]
+                    ep0 = -np.array([
+                        a_c * s3[0] - b_c * tr_s,
+                        a_c * s3[1] - b_c * tr_s,
+                        a_c * s3[2] - b_c * tr_s,
+                        2.0 * a_c * s3[3],
+                        2.0 * a_c * s3[4],
+                        2.0 * a_c * s3[5],
+                    ], dtype=np.float64)
+                    solver.elem_sdvs[idx, :, 0:6] = ep0
+                    solver.elem_stress_init[idx, :] = 0.0
+                    continue
+                kern = row_kernel[int(idx)]
+                if not KERNELS[2][kern].initial_stress:
+                    raise NotImplementedError(
+                        f"initial stress (*INITIAL CONDITIONS, TYPE=STRESS, region {pf.region!r}): element {idx} runs "
+                        f"2D kernel {kern} ({KERNELS[2][kern].name}), which does not apply it")
                 solver.elem_stress_init[idx, :] = s_vec
         return solver, sys
 

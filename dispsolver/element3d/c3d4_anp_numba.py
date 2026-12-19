@@ -143,6 +143,9 @@ if HAS_NUMBA:
 
         # 4. Standard linear strain B matrix (6, 12)
         B = np.zeros((6, 12), dtype=np.float64)
+        # A13-2: the shear rows are std Voigt order [12, 23, 31] (2026-12-17:
+        # rows 3,4,5 used to be [23, 31, 12], so the material dispatch read
+        # the wrong shear; isotropic materials are invariant).
         for a in range(4):
             dNx = dN_dX[0, a]
             dNy = dN_dX[1, a]
@@ -153,14 +156,14 @@ if HAS_NUMBA:
             B[1, col + 1] = dNy
             B[2, col + 2] = dNz
 
-            B[3, col + 1] = dNz
-            B[3, col + 2] = dNy
+            B[3, col]     = dNy
+            B[3, col + 1] = dNx
 
-            B[4, col]     = dNz
-            B[4, col + 2] = dNx
+            B[4, col + 1] = dNz
+            B[4, col + 2] = dNy
 
-            B[5, col]     = dNy
-            B[5, col + 1] = dNx
+            B[5, col]     = dNz
+            B[5, col + 2] = dNx
 
         # Dilatational vector: B_vol = row0 + row1 + row2 (12,)
         B_vol = np.zeros(12, dtype=np.float64)

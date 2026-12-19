@@ -184,8 +184,11 @@ def test_dload_types_and_blank_gravity_region():
     assert recs[2] == BodyForceRecord("S", "E", "BY", (0.0, 2.0, 0.0), None)
     with pytest.raises(NotImplementedError, match="P2NU"):
         parse_text("*DLOAD\nE, P2NU\n")
+    # omitted trailing components are zero (Abaqus Input Syntax Rules): the usual form in a 2D deck
+    recs, _ = parse_text("*DLOAD\nE, GRAV, 9.81, 0., -1.\n", step="S")
+    assert recs[0] == GravityRecord("S", "E", (0.0, -9.81, 0.0), None)
     with pytest.raises(InputError, match="direction vector"):
-        parse_text("*DLOAD\nE, GRAV, 9.81, 0., -1.\n")
+        parse_text("*DLOAD\nE, GRAV, 9.81\n")
 
 
 def test_dsload_pressure_only():

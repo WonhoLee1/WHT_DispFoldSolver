@@ -48,6 +48,7 @@ from dispsolver.material.catalog import is_linear_elastic
 from dispsolver.model.dof_map import constraint_to_global, constraint_u, refuse_inert_rotation
 from dispsolver.solver.convergence import field_correction_ok, field_residual_criteria_ok
 from dispsolver.solver.elimination import EliminationMixin
+from dispsolver.solver.step_controls import StepControlsMixin
 
 _HEX20_FACES = {
     "P1": ([0, 1, 2, 3], [8, 9, 10, 11]),
@@ -186,14 +187,20 @@ def _volume_shape_integrals(X: np.ndarray, what: str = "body load") -> np.ndarra
 
 # Small-strain kernels co-rotated under NLGEOM (element3d/cr_generic_3d); the
 # list lives in model/element_catalog.KERNELS.
-from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels
+from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels, hyperelastic_rules as _hyperelastic_rules
 from dispsolver.model.element_catalog import KERNELS as _KERNEL_TABLE
 _KERNELS_3D = _KERNEL_TABLE[3]
 _CR_WRAPPED_KERNELS = _cr_wrapped_kernels(3)
+_HYPERELASTIC_RULES = _hyperelastic_rules(3)
+
+# A13 정정: native kernels whose assemble calls feed elem_stress_init (A16/A13:
+# the element frame carries the initial stress).  A "native" kernel outside
+# this set with a nonzero s0 is refused by the guard in _assemble_physical.
+_NATIVE_S0_FED_3D = frozenset({1, 2, 3, 4, 7, 11, 13, 16, 17, 19, 20})
 
 
 
-class DynamicSolver3D(EliminationMixin):
+class DynamicSolver3D(StepControlsMixin, EliminationMixin):
     """3D Implicit Non-Linear Solver with Above-Abaqus Speed & Convergence Engine."""
 
     # implicit_dynamics.HHTIncrement while an HHT / Newmark increment runs: assemble_system
@@ -238,7 +245,7 @@ class DynamicSolver3D(EliminationMixin):
             else:
                 self.solution_controls = SolutionControl()
         else:
-            self.solution_controls = SolutionControl(preset="STANDARD")
+            self.solution_controls = self._step_controls = SolutionControl(preset="STANDARD")
 
         from dispsolver.solver.time_integrator_presets import resolve_time_integrator
         self.config_integrator = resolve_time_integrator(
@@ -726,7 +733,8 @@ class DynamicSolver3D(EliminationMixin):
         # Element type -> kernel: model/element_catalog.py is the only place
         # that decides it (NLGEOM, near-incompressibility and the material
         # only pick among the kernels the catalog lists for the type).
-        from dispsolver.model.element_catalog import ElementCatalog
+        from dispsolver.model.element_catalog import ElementCatalog, material_refusal
+        from dispsolver.material3d.numba_materials import is_hyperelastic_material
         elem_kernel_indices: Dict[int, List[int]] = {}
         failures: Dict[str, str] = {}
         subst: Dict[str, str] = {}
@@ -739,27 +747,18 @@ class DynamicSolver3D(EliminationMixin):
                 from dispsolver.material.resolve import material_nu
                 nu = material_nu(mat_obj)
             mt = int(self.elem_mat_types[idx]) if getattr(self, "elem_mat_types", None) is not None else MAT_LINEAR_ELASTIC
-            from dispsolver.material3d.numba_materials import is_hyperelastic_material
-            hyper = bool(is_hyperelastic_material(mt))
             try:
                 k, notes = ElementCatalog.resolve(et, 3, bool(self.nlgeom), nu=nu,
-                                                  linear_elastic=is_linear_elastic(mt), hyperelastic=hyper)
+                                                  linear_elastic=is_linear_elastic(mt),
+                                                  hyperelastic=is_hyperelastic_material(mt))
             except NotImplementedError as exc:
                 failures.setdefault(et, str(exc))
                 continue
             if k is None:
                 continue
-            if k == 15 and hyper:
-                failures.setdefault(
-                    et,
-                    f"element type {et}: hyperelastic material (id {mt}) is not implemented for C3D20/C3D20R kernel 15",
-                )
-                continue
-            if k == 4 and hyper:
-                failures.setdefault(
-                    et,
-                    f"element type {et}: hyperelastic material (id {mt}) is only implemented with NLGEOM=YES for C3D10M",
-                )
+            why = material_refusal(et, 3, k, mt, bool(self.nlgeom)) if k >= 0 else None
+            if why:
+                failures.setdefault(et, why)
                 continue
             if notes:
                 subst[et] = "; ".join(notes)
@@ -1163,7 +1162,11 @@ class DynamicSolver3D(EliminationMixin):
                             np.ascontiguousarray(sub_conn, dtype=np.int64),
                             np.ascontiguousarray(u_eval, dtype=np.float64))
 
-                    if k == 0:
+                    if k in _HYPERELASTIC_RULES:
+                        from dispsolver.element3d.hyperelastic_eas_numba import assemble_finite_strain_hyperelastic
+                        f_sub, K_sub, err = assemble_finite_strain_hyperelastic(
+                            _HYPERELASTIC_RULES[k], node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt)
+                    elif k == 0:
                         from dispsolver.element3d.c3d8_eas_tl_numba import assemble_mesh_c3d8_eas_tl_numba
                         f_sub, K_sub, err = assemble_mesh_c3d8_eas_tl_numba(
                             node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_stress_init=sub_stress_init
@@ -1397,6 +1400,16 @@ class DynamicSolver3D(EliminationMixin):
                             np.ascontiguousarray(node_coords_all, dtype=np.float64),
                             np.ascontiguousarray(sub_conn, dtype=np.int64),
                             np.ascontiguousarray(sub_stress_init, dtype=np.float64))
+                    elif (_KERNELS_3D[k].initial_stress == "native"
+                          and k not in _NATIVE_S0_FED_3D
+                          and np.any(sub_stress_init != 0.0)):
+                        # A13 정정 structural guard: a "native" kernel whose assemble
+                        # call does not feed elem_stress_init would silently drop a
+                        # nonzero s0.
+                        raise NotImplementedError(
+                            f"3D kernel {k} ({_KERNELS_3D[k].name}) is initial_stress='native' but its "
+                            f"assemble call does not feed elem_stress_init; a nonzero initial stress "
+                            f"would be silently dropped")
 
                     if cr_R is not None:
                         from dispsolver.element3d.cr_generic_3d import corotational_to_global
@@ -1534,6 +1547,13 @@ class DynamicSolver3D(EliminationMixin):
         is_fixed[fixed] = True
         tgt = np.fromiter(self.fixed_dofs.values(), dtype=np.float64,
                           count=len(self.fixed_dofs))
+        # The free equations see the part of the prescribed values still to be applied:
+        # K_ff du_f = r_f - K_fp (target - u_p).
+        change = tgt - u_k[fixed]
+        if np.any(change):
+            step = np.zeros(len(r_bc))
+            step[fixed] = change
+            r_bc -= K_global @ step
 
         if isinstance(K_global, csr_matrix):
             # Fast in-place CSR mask (0.005s vs 1.85s, zero memory reallocation)
@@ -1542,7 +1562,7 @@ class DynamicSolver3D(EliminationMixin):
                 K_bc_data, K_global.indptr, K_global.indices, is_fixed, penalty
             )
             K_bc = csr_matrix((K_bc_data, K_global.indices, K_global.indptr), shape=K_global.shape)
-            r_bc[fixed] = penalty * (tgt - u_k[fixed])
+            r_bc[fixed] = penalty * change
         else:
             # Fallback for non-CSR format
             from scipy.sparse import coo_matrix
@@ -1554,7 +1574,7 @@ class DynamicSolver3D(EliminationMixin):
                                    np.full(fixed.shape, penalty)])
             K_bc = coo_matrix((data, (rows, cols)),
                               shape=K_global.shape).tocsr()
-            r_bc[fixed] = penalty * (tgt - u_k[fixed])
+            r_bc[fixed] = penalty * change
 
         # Guard against structurally empty rows (isolated nodes / unreferenced DOFs)
         row_nnz = K_bc.indptr[1:] - K_bc.indptr[:-1]
@@ -2167,7 +2187,7 @@ class DynamicSolver3D(EliminationMixin):
         free_dof_mask, f_ext = self._begin_elimination(free_dof_mask, f_ext)
 
         u_k = self.u.copy()
-        u_start = u_k.copy()
+        u_start = self._take_increment_base(u_k)
 
         accelerator = None
         if use_anderson_accel:
@@ -2574,7 +2594,7 @@ class DynamicSolver3D(EliminationMixin):
         free_dof_mask, f_ext = self._begin_elimination(free_dof_mask, f_ext)
 
         u_k = self.u.copy()
-        u_start = u_k.copy()
+        u_start = self._take_increment_base(u_k)
         self._clear_contact_freeze()
         sdi = {"prev": self._contact_full_state(u_k), "recent": [], "sdi_iters": 0, "equil_iters": 0}
         raw_iter = 0
@@ -2760,6 +2780,10 @@ class DynamicSolver3D(EliminationMixin):
         t = 0.0
         step_inc = 0
         total_iters = 0
+        self._begin_step_controls(step)
+        if self.line_search_iters is not None:
+            warnings.warn("*CONTROLS, PARAMETERS=LINE SEARCH: the 3D solver does not use N^ls; it always halves a "
+                          "step that raises the residual (8 trials)", UserWarning, stacklevel=2)
         # per-solve() counters, read by execute_inp
         self.last_solve_stats = {"iterations": 0, "increments": 0, "max_increment_iterations": 0}
 
@@ -2848,6 +2872,8 @@ class DynamicSolver3D(EliminationMixin):
             f_ext = plan.f_ext(t_next, self.u)
 
             apply_interference(t_next, T_total)
+            if not dynamic:
+                self._apply_extrapolated_estimate(t_next, dt)
 
             # a dynamic integrator runs this same loop on the HHT effective system
             # (it used to run every step quasi-statically whatever the integrator)

@@ -165,3 +165,29 @@ def initial_stress_force(node_coords, elem_conn, stress_init):
                 _accumulate(f, coords, _dn_tet10(_TET10_PTS[p, 0], _TET10_PTS[p, 1], _TET10_PTS[p, 2]), 1.0 / 24.0, sig)
         f_out[e, :] = f
     return f_out
+
+
+@njit(cache=True)
+def initial_stress_force_single_3d(node_coords, s0):
+    """One element's initial-stress internal force (3*nn,): node_coords (nn, 3),
+    s0 (6,) in the std Voigt order xx yy zz xy yz xz.  Non-parallel: callable
+    from inside the self-wrapping co-rotational kernels (A13-1)."""
+    nn = node_coords.shape[0]
+    sig = np.array([[s0[0], s0[3], s0[5]], [s0[3], s0[1], s0[4]], [s0[5], s0[4], s0[2]]])
+    f = np.zeros(3 * nn)
+    if nn == 8:
+        for i in range(2):
+            for j in range(2):
+                for k in range(2):
+                    _accumulate(f, node_coords, _dn_hex8(_G2[i], _G2[j], _G2[k]), 1.0, sig)
+    elif nn == 20:
+        for i in range(3):
+            for j in range(3):
+                for k in range(3):
+                    _accumulate(f, node_coords, _dn_hex20(_G3[i], _G3[j], _G3[k]), _W3[i] * _W3[j] * _W3[k], sig)
+    elif nn == 4:
+        _accumulate(f, node_coords, _dn_tet4(), 1.0 / 6.0, sig)
+    elif nn == 10:
+        for p in range(4):
+            _accumulate(f, node_coords, _dn_tet10(_TET10_PTS[p, 0], _TET10_PTS[p, 1], _TET10_PTS[p, 2]), 1.0 / 24.0, sig)
+    return f

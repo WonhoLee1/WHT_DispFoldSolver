@@ -75,7 +75,7 @@ def test_corotational_multimaterial_assembly():
         1: {'type': 'neo_hookean', 'C10': 0.1, 'D1': 0.01}
     }
 
-    solver = DynamicSolver3D(mesh, materials=materials)
+    solver = DynamicSolver3D(mesh, materials=materials, nlgeom=False)
     u_zeros = np.zeros(solver.num_dofs, dtype=np.float64)
     K_g, f_int = solver.assemble_system(u_zeros, dt=1.0)
 

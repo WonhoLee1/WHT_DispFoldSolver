@@ -74,7 +74,11 @@ class MultiStepExecutor:
         """
         use_dim = dim if dim is not None else self.dim
         if solver_factory is None:
-            self.solver, self.sys = self.model.create_solver(notices=notices, dim=use_dim)
+            # The kernels (and the refusal of materials they cannot run) depend on NLGEOM, so the solver starts
+            # with the setting of the first analysis step; solve() switches it for later steps.
+            first = next((s for s in self.model.steps.values() if s is not self.model.initial_step), None)
+            self.solver, self.sys = self.model.create_solver(
+                notices=notices, dim=use_dim, nlgeom=None if first is None else getattr(first, "nlgeom", None))
         else:
             self.solver, self.sys = solver_factory()
         return self.solver, self.sys
@@ -177,6 +181,13 @@ class MultiStepExecutor:
         if save_dir is not None:
             os.makedirs(save_dir, exist_ok=True)
         for step_name, step in self.model.steps.items():
+            # The Initial step is a container for base BCs / predefined fields
+            # (procedure "INITIAL", time_period=0), not an analysis step --
+            # the CLI (cli/run_inp.py) skips it for the same reason. Running
+            # it would engage NLGEOM (Step.nlgeom defaults True) and force a
+            # NLGEOM=NO analysis to run with large deformation.
+            if getattr(step, "procedure", "") == "INITIAL":
+                continue
             ok = self.execute_step(step, from_parent_checkpoint=True)
             if ok and save_dir is not None:
                 p_path = os.path.join(save_dir, f"result_branch_{step_name}.pkl")

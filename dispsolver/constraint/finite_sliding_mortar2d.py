@@ -2,12 +2,13 @@
 
 Every segment is extruded by h, the mean slave segment length, into a quadrilateral whose two layers move
 together: u3 = P u2 with zero out-of-plane displacement.  The strip of `FiniteSlidingDualMortar3D`
-(formulation and references there) then gives, per unit thickness,
+(formulation and references there) then gives, scaled by the out-of-plane `thickness` t,
 
-    f2 = P^T f3 / h,    K2 = P^T K3 P / h,
+    f2 = P^T f3 * (t / h),    K2 = P^T K3 P * (t / h),
 
-and K2 is the exact derivative of f2 because P and h are constant.  The dual basis of a product mesh is the
+and K2 is the exact derivative of f2 because P, h and t are constant.  The dual basis of a product mesh is the
 product of the dual bases, so both layers carry equal nodal pressures and the result does not depend on h.
+Pressures (CPRESS) are thickness-independent; forces scale with t (t=1.0 reproduces per-unit-thickness).
 Plane strain and plane stress only: an axisymmetric surface would need a height proportional to the radius.
 """
 from __future__ import annotations
@@ -27,7 +28,7 @@ class FiniteSlidingMortar2D:
 
     Segments are ordered with their body on the left, as the faces of counter-clockwise elements are.
     Arguments and contract are those of `FiniteSlidingDualMortar3D`; displacements, forces and node ids are
-    those of the 2D mesh, forces per unit thickness.
+    those of the 2D mesh, forces scaled by the out-of-plane thickness.
     """
 
     shrink_uses_largest_penetration = FiniteSlidingDualMortar3D.shrink_uses_largest_penetration
@@ -43,11 +44,16 @@ class FiniteSlidingMortar2D:
         augmented_lagrange: bool = False,
         augmentation_tolerance: Optional[float] = None,
         master_interior: Optional[Dict[tuple, np.ndarray]] = None,
+        thickness: float = 1.0,
         name: str = "FINITE_SLIDING_MORTAR_2D",
         **options: Any,
     ):
         """`options`: position_tolerance, opposing_normal_threshold, mortar_type, friction_coefficient,
         elastic_slip and slip_tolerance of the 3D class."""
+        t_val = float(thickness)
+        if not np.isfinite(t_val) or t_val <= 0.0:
+            raise ValueError(f"{name}: thickness must be positive, got {thickness!r}")
+        self.thickness = t_val
         self.name = name
         self.slave_segments = [tuple(s) for s in slave_segments]
         self.master_segments = [tuple(s) for s in master_segments]
@@ -157,14 +163,15 @@ class FiniteSlidingMortar2D:
     def assemble(self, u: np.ndarray) -> Tuple[np.ndarray, Tuple[np.ndarray, np.ndarray, np.ndarray], Dict[str, float]]:
         """Contact force (len(u),), tangent d f / d u as (rows, cols, data), and statistics."""
         f3, (rows, cols, data), stats = self._strip.assemble(self._lift(u))
-        n, h = self._n, self._height
+        n = self._n
+        scale = self.thickness / self._height
         force = np.zeros(len(u))
-        force[: 2 * n] = f3.reshape(2, n, 3)[:, :, :2].sum(axis=0).ravel() / h
+        force[: 2 * n] = f3.reshape(2, n, 3)[:, :, :2].sum(axis=0).ravel() * scale
         plane = (rows % 3 < 2) & (cols % 3 < 2)
         rows, cols = (2 * (i // 3 % n) + i % 3 for i in (rows[plane], cols[plane]))
-        K = sp.csr_matrix((data[plane] / h, (rows, cols)), shape=(len(u), len(u))).tocoo()  # adds up the layers
+        K = sp.csr_matrix((data[plane] * scale, (rows, cols)), shape=(len(u), len(u))).tocoo()  # adds up the layers
         stats = {**stats, "n_active": 0.5 * stats["n_active"], "n_triplets": float(K.nnz),
-                 "total_normal_force": stats["total_normal_force"] / h}
+                 "total_normal_force": stats["total_normal_force"] * scale}
         return force, (K.row.astype(np.int32), K.col.astype(np.int32), K.data), stats
 
     def penetration(self, u: np.ndarray) -> Dict[int, float]:

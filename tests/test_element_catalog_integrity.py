@@ -12,7 +12,7 @@ import re
 import numpy as np
 import pytest
 
-from dispsolver.model.element_catalog import KERNELS, ElementCatalog, cr_wrapped_kernels
+from dispsolver.model.element_catalog import KERNELS, ElementCatalog, cr_wrapped_kernels, hyperelastic_rules
 
 
 def _assembly_branches(module) -> set:
@@ -25,14 +25,18 @@ def _assembly_branches(module) -> set:
 def test_every_kernel_in_the_table_has_an_assembly_branch_and_vice_versa():
     import dispsolver.solver2d.dynamic2d as d2
     import dispsolver.solver3d.dynamic3d as d3
-    assert _assembly_branches(d3) == set(KERNELS[3])
-    assert _assembly_branches(d2) == set(KERNELS[2])
+    # the finite-strain hyperelastic kernels share one branch that takes the element rule from the table
+    for module, dim in ((d3, 3), (d2, 2)):
+        assert "assemble_finite_strain_hyperelastic(" in inspect.getsource(module)
+        assert _assembly_branches(module).isdisjoint(hyperelastic_rules(dim))
+        assert _assembly_branches(module) | set(hyperelastic_rules(dim)) == set(KERNELS[dim])
 
 
 def test_every_descriptor_points_at_existing_kernels():
     for d in ElementCatalog.all_descriptors():
         for k in (d.kernel_nlgeom_yes, d.kernel_nlgeom_no, d.kernel_yes_incompressible,
-                  d.kernel_no_incompressible, d.kernel_yes_inelastic, d.kernel_no_inelastic):
+                  d.kernel_no_incompressible, d.kernel_yes_inelastic, d.kernel_no_inelastic,
+                  d.kernel_yes_hyperelastic):
             assert k is None or k in KERNELS[d.dimension], (d.type_name, k)
 
 
@@ -53,7 +57,7 @@ def test_no_hand_written_dispatch_chain_is_left():
 
 @pytest.mark.parametrize("et,dim,nlgeom,nu,lin,expect", [
     ("C3D8", 3, True, 0.3, True, 1), ("C3D8", 3, False, 0.3, True, 16),
-    ("C3D10", 3, False, 0.49, True, 4), ("C3D8I", 3, True, 0.3, False, 0),
+    ("C3D10", 3, False, 0.49, True, 5), ("C3D8I", 3, True, 0.3, False, 0),
     ("C3D8I", 3, False, 0.3, True, 18), ("CPE4", 2, True, 0.3, True, 5), ("CPE4", 2, False, 0.3, True, 0),
     ("CAX4", 2, False, 0.3, True, 17),
 ])

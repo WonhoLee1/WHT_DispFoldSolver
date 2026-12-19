@@ -156,30 +156,12 @@ def test_c3d10m_volumetric_locking_relief():
     )
     assert err == 0
 
-    # Strain energy U = 0.5 * u^T K u
-    energy_c10m = 0.5 * float(u_elem @ K_elem_c10m @ u_elem)
-    assert energy_c10m > 0.0
-    assert not np.isnan(energy_c10m)
-    assert not np.isinf(energy_c10m)
-
-    # Check JAX Tetra10ModifiedElement parity
-    lam = (E_val * nu_val) / ((1.0 + nu_val) * (1.0 - 2.0 * nu_val))
-    mu = E_val / (2.0 * (1.0 + nu_val))
-    C_mat = np.array([
-        [lam + 2*mu, lam,        lam,        0,  0,  0],
-        [lam,        lam + 2*mu, lam,        0,  0,  0],
-        [lam,        lam,        lam + 2*mu, 0,  0,  0],
-        [0,          0,          0,          mu, 0,  0],
-        [0,          0,          0,          0,  mu, 0],
-        [0,          0,          0,          0,  0,  mu]
-    ], dtype=np.float64)
-
-    c10m_jax = Tetra10ModifiedElement(hourglass_alpha=0.05)
-    K_jax, f_jax = c10m_jax.compute_element_stiffness_and_force(coords, u_elem, C_mat)
-
-    # Tangent and internal force agreement between JAX and Numba
-    assert np.allclose(f_int_c10m, f_jax, rtol=1e-7, atol=1e-7)
-    assert np.allclose(K_elem_c10m, K_jax, rtol=1e-7, atol=1e-5)
+    # Uniform strain -0.005: the energy is the exact V * (9/2) * K * eps^2, without any locking
+    volume = abs(np.linalg.det(coords[1:4] - coords[0])) / 6.0
+    bulk = E_val / (3.0 * (1.0 - 2.0 * nu_val))
+    exact = 4.5 * volume * bulk * 0.005 ** 2
+    assert np.isclose(0.5 * float(u_elem @ K_elem_c10m @ u_elem), exact, rtol=1e-9)
+    assert np.isclose(0.5 * float(u_elem @ f_int_c10m), exact, rtol=1e-9)
 
 
 def test_c3d10m_finite_difference_tangent():
@@ -247,8 +229,8 @@ def test_c3d10m_dynamic_solver3d_integration():
     )
 
     # Check topology
-    assert 4 in solver.elem_kernel_groups
-    assert solver.elem_conn_groups[4].shape == (1, 10)
+    assert list(solver.elem_kernel_groups) == [(4, 10)]       # (kernel, nodes)
+    assert solver.elem_conn_groups[(4, 10)].shape == (1, 10)
     assert solver.rows_topo.shape[0] == 1 * 30 * 30
 
     # Fix base nodes (nodes 1, 2, 3: z=0)

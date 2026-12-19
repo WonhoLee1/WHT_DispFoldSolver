@@ -11,6 +11,7 @@ Mirrors DynamicSolver3D architecture for 100% parity across dimensions:
 """
 
 from __future__ import annotations
+import os
 import time
 from typing import Dict, List, Tuple, Optional, Any
 import numpy as np
@@ -31,6 +32,7 @@ from dispsolver.solver2d.assembly_utils2d import (
 )
 from dispsolver.model.dof_map import constraint_to_global, constraint_u, refuse_inert_rotation
 from dispsolver.solver.elimination import EliminationMixin
+from dispsolver.solver.step_controls import StepControlsMixin
 from dispsolver.constraint3d.augmentation import max_violation
 from dispsolver.solver.convergence import (
     compute_force_scale,
@@ -50,14 +52,21 @@ from dispsolver.solver3d.assembly_utils import (
 
 # Small-strain plane kernels co-rotated under NLGEOM (element2d/cr_generic_2d):
 # 6 CPE3, 7 CPE6, 9 CPE8, 10 CPE8R, 18 T2D2.
-from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels
+from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels, hyperelastic_rules as _hyperelastic_rules
 from dispsolver.material.catalog import is_linear_elastic
 from dispsolver.material3d.numba_materials import get_default_sdv_count
 _CR_WRAPPED_KERNELS_2D = _cr_wrapped_kernels(2)
+_HYPERELASTIC_RULES_2D = _hyperelastic_rules(2)
+
+# A13 정정: the self-wrapping co-rotational kernels whose assemble calls feed
+# elem_stress_init natively (the element frame carries the initial stress and
+# the co-rotational transform rotates it).  A "native" kernel outside this set
+# with a nonzero s0 is refused by the guard in _assemble_physical.
+_NATIVE_S0_FED_2D = frozenset({5, 11, 12, 13, 14, 21})
 from dispsolver.model.element_catalog import KERNELS as _KERNEL_TABLE
 _KERNELS_2D = _KERNEL_TABLE[2]
 
-class DynamicSolver2D(EliminationMixin):
+class DynamicSolver2D(StepControlsMixin, EliminationMixin):
     """Production 2D Non-Linear Newton-Raphson Finite Element Solver."""
 
     # implicit_dynamics.HHTIncrement while an HHT / Newmark increment runs: assemble_system
@@ -137,6 +146,17 @@ class DynamicSolver2D(EliminationMixin):
 
         self.solution_controls: Optional[Any] = None
         self.cutback_count: int = 0
+        # Line search (R7): None = the legacy always-Armijo behaviour (6 trials,
+        # accept on max(r_n, 1e-4 r_0, 1e-6) or keep the best trial); 0 = full
+        # Newton step (Abaqus N^ls=0 for Newton) with the element-inversion
+        # halving protection; n > 0 = Armijo with n trials. A deck
+        # *CONTROLS, PARAMETERS=LINE SEARCH record supplies it (StepControlsMixin).
+        # The Abaqus-style default (0) is decided by the user (PRD 9.2); the
+        # env var DISPFOLD_2D_LINE_SEARCH=0|legacy|<n> pins it for A/B runs.
+        self.line_search_iters: Optional[int] = None
+        _env_ls = os.environ.get("DISPFOLD_2D_LINE_SEARCH")
+        if _env_ls is not None:
+            self.line_search_iters = None if _env_ls.lower() == "legacy" else int(_env_ls)
         self._f_node_mag: Optional[np.ndarray] = None
         self._X_flat: Optional[np.ndarray] = None
         self._last_n_sdi: int = 0
@@ -245,6 +265,10 @@ class DynamicSolver2D(EliminationMixin):
         max_sdvs = 7
         for mt in self.elem_mat_types:
             max_sdvs = max(max_sdvs, get_default_sdv_count(mt))
+        from dispsolver.element3d.hyperelastic_eas_numba import extra_state
+        from dispsolver.material3d.numba_materials import is_hyperelastic_material
+        if any(is_hyperelastic_material(int(mt)) for mt in self.elem_mat_types):
+            max_sdvs += extra_state(2)                   # kinematic history of the incompatible-mode element
         self.elem_sdvs = np.zeros((n_elems, 9, max_sdvs), dtype=np.float64)
         # *INITIAL CONDITIONS, TYPE=STRESS: element value, Abaqus plane-strain order xx yy zz xy
         self.elem_stress_init = np.zeros((n_elems, 4), dtype=np.float64)
@@ -261,8 +285,17 @@ class DynamicSolver2D(EliminationMixin):
         # Map element types to kernel group index k with Material- & Kinematic-Adaptive NLGEOM Dispatch
         # Element type -> kernel: model/element_catalog.py decides (NLGEOM,
         # plane stress, axisymmetry, hybrid/reduced substitutions included).
-        from dispsolver.model.element_catalog import ElementCatalog
+        from dispsolver.model.element_catalog import ElementCatalog, material_refusal
+        from dispsolver.material3d.numba_materials import is_hyperelastic_material
         elem_kernel_indices: Dict[int, List[int]] = {}
+        # Out-of-plane thickness per element (A14): from the deck's *SOLID SECTION
+        # data line via mesh.thickness_by_pid (assembly). Kernels integrate per unit
+        # thickness; the group carries one thickness and f/K are scaled by it in
+        # _assemble_physical. Excluded: CAX (axisymmetric), T2D2 (section area),
+        # COH2D4 (already reads props[9]).
+        _tmap = getattr(self.mesh, "thickness_by_pid", None) or {}
+        _NO_THICK_KERNELS = {15, 16, 17, 18, 19}
+        self._elem_thickness = np.ones(len(elements_list), dtype=np.float64)
         failures: Dict[str, str] = {}
         subst: Dict[str, str] = {}
         for idx, elem in enumerate(elements_list):
@@ -275,11 +308,17 @@ class DynamicSolver2D(EliminationMixin):
                 nu = material_nu(mat_obj)
             linear_elastic = is_linear_elastic(int(self.elem_mat_types[idx]))
             try:
-                k, notes = ElementCatalog.resolve(et, 2, bool(self.nlgeom), nu=nu, linear_elastic=linear_elastic)
+                k, notes = ElementCatalog.resolve(
+                    et, 2, bool(self.nlgeom), nu=nu, linear_elastic=linear_elastic,
+                    hyperelastic=is_hyperelastic_material(int(self.elem_mat_types[idx])))
             except NotImplementedError as exc:
                 failures.setdefault(et, str(exc))
                 continue
             if k is None:
+                continue
+            why = material_refusal(et, 2, k, int(self.elem_mat_types[idx]), bool(self.nlgeom)) if k >= 0 else None
+            if why:
+                failures.setdefault(et, why)
                 continue
             from dispsolver.model.element_catalog import KERNELS as _K2
             if _K2[2][k].elastic_only and not linear_elastic:
@@ -300,7 +339,14 @@ class DynamicSolver2D(EliminationMixin):
                 continue
             if notes:
                 subst[et] = "; ".join(notes)
-            elem_kernel_indices.setdefault((k, len(elem.node_ids)), []).append(idx)
+            t_e = 1.0 if k in _NO_THICK_KERNELS else float(_tmap.get(pid, 1.0))
+            self._elem_thickness[idx] = t_e
+            if k == 19 and pid in _tmap:
+                # COH2D4 kernel reads its out-of-plane thickness from props[9]
+                # (coh2d4_numba); the deck *SOLID/*COHESIVE SECTION thickness must
+                # reach it there (it never came from the material dict alone).
+                self.elem_props[idx, 9] = float(_tmap[pid])
+            elem_kernel_indices.setdefault((k, len(elem.node_ids), t_e), []).append(idx)
 
         if failures:
             raise NotImplementedError("; ".join(failures.values()))
@@ -319,7 +365,7 @@ class DynamicSolver2D(EliminationMixin):
         self._lumped_mass_cache = None          # regrouped: the lumped mass follows the kernels' nodes
         self.elem_conn_groups = {}
         for g_key, indices in self.elem_kernel_groups.items():
-            k_val, n_nodes_val = g_key
+            k_val, n_nodes_val = g_key[0], g_key[1]
             n_use = min(n_nodes_val, _KERNELS[2][k_val].nodes)   # kernel consumes its own node count
             self.elem_conn_groups[g_key] = np.array(
                 [[nid_map[nid] for nid in elements_list[i].node_ids[:n_use]] for i in indices],
@@ -481,6 +527,9 @@ class DynamicSolver2D(EliminationMixin):
                     coords_e = node_coords[conn_e]
                     f_th_e = np.zeros(8, dtype=np.float64)
                     compute_element_thermal_force_2d(coords_e, alpha, delta_T, E_val, nu_val, f_th_e)
+                    # A14: the thermal force integral is over the element volume
+                    # (area x out-of-plane thickness); the kernel helper is per unit t.
+                    f_th_e *= float(getattr(self, "_elem_thickness", np.ones(len(elements_list)))[e])
                     for a in range(4):
                         nid_idx = conn_e[a]
                         dx_dof = self.dof_map.transl_dofs[nid_idx, 0]
@@ -548,7 +597,12 @@ class DynamicSolver2D(EliminationMixin):
                     np.ascontiguousarray(sub_conn, dtype=np.int64),
                     np.ascontiguousarray(u_eval, dtype=np.float64))
 
-            if k == 0:
+            if k in _HYPERELASTIC_RULES_2D:
+                from dispsolver.element3d.hyperelastic_eas_numba import assemble_finite_strain_hyperelastic
+                f_sub, K_sub, err = assemble_finite_strain_hyperelastic(
+                    _HYPERELASTIC_RULES_2D[k], np.ascontiguousarray(node_coords_all[:, :2], dtype=np.float64), sub_conn,
+                    u_eval, sub_mat, sub_props, sub_sdvs, dt)
+            elif k == 0:
                 from dispsolver.element2d.cpe4_numba import assemble_mesh_cpe4_numba
                 f_sub, K_sub, err = assemble_mesh_cpe4_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 1:
@@ -557,6 +611,11 @@ class DynamicSolver2D(EliminationMixin):
             elif k == 2:
                 from dispsolver.element2d.cpe4r_numba import assemble_mesh_cpe4r_numba
                 f_sub, K_sub, err = assemble_mesh_cpe4r_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+            elif k == 29:
+                # A15: NLGEOM=NO CPE4R runs the small-strain kernel (the GL
+                # kernel 2 is kept for the co-rotational wrapper's bit-parity)
+                from dispsolver.element2d.cpe4r_numba import assemble_mesh_cpe4r_ss_numba
+                f_sub, K_sub, err = assemble_mesh_cpe4r_ss_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 3:
                 from dispsolver.element2d.cpe4h_numba import assemble_mesh_cpe4h_numba
                 f_sub, K_sub, err = assemble_mesh_cpe4h_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
@@ -565,7 +624,7 @@ class DynamicSolver2D(EliminationMixin):
                 f_sub, K_sub, err = assemble_mesh_cpe4_fbar_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 5:
                 from dispsolver.element2d.cpe4_cr_numba import assemble_mesh_cpe4_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe4_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             elif k == 6:
                 from dispsolver.element2d.cpe3_numba import assemble_mesh_cpe3_numba
                 f_sub, K_sub, err = assemble_mesh_cpe3_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
@@ -583,16 +642,16 @@ class DynamicSolver2D(EliminationMixin):
                 f_sub, K_sub, err = assemble_mesh_cpe8r_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 11:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4i_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4i_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe4i_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             elif k == 12:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4h_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4h_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe4h_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             elif k == 13:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4r_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4r_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe4r_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             elif k == 14:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe6m_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe6m_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe6m_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             elif k == 15:
                 from dispsolver.element2d.cpe8_numba import assemble_mesh_cax8_numba
                 f_sub, K_sub, err = assemble_mesh_cax8_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
@@ -613,9 +672,23 @@ class DynamicSolver2D(EliminationMixin):
                 f_sub, K_sub, err = assemble_mesh_cpe4ih_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 21:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4ih_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4ih_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe4ih_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
             else:
                 raise ValueError(f"Unknown element kernel index: {k}")
+
+            # A13 정정 structural guard: a "native" kernel whose assemble call
+            # does not feed elem_stress_init would silently drop a nonzero s0.
+            if (_KERNELS_2D[k].initial_stress == "native"
+                    and k not in _NATIVE_S0_FED_2D
+                    and np.any(self.elem_stress_init[elem_indices] != 0.0)):
+                raise NotImplementedError(
+                    f"2D kernel {k} ({_KERNELS_2D[k].name}) is initial_stress='native' but its assemble "
+                    f"call does not feed elem_stress_init; a nonzero initial stress would be silently dropped")
+
+            if k == 12 and np.any(self.elem_stress_init[elem_indices] != 0.0) and any(
+                    is_hyperelastic_material(int(m)) for m in np.unique(self.elem_mat_types[elem_indices])):
+                raise NotImplementedError("CPE4H with a hyperelastic material and NLGEOM=YES: "
+                                          "*INITIAL CONDITIONS, TYPE=STRESS is not implemented")
 
             if update_state:
                 self.elem_sdvs[elem_indices] = sub_sdvs
@@ -630,6 +703,15 @@ class DynamicSolver2D(EliminationMixin):
                     np.ascontiguousarray(node_coords_all[:, :2], dtype=np.float64),
                     np.ascontiguousarray(sub_conn, dtype=np.int64),
                     np.ascontiguousarray(self.elem_stress_init[elem_indices], dtype=np.float64))
+
+            # Out-of-plane thickness (A14): kernels are per unit thickness, so scale
+            # force and tangent by the group thickness (initial-stress force above
+            # included). Stress/strain/SDV fields are intensive and unchanged.
+            # Skipped at t == 1 so existing results stay bit-identical.
+            t_g = float(g_key[2]) if isinstance(g_key, tuple) and len(g_key) > 2 else 1.0
+            if t_g != 1.0:
+                f_sub = np.asarray(f_sub, dtype=np.float64) * t_g
+                K_sub = np.asarray(K_sub, dtype=np.float64) * t_g
 
             if cr_cs is not None:
                 from dispsolver.element2d.cr_generic_2d import corotational_to_global_2d
@@ -757,6 +839,13 @@ class DynamicSolver2D(EliminationMixin):
         is_fixed = np.zeros(K_global.shape[0], dtype=bool)
         is_fixed[fixed] = True
         tgt = np.fromiter(self.fixed_dofs.values(), dtype=np.float64, count=len(self.fixed_dofs))
+        # The free equations see the part of the prescribed values still to be applied:
+        # K_ff du_f = r_f - K_fp (target - u_p).
+        change = tgt - u_k[fixed]
+        if np.any(change):
+            step = np.zeros(len(r_bc))
+            step[fixed] = change
+            r_bc -= K_global @ step
 
         if isinstance(K_global, csr_matrix):
             K_bc_data = K_global.data.copy()
@@ -764,7 +853,7 @@ class DynamicSolver2D(EliminationMixin):
                 K_bc_data, K_global.indptr, K_global.indices, is_fixed, penalty
             )
             K_bc = csr_matrix((K_bc_data, K_global.indices, K_global.indptr), shape=K_global.shape)
-            r_bc[fixed] = penalty * (tgt - u_k[fixed])
+            r_bc[fixed] = penalty * change
         else:
             # Fallback for non-CSR format
             from scipy.sparse import coo_matrix
@@ -774,7 +863,7 @@ class DynamicSolver2D(EliminationMixin):
             cols = np.concatenate([coo.col[keep], fixed])
             data = np.concatenate([coo.data[keep], np.full(fixed.shape, penalty)])
             K_bc = coo_matrix((data, (rows, cols)), shape=K_global.shape).tocsr()
-            r_bc[fixed] = penalty * (tgt - u_k[fixed])
+            r_bc[fixed] = penalty * change
 
         row_nnz = K_bc.indptr[1:] - K_bc.indptr[:-1]
         empty_rows = np.where(row_nnz == 0)[0]
@@ -960,7 +1049,7 @@ class DynamicSolver2D(EliminationMixin):
         free_dof_mask, f_ext = self._begin_elimination(free_dof_mask, f_ext)
 
         u_k = self.u.copy()
-        u_start = u_k.copy()
+        u_start = self._take_increment_base(u_k)
 
         accelerator = None
         if use_anderson_accel:
@@ -978,6 +1067,15 @@ class DynamicSolver2D(EliminationMixin):
         max_raw_iters = max_iters + max_sdi_iters
         has_constraints = len(self.constraints) > 0
         r_0_norm = None
+        # R7 full-step divergence guard (Abaqus *CONTROLS, PARAMETERS=TIME
+        # INCREMENTATION): with N^ls = 0 the raw Newton step is taken, so a
+        # diverging trajectory is detected the Abaqus way — after I_0
+        # iterations, a residual that increased in two consecutive iterations
+        # fails the increment (the solve() driver then cuts back).
+        full_step = (getattr(self, "line_search_iters", None) is not None
+                     and self.line_search_iters <= 0)
+        r_hist1: Optional[float] = None
+        r_hist2: Optional[float] = None
 
         is_sdi = False
         bc_err = 0.0
@@ -1003,6 +1101,16 @@ class DynamicSolver2D(EliminationMixin):
             q = self._force_scale(f_int, f_ext, free_dof_mask)
             if r_0_norm is None or r_norm > r_0_norm:
                 r_0_norm = max(r_norm, q, 1.0)
+
+            if full_step:
+                tic = getattr(self.solution_controls, "time_incrementation", None) if self.solution_controls else None
+                i_0 = int(getattr(tic, "I_0", 4)) if tic is not None else 4
+                if (iter_count > i_0 and r_hist1 is not None and r_hist2 is not None
+                        and r_norm > r_hist1 > r_hist2):
+                    self._clear_contact_freeze()
+                    self._last_n_sdi = int(sdi["sdi_iters"])
+                    return False, iter_count
+            r_hist2, r_hist1 = r_hist1, r_norm
 
             current_active_set = self._contact_full_state(u_k)
             is_sdi = sdi_update(sdi, current_active_set, self.constraints, u_k, freeze_window=2)
@@ -1123,13 +1231,24 @@ class DynamicSolver2D(EliminationMixin):
 
                 accelerator.pop_last()
 
-            # Robust Armijo line search
+            # Line search (R7): N^ls wiring. line_search_iters None = the legacy
+            # always-Armijo behaviour (unchanged); 0 = full Newton step
+            # (Abaqus N^ls=0 for Newton) with the element-inversion halving
+            # protection; n > 0 = the Armijo search with n trials.
+            n_ls = getattr(self, "line_search_iters", None)
+            if n_ls is None:
+                n_trials, accept_first_valid = 6, False
+            elif n_ls <= 0:
+                n_trials, accept_first_valid = 6, True
+            else:
+                n_trials, accept_first_valid = int(n_ls), False
+
             s = 1.0
             best_r_norm = float("inf")
             best_u = None
             found_valid = False
 
-            for _ in range(6):
+            for _ in range(n_trials):
                 u_trial = u_k + s * du
                 for dof, target_val in self.fixed_dofs.items():
                     u_trial[dof] = target_val
@@ -1143,7 +1262,7 @@ class DynamicSolver2D(EliminationMixin):
                     best_r_norm = r_t_norm
                     best_u = u_trial
                     found_valid = True
-                if r_t_norm <= max(r_norm, 1e-4 * r_0_norm, 1e-6):
+                if accept_first_valid or r_t_norm <= max(r_norm, 1e-4 * r_0_norm, 1e-6):
                     best_u = u_trial
                     found_valid = True
                     break
@@ -1210,7 +1329,16 @@ class DynamicSolver2D(EliminationMixin):
     def _lower_step(self, step: Any, sys: Optional[Any], total_time: Optional[float] = None):
         """The step's BCs and loads, resolved once (dispsolver.model.step_plan)."""
         from dispsolver.model.step_plan import lower_step
-        return lower_step(step, sys, self.mesh, 2, self.nlgeom, total_time=total_time)
+        return lower_step(step, sys, self.mesh, 2, self.nlgeom, total_time=total_time,
+                          explicit_density=self._explicit_density)
+
+    def _explicit_density(self, row: int) -> float:
+        """Density the deck gives element `row` (0.0 when its material has none)
+        -- mirrors DynamicSolver3D._explicit_density for *DLOAD GRAV."""
+        from dispsolver.solver.implicit_dynamics import material_density
+        elem = list(self.mesh.elements.values())[row]
+        mat = self.materials.get(getattr(elem, "pid", 0)) if isinstance(getattr(self, "materials", None), dict) else None
+        return float(material_density(mat))
 
     def _apply_plan_bcs(self, plan: Any, t: float) -> None:
         """Replace the Dirichlet set by the plan's prescribed DOFs at time t."""
@@ -1266,8 +1394,7 @@ class DynamicSolver2D(EliminationMixin):
         self.history_t = [0.0]
         self._u_step_start = self.u.copy()
         self.cutback_count = 0
-        if getattr(self, "solution_controls", None) is None and getattr(step, "control", None) is not None:
-            self.solution_controls = step.control
+        self._begin_step_controls(step)
 
         if verbose:
             print(f"=== Starting 2D Step '{step.name}' Solve (Time Period: {total_time:.3f} s) ===", flush=True)
@@ -1332,6 +1459,13 @@ class DynamicSolver2D(EliminationMixin):
             f_ext_n = plan.f_ext(t_curr, self.u) if dynamic else None
 
             u_prev = self.u.copy()
+
+            if not dynamic:
+                # R7: initial-solution estimate for this increment (recomputed
+                # on every attempt, so a cutback's new dt applies; the first
+                # increment of the step starts without extrapolation). The
+                # cutback below restores the CONVERGED u_prev, not the estimate.
+                self._apply_extrapolated_estimate(t_next, dt)
             sdvs_prev = self.elem_sdvs.copy()
             constraint_states_prev = [
                 c.capture_state() if hasattr(c, "capture_state") else None

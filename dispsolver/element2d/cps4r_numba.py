@@ -21,6 +21,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit, prange
 
+from dispsolver.element2d.cpe4r_numba import enhanced_hourglass_tangent
 from dispsolver.material3d.numba_materials import resolve_hourglass_mode
 
 # Flanagan-Belytschko base hourglass mode at 4 corners
@@ -304,22 +305,7 @@ def compute_cps4r_element_numba(
             fe[2 * i + 0] += fq0 * gamma[i] + tau_spin * vx[i]
             fe[2 * i + 1] += fq1 * gamma[i] + tau_spin * vy[i]
 
-        M00 = Hq[0, 0] * c_rot - Hq[0, 1] * s_rot
-        M01 = Hq[0, 0] * s_rot + Hq[0, 1] * c_rot
-        M10 = Hq[1, 0] * c_rot - Hq[1, 1] * s_rot
-        M11 = Hq[1, 0] * s_rot + Hq[1, 1] * c_rot
-
-        Kmat00 = c_rot * M00 - s_rot * M10
-        Kmat01 = c_rot * M01 - s_rot * M11
-        Kmat10 = s_rot * M00 + c_rot * M10
-        Kmat11 = s_rot * M01 + c_rot * M11
-
-        for a in range(4):
-            for b in range(4):
-                Ke[2 * a + 0, 2 * b + 0] += Kmat00 * gamma[a] * gamma[b]
-                Ke[2 * a + 0, 2 * b + 1] += Kmat01 * gamma[a] * gamma[b]
-                Ke[2 * a + 1, 2 * b + 0] += Kmat10 * gamma[a] * gamma[b]
-                Ke[2 * a + 1, 2 * b + 1] += Kmat11 * gamma[a] * gamma[b]
+        Ke += enhanced_hourglass_tangent(gamma, bx, by, Hq, c_rot, s_rot, n_rot, q_ref_0, q_ref_1, t0, t1)
 
     Ke = 0.5 * (Ke + Ke.T)
     return fe, Ke, has_error
