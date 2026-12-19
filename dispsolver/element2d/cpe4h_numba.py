@@ -15,9 +15,6 @@ from dispsolver.material3d.numba_materials import (
     material_dispatch_3d,
     _eig3x3_jacobi_numba,
     is_hyperelastic_material,
-    MAT_HYPER_VISCOELASTIC,
-    MAT_HYPERELASTIC_ARRUDA_BOYCE,
-    MAT_HYPERELASTIC_MOONEY_RIVLIN,
 )
 
 @njit(fastmath=True)
@@ -244,37 +241,6 @@ def _compute_cpe4h_tl_q1p0_numba(
         for r in range(4):
             for c in range(4):
                 C_bar4[r, c] = C_bar6[r, c]
-
-        # Strip un-pushed scalar vol_boost from MAT_HYPER_VISCOELASTIC so the isochoric
-        # fourth-order projection operates purely on deviatoric + logarithmic terms.
-        if mat_type == MAT_HYPER_VISCOELASTIC:
-            n_t = int(props[4])
-            if n_t < 1:
-                n_t = 1
-            elif n_t > 6:
-                n_t = 6
-            bm = int(props[0])
-            if bm == MAT_HYPERELASTIC_ARRUDA_BOYCE or bm == MAT_HYPERELASTIC_MOONEY_RIVLIN:
-                vol_k = props[3]
-            else:
-                vol_k = props[2]
-            dt_safe = dt if dt > 1e-12 else 1e-12
-            sg = 0.0
-            gf = 0.0
-            for m in range(n_t):
-                gm = props[5 + 2 * m]
-                tm = props[6 + 2 * m]
-                if tm < 1e-12:
-                    tm = 1e-12
-                sg += gm
-                xi = dt_safe / tm
-                gm_f = 1.0 if xi < 1e-12 else (1.0 - math.exp(-xi)) / xi
-                gf += gm * gm_f
-            fv = (1.0 - sg) + gf
-            vb = (1.0 - fv) * vol_k
-            for r in range(3):
-                for c in range(3):
-                    C_bar4[r, c] -= vb
 
         for r in range(4):
             for c in range(r + 1, 4):
