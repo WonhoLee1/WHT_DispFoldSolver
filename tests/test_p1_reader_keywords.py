@@ -1,5 +1,7 @@
 """Tests for P1 reader keywords: *CONTROLS, *CONTACT CONTROLS, *CONTACT STABILIZATION, *SPRING, *DASHPOT."""
 
+import warnings
+
 import pytest
 from dispsolver.io.abaqus_reader import _parse_source, execute_inp
 from dispsolver.io.keyword_registry import GLOBAL_KEYWORD_REGISTRY
@@ -31,7 +33,8 @@ Test Controls Time Incrementation
 *STATIC
 0.1, 1.0
 *CONTROLS, PARAMETERS=TIME INCREMENTATION
-20, 18, 11, 30, 3, 5, 1.5, 0.3
+20, 18, 11, 30, 3, 5
+0.3, , , , , , 1.5
 *END STEP
 """
     reader, model = _parse_source(deck, dim=3)
@@ -202,7 +205,8 @@ End-to-End Test with *CONTROLS
 *STATIC
 0.5, 1.0
 *CONTROLS, PARAMETERS=TIME INCREMENTATION
-16, 16, 9, 25, 2, 4, 1.25, 0.25
+16, 16, 9, 25, 2, 4
+0.25, , , , , , 1.25
 *CONTROLS, PARAMETERS=FIELD
 0.005, 0.01, , , 0.02, 0.001
 *BOUNDARY
@@ -218,3 +222,34 @@ PULL, 1, 1, 0.01
     step = result["model"].steps["PULL_STEP"]
     assert step.control.field.R_n == 0.005
     assert step.control.field.C_n == 0.01
+
+
+def test_controls_unused_values_warn_once_per_deck():
+    """Items the solve does not use are named with their values and the rule used instead, in one
+    warning however many *CONTROLS blocks the deck has; I_P and I_A^c are applied and not listed."""
+    block = "*CONTROLS, PARAMETERS=TIME INCREMENTATION\n"
+    deck = ("*HEADING\nControls warning\n*NODE\n1, 0.0, 0.0, 0.0\n*STEP, NAME=A\n*STATIC\n0.1, 1.0\n"
+            + block + "20, , 11, , , , , , , , , , 7\n*END STEP\n*STEP, NAME=B\n*STATIC\n0.1, 1.0\n"
+            + block + ", , , 30\n, , , , , , 2.0\n*END STEP\n")
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        reader, model = _parse_source(deck, dim=2)
+    said = [str(w.message) for w in seen if "TIME INCREMENTATION" in str(w.message)]
+    assert len(said) == 1, said
+    for word in ("I_0=20", "I_C=30", "D_D=2", "fixed rule", "dt x 1.5", "dt x 0.5"):
+        assert word in said[0], word
+    assert "I_P=11" not in said[0] and "I_A^c=7" not in said[0]
+    assert model.steps["A"].control.time_incrementation.I_Ac == 7
+    assert not [d for d in reader.diagnostics.of("error", "gap")], "solution controls must not block a run"
+
+
+def test_controls_abaqus_default_line_is_silent():
+    """The documented default data lines change nothing and say nothing."""
+    deck = ("*HEADING\nDefaults\n*NODE\n1, 0.0, 0.0, 0.0\n*STEP, NAME=A\n*STATIC\n0.1, 1.0\n"
+            "*CONTROLS, PARAMETERS=TIME INCREMENTATION\n4, 8, 9, 16, 10, 4, 12, 5, 6, 3, 50, 50, 50\n"
+            "0.25, 0.5, 0.75, 0.85, 0.25, 0.25, 1.5, 0.75\n0.8, 1.5, 1.25, 2.0, 0.95, 0.1, 1.0, 0.95\n"
+            "*END STEP\n")
+    reader, model = _parse_source(deck, dim=2)
+    t = model.steps["A"].control.time_incrementation
+    assert (t.I_S, t.I_A, t.D_C, t.D_G, t.D_G_accuracy, t.D_F) == (12, 5, 0.25, 1.5, 0.8, 0.95)
+    assert not [d for d in reader.diagnostics.of("warning") if "TIME INCREMENTATION" in d.message]

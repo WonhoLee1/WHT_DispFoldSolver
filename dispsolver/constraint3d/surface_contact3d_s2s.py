@@ -472,6 +472,13 @@ class SurfaceToSurfaceContactConstraint3D:
             stats,
         )
 
+    def capture_state(self) -> Dict[str, Any]:
+        """Augmented-Lagrange multipliers; everything else is a function of the displacement."""
+        return {"_lam": dict(self._lam)}
+
+    def restore_state(self, state: Dict[str, Any]) -> None:
+        self._lam = dict(state["_lam"])
+
     def augmentation_residual(self, u: np.ndarray) -> float:
         """Largest multiplier violation as a length (see constraint3d.augmentation)."""
         return max((augmentation_violation(self._lam[nid], g, self.k_contact)

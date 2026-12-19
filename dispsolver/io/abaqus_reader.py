@@ -180,6 +180,7 @@ class AbaqusInputReader:
         self.unsupported_params: List[Tuple[str, str, str]] = []
         self.unsupported_locations: Dict[str, str] = {}   # keyword -> first file:line
         self.diagnostics = Diagnostics()
+        self.unapplied_controls: List[Tuple[str, AbaqusKeywordBlock]] = []   # reported once, after parsing
         # Report every wrong data line of a load / boundary keyword, not only the first. It re-reads
         # the block line by line, which leaves the model unusable, so only a caller that refuses a
         # deck with errors may switch it on (cli/run_inp.py).
@@ -459,6 +460,8 @@ class AbaqusInputReader:
                             f"*RIGID BODY: ANALYTICAL SURFACE={surf_name} is not an analytical surface "
                             f"defined in the deck", blk)
 
+        from dispsolver.io.keywords.solution import report_unapplied_controls
+        report_unapplied_controls(self)
         return self.model
 
 

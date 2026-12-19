@@ -282,7 +282,10 @@ def test_general_contact_mortar_uses_the_interaction_property():
 @pytest.mark.parametrize("pair", [S2S, S2S + ", SMALL SLIDING", "*CONTACT PAIR, INTERACTION=INT, SMALL SLIDING"],
                          ids=["finite s2s", "small s2s", "node to surface"])
 def test_step_checkpoint_restores_the_multipliers(tmp_path, pair):
-    executor = _solve(_model(tmp_path, pair=pair, behavior=AL, enforcement=None))
+    # a penetration tolerance the penalty solution cannot meet, so that the multipliers move at all:
+    # within the default tolerance (1000x stiffness) no augmentation happens and they stay zero
+    executor = _solve(_model(tmp_path, pair=pair, behavior=AL, enforcement=None, step=(
+        "*CONTACT CONTROLS, ABSOLUTE PENETRATION TOLERANCE=1e-9",)))
     contact, = executor.solver.constraints
     multipliers = dict(contact._lam)
     assert max(multipliers.values()) > 1.0
