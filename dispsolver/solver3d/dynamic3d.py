@@ -687,7 +687,8 @@ class DynamicSolver3D(EliminationMixin):
         # C3D10M stores the condensed body-centre displacement (3 DOFs) in
         # SDV row 4 (0-based row index 4, the 5th integration-point slot);
         # it must exist even when every material is linear elastic (0 SDVs).
-        if any(str(getattr(elem, "elem_type", "")).upper().startswith("C3D10M") for elem in elements_list):
+        # C3D10 / C3D10H with near-incompressible materials run the same kernels.
+        if any(str(getattr(elem, "elem_type", "")).upper().startswith("C3D10") for elem in elements_list):
             max_sdvs = max(max_sdvs, 3)
         has_full_hex20 = any(
             elem.elem_type.upper().startswith("C3D20") and "R" not in elem.elem_type.upper()
@@ -738,22 +739,28 @@ class DynamicSolver3D(EliminationMixin):
                 from dispsolver.material.resolve import material_nu
                 nu = material_nu(mat_obj)
             mt = int(self.elem_mat_types[idx]) if getattr(self, "elem_mat_types", None) is not None else MAT_LINEAR_ELASTIC
+            from dispsolver.material3d.numba_materials import is_hyperelastic_material
+            hyper = bool(is_hyperelastic_material(mt))
             try:
                 k, notes = ElementCatalog.resolve(et, 3, bool(self.nlgeom), nu=nu,
-                                                  linear_elastic=is_linear_elastic(mt))
+                                                  linear_elastic=is_linear_elastic(mt), hyperelastic=hyper)
             except NotImplementedError as exc:
                 failures.setdefault(et, str(exc))
                 continue
             if k is None:
                 continue
-            if k == 15:
-                from dispsolver.material3d.numba_materials import is_hyperelastic_material
-                if bool(is_hyperelastic_material(mt)):
-                    failures.setdefault(
-                        et,
-                        f"element type {et}: hyperelastic material (id {mt}) is not implemented for C3D20/C3D20R kernel 15",
-                    )
-                    continue
+            if k == 15 and hyper:
+                failures.setdefault(
+                    et,
+                    f"element type {et}: hyperelastic material (id {mt}) is not implemented for C3D20/C3D20R kernel 15",
+                )
+                continue
+            if k == 4 and hyper:
+                failures.setdefault(
+                    et,
+                    f"element type {et}: hyperelastic material (id {mt}) is only implemented with NLGEOM=YES for C3D10M",
+                )
+                continue
             if notes:
                 subst[et] = "; ".join(notes)
             elem_kernel_indices.setdefault((k, len(elem.node_ids)), []).append(idx)
@@ -1180,6 +1187,11 @@ class DynamicSolver3D(EliminationMixin):
                         from dispsolver.element3d.c3d10m_numba import assemble_mesh_c3d10m_numba
                         f_sub, K_sub, err = assemble_mesh_c3d10m_numba(
                             node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=sub_stress_init
+                        )
+                    elif k == 25:
+                        from dispsolver.element3d.c3d10m_numba import assemble_mesh_c3d10m_hyperelastic_numba
+                        f_sub, K_sub, err = assemble_mesh_c3d10m_hyperelastic_numba(
+                            node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt
                         )
                     elif k == 5:
                         # A21: linear-elastic elements keep the legacy per-C kernel

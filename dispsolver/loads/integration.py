@@ -382,6 +382,34 @@ def _c3d10m_body_weights(X: np.ndarray) -> np.ndarray:
     w[:4] += A_tet * body_share
     w[4:] += B_tet * body_share
     return w
+
+
+def _c3d10m_face_pressure(X6: np.ndarray, p: float, v_in: np.ndarray) -> np.ndarray:
+    """Pressure p on a C3D10M face (corners 0-2, mid-edges 01, 12, 20), consistent with the
+    element's sub-hexahedra: the face is three bilinear quadrilaterals (corner, mid, face
+    centre, mid), the face centre is x = A_tri*(corners) + B_tri*(mids) and its share goes back
+    to the six nodes with the same coefficients. A flat face with straight edges gets 1/12 of
+    the force at each corner and 1/4 at each mid-edge node. v_in points into the element."""
+    w_fc = np.array([-1.0 / 15.0] * 3 + [2.0 / 5.0] * 3)
+    X7 = np.vstack([X6, w_fc @ X6])
+    g1 = 1.0 / np.sqrt(3.0)
+    f7 = np.zeros((7, 3))
+    area_vec = np.zeros(3)
+    for quad in ((0, 3, 6, 5), (1, 4, 6, 3), (2, 5, 6, 4)):
+        nodes = list(quad)
+        for xi in (-g1, g1):
+            for eta in (-g1, g1):
+                N = 0.25 * np.array([(1 - xi) * (1 - eta), (1 + xi) * (1 - eta),
+                                     (1 + xi) * (1 + eta), (1 - xi) * (1 + eta)])
+                dNx = 0.25 * np.array([-(1 - eta), (1 - eta), (1 + eta), -(1 + eta)])
+                dNe = 0.25 * np.array([-(1 - xi), -(1 + xi), (1 + xi), (1 - xi)])
+                dA = np.cross(dNx @ X7[nodes], dNe @ X7[nodes])
+                f7[nodes] += np.outer(N, p * dA)
+                area_vec += dA
+    forces = f7[:6] + np.outer(w_fc, f7[6])
+    return -forces if np.dot(area_vec, v_in) < 0.0 else forces
+
+
 def body_force_weights(X: np.ndarray, elem_type: str) -> np.ndarray:
     """Consistent body force weights int_{Omega_e} N_a dOmega for each node a.
 
@@ -1009,11 +1037,7 @@ def face_pressure_forces(
                         dA = -dA
                     forces += np.outer(N, p * dA * wt)
                 if str(elem_type).strip().upper().startswith("C3D10M"):
-                    # Patent face weighting: corners 1/12, mid-edges 1/4 of the
-                    # total face force (resultant preserved), all positive.
-                    total = forces.sum(axis=0)
-                    forces[0:3] = total / 12.0
-                    forces[3:6] = total / 4.0
+                    forces = _c3d10m_face_pressure(coords_f, p, v_in)
                 return f_idx, forces
 
         elif cat == "C3D6":

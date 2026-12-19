@@ -31,6 +31,8 @@ from .c3d10_numba import (
 from .c3d10m_numba import (
     compute_c3d10m_element_numba,
     assemble_mesh_c3d10m_numba,
+    compute_c3d10m_hyperelastic_element_numba,
+    assemble_mesh_c3d10m_hyperelastic_numba,
     compute_c3d10m_face_forces
 )
 from .c3d6_numba import (
@@ -85,6 +87,8 @@ __all__ = [
     "assemble_mesh_c3d10_numba",
     "compute_c3d10m_element_numba",
     "assemble_mesh_c3d10m_numba",
+    "compute_c3d10m_hyperelastic_element_numba",
+    "assemble_mesh_c3d10m_hyperelastic_numba",
     "compute_c3d10m_face_forces",
     "compute_c3d6_element_numba",
     "assemble_mesh_c3d6_numba",

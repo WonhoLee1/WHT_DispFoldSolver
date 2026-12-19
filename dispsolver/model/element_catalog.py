@@ -37,6 +37,8 @@ class KernelInfo:
     # *INITIAL CONDITIONS, TYPE=STRESS: "native" = the kernel adds the field to its own Gauss-point stress,
     # "added" = the assembly adds int B^T s0 dV (element3d/initial_stress3d), "" = not applied (refused).
     initial_stress: str = ""
+    # kernel that replaces this one for a hyperelastic material under NLGEOM (None: no finite-strain version)
+    hyperelastic_kernel: Optional[int] = None
 
 
 KERNELS: Dict[int, Dict[int, KernelInfo]] = {
@@ -45,7 +47,8 @@ KERNELS: Dict[int, Dict[int, KernelInfo]] = {
         1: KernelInfo("C3D8 co-rotational B-bar", 8, small_strain=False, initial_stress="native"),
         2: KernelInfo("C3D8H co-rotational u-p hybrid", 8, small_strain=False, initial_stress="native"),
         3: KernelInfo("C3D8 F-bar total-Lagrangian", 8, small_strain=False, initial_stress="native"),
-        4: KernelInfo("C3D10M modified tetrahedron", 10, small_strain=True, cr_wrap=True, initial_stress="native"),
+        4: KernelInfo("C3D10M modified tetrahedron", 10, small_strain=True, cr_wrap=True, initial_stress="native",
+                      hyperelastic_kernel=25),
         5: KernelInfo("C3D10 quadratic tetrahedron", 10, small_strain=True, cr_wrap=True, initial_stress="added"),
         6: KernelInfo("C3D4 linear tetrahedron", 4, small_strain=True, cr_wrap=True, initial_stress="added"),
         7: KernelInfo("C3D6 wedge", 6, small_strain=True, cr_wrap=True, initial_stress="native"),
@@ -66,6 +69,8 @@ KERNELS: Dict[int, Dict[int, KernelInfo]] = {
         18: KernelInfo("C3D8I EAS small strain", 8, small_strain=True, elastic_only=True, initial_stress="added"),
         19: KernelInfo("C3D8IH (incompatible + hybrid)", 8, small_strain=True, initial_stress="native"),
         20: KernelInfo("C3D8IH co-rotational", 8, small_strain=False, initial_stress="native"),
+        # 21-24 are the hyperelastic kernels of the fix/material-guards branch
+        25: KernelInfo("C3D10M finite-strain hyperelastic", 10, small_strain=False),
     },
     2: {
         0: KernelInfo("CPE4", 4, small_strain=True, cr_wrap=True, initial_stress="added"),   # cr_wrap: the NLGEOM kernel for nonlinear materials
@@ -288,7 +293,7 @@ class ElementCatalog:
 
     @classmethod
     def resolve(cls, etype: str, dim: int, nlgeom: bool, nu: float = 0.3,
-                linear_elastic: bool = True) -> Tuple[Optional[int], List[str]]:
+                linear_elastic: bool = True, hyperelastic: bool = False) -> Tuple[Optional[int], List[str]]:
         """(kernel id, notes) for an element of type `etype` in the `dim`D
         solver. Kernel None = not a solved element (point mass, coupling...).
         Raises NotImplementedError when the combination cannot run."""
@@ -327,6 +332,8 @@ class ElementCatalog:
         if k is None:
             raise NotImplementedError(f"element type {et}: no kernel for NLGEOM={'YES' if nlgeom else 'NO'}")
         info = KERNELS[dim][k]
+        if nlgeom and hyperelastic and info.hyperelastic_kernel is not None:
+            k, info = info.hyperelastic_kernel, KERNELS[dim][info.hyperelastic_kernel]
         if nlgeom and info.nlgeom_unsupported:
             raise NotImplementedError(f"element type {et}: NLGEOM=YES is not implemented ({info.nlgeom_unsupported})")
         return k, notes

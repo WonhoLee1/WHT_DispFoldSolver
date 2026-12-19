@@ -40,7 +40,8 @@ Controls, all read once at import time:
   confirming every machine that will load the cache has an identical CPU
   feature set to the one that built it (e.g. a homogeneous deployment
   fleet), or accept the SIGILL risk knowingly.
-- `DISPFOLD_CACHE_VERSION` (default "v10", bumped from "v9" on 2026-12-17 for A21 C3D10/C3D4
+- `DISPFOLD_CACHE_VERSION` (default "v13" (C3D10M finite-strain hyperelastic kernel, 2026-12-19; "v12": C3D10M
+  rewritten after the Abaqus element matrices, 2026-12-18; "v11" earlier); "v10" was bumped from "v9" on 2026-12-17 for A21 C3D10/C3D4
   and CAX material_dispatch integration; "v9" was bumped from "v8" for A11 C3D20/C3D20R
   material_dispatch_3d UMAT integration and hyperelastic refusal in c3d20_numba.py;
   "v8" was bumped from "v7" on 2026-10-22 for the CPE4H hyperelastic
@@ -88,7 +89,7 @@ import functools
 
 _CACHE_ENABLED = os.environ.get("DISPFOLD_JIT_CACHE", "1") not in ("0", "false", "False")
 _JAX_CACHE_ENABLED = os.environ.get("DISPFOLD_JAX_CACHE", "0") not in ("0", "false", "False")
-_CACHE_VERSION = os.environ.get("DISPFOLD_CACHE_VERSION", "v11")
+_CACHE_VERSION = os.environ.get("DISPFOLD_CACHE_VERSION", "v13")
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 _CACHE_ROOT = os.path.join(_REPO_ROOT, ".cache")
