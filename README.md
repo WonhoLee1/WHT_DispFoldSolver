@@ -52,7 +52,7 @@ WHT_DispFoldSolver는 단순한 인터페이스 래퍼가 아닌, **공인 원�
 
 ## 📋 지원하는 표준 입력 데크(*KEYWORD) 전수 분류표 (Supported Standard Keywords)
 
-WHT_DispFoldSolver는 Abaqus Keywords Guide의 키워드 593개 중 **79개**를 등록해 읽습니다. 키워드별 지원 범위, 미지원 매개변수, 미등록 키워드는 코드에서 자동 생성한 [Abaqus 키워드 호환표](docs/abaqus_keyword_support.md)가 기준입니다. 아래 표는 주요 키워드의 요약입니다:
+WHT_DispFoldSolver는 Abaqus Keywords Guide의 키워드 593개 중 **79개**를 등록해 읽습니다. 키워드별 지원 범위, 미지원 매개변수, 미등록 키워드는 코드에서 자동 생성한 [Abaqus 키워드 호환표](docs/abaqus_keyword_support.md)가 기준입니다. 아래 표는 주요 키워드의 요약이며, `FULL`도 호환표의 미지원 매개변수는 제외합니다. 풀이 결과에 영향을 주는 알려진 한계(대변형 초탄성을 지원하는 요소 등)는 [MASTER_PLAN.md](MASTER_PLAN.md) §4.4에 있습니다:
 
 ### 1. 메쉬, 형상 및 모델 토폴로지 (Mesh, Geometry & Scope)
 | 표준 키워드 카드 | 지원 수준 | 설명 및 구현 기능 |
@@ -72,7 +72,7 @@ WHT_DispFoldSolver는 Abaqus Keywords Guide의 키워드 593개 중 **79개**를
 | 표준 키워드 카드 | 지원 수준 | 설명 및 구현 기능 |
 |:---|:---:|:---|
 | `*SOLID SECTION` | **FULL** | 2D 평면 변형률/평면 응력 두께 및 3D 솔리드 재료 할당, `CONTROLS` 연결 |
-| `*SHELL SECTION` | **FULL** | 쉘 요소 두께, 단면 적분점(Simpson/Gauss) 및 재료 매핑 |
+| `*SHELL SECTION` | **PARTIAL** | 쉘 요소 두께, 단면 적분점(Simpson/Gauss) 및 재료 매핑 |
 | `*SECTION CONTROLS` | **FULL** | `HOURGLASS=ENHANCED` (Puso 물리 안정화), `DISTORTION CONTROL=YES`, `LENGTH RATIO=r` 배리어 |
 
 ### 3. 재료 구성방정식 모델 (Material Constitutive Models)
@@ -86,25 +86,25 @@ WHT_DispFoldSolver는 Abaqus Keywords Guide의 키워드 593개 중 **79개**를
 | `*RATE DEPENDENT` | **FULL** | Cowper-Symonds 및 Johnson-Cook 고속 변형률 속도 의존성 |
 | `*HYPERELASTIC` | **FULL** | Neo-Hookean, Mooney-Rivlin, Arruda-Boyce, Ogden, Polynomial 초탄성 |
 | `*VISCOELASTIC` | **FULL** | Prony 급수 전단 완화 탄성계수 $g_i, \tau_i$, Simo 대변형 점탄성 정식화 |
-| `*TRS` | **FULL** | Williams-Landel-Ferry (WLF) 및 Arrhenius 온도-시간 천이 함수 |
-| `*MULLINS EFFECT` | **FULL** | 채워진 고무(Filled rubber)의 최대 하중 이력 연화 손상 모델 |
+| `*TRS` | **PARTIAL** | Williams-Landel-Ferry (WLF) 및 Arrhenius 온도-시간 천이 함수 |
+| `*MULLINS EFFECT` | **PARTIAL** | 채워진 고무(Filled rubber)의 최대 하중 이력 연화 손상 모델 |
 | `*DRUCKER PRAGER` / `*HARDENING` | **FULL** | 지반, 세라믹 및 점착층 전단 파괴 항복면 모델 |
-| `*CONCRETE DAMAGED PLASTICITY` | **FULL** | 콘크리트 압축 경화/손상 및 인장 연화/스티프닝 융합 손상 모델 |
-| `*DAMAGE INITIATION` / `EVOLUTION` | **FULL** | 연성 금속 및 복합재 연성 파괴 개시 및 파괴 에너지 기반 점진적 강성 저하 |
+| `*CONCRETE DAMAGED PLASTICITY` | **PARTIAL** | 콘크리트 압축 경화/손상 및 인장 연화/스티프닝 융합 손상 모델 |
+| `*DAMAGE INITIATION` / `EVOLUTION` | **PARTIAL** | 연성 금속 및 복합재 연성 파괴 개시 및 파괴 에너지 기반 점진적 강성 저하 |
 | `*CREEP` | **FULL** | 멱법칙(Norton Power Law) 및 시간/변형률 경화 크리프 모델 |
 
 ### 4. 접촉 및 구속조건 (Contact & Multi-Point Constraints)
 | 표준 키워드 카드 | 지원 수준 | 설명 및 구현 기능 |
 |:---|:---:|:---|
-| `*SURFACE` | **FULL** | 절점 및 요소 면(S1~S6) 기반 2D/3D 접촉 표면 정의 |
+| `*SURFACE` | **PARTIAL** | 절점 및 요소 면(S1~S6) 기반 2D/3D 접촉 표면 정의 |
 | `*CONTACT PAIR` | **FULL** | Master-Slave 접촉 쌍 지정, `SLIDING=FINITE/SMALL`, `MORTAR/PENALTY/NITSCHE` |
 | `*SURFACE INTERACTION` | **FULL** | 접촉면 역학적 상호작용 속성 블록 정의 |
 | `*SURFACE BEHAVIOR` | **FULL** | 법선 접촉 압력-침투 거동 (`PRESSURE-OVERCLOSURE=HARD / PENALTY / EXPONENTIAL`) |
 | `*FRICTION` | **FULL** | Coulomb 마찰 법칙 (정지/운동 마찰계수 $\mu$, 전단 한계 응력) |
-| `*TIE` | **FULL** | 비일치 메쉬 계면 완전 결합 (Kinematic MPC 절점 소거 / Penalty 스프링) |
-| `*RIGID BODY` | **FULL** | 기준 절점(Ref Node) 종속 완전 강체 구속 및 질량/관성 모멘트 통합 |
+| `*TIE` | **PARTIAL** | 비일치 메쉬 계면 완전 결합 (Kinematic MPC 절점 소거 / Penalty 스프링) |
+| `*RIGID BODY` | **PARTIAL** | 기준 절점(Ref Node) 종속 완전 강체 구속 및 질량/관성 모멘트 통합 |
 | `*EQUATION` | **FULL** | 일반화된 다절점 선형 대수 구속조건 ($\sum A_i u_i = 0$) |
-| `*KINEMATIC COUPLING` | **FULL** | 기준 절점과 표면 절점 간의 6자유도 기구학적 커플링 구속 |
+| `*KINEMATIC COUPLING` | **PARTIAL** | 기준 절점과 표면 절점 간의 6자유도 기구학적 커플링 구속 |
 | `*DISTRIBUTING COUPLING` | **PARTIAL** | 가중치 기반 하중 분산 커플링 구속 |
 
 ### 5. 해석 스텝, 하중 및 경계조건 (Steps, Loads & Boundary Conditions)
@@ -115,9 +115,9 @@ WHT_DispFoldSolver는 Abaqus Keywords Guide의 키워드 593개 중 **79개**를
 | `*DYNAMIC` | **FULL** | 음해법 과도 동역학 (Newmark-$\beta$, HHT-$\alpha$ 시간 적분기) |
 | `*BOUNDARY` | **FULL** | Dirichlet 변위/회전 고정 및 강제 처방, 속도/가속도 경계조건 |
 | `*CLOAD` | **FULL** | 절점 집중 외력 및 모멘트 하중 |
-| `*DLOAD` / `*DSLOAD` | **FULL** | 체적력(중력, 원심력) 및 변형된 현재 표면 추종 법선 압력(Follower Pressure) 하중 적분 |
-| `*AMPLITUDE` | **FULL** | 시간 이력 곡선 (`DEFINITION=TABULAR / SMOOTH STEP / DECAY`) |
-| `*INITIAL CONDITIONS` | **FULL** | 초기 변위, 속도, 응력 및 온도장 정의 |
+| `*DLOAD` / `*DSLOAD` | **PARTIAL** | 체적력(중력, 원심력) 및 변형된 현재 표면 추종 법선 압력(Follower Pressure) 하중 적분 |
+| `*AMPLITUDE` | **PARTIAL** | 시간 이력 곡선 (`DEFINITION=TABULAR / SMOOTH STEP`). `DECAY`는 미지원 |
+| `*INITIAL CONDITIONS` | **PARTIAL** | 초기 변위, 속도, 응력 및 온도장 정의 |
 
 ---
 

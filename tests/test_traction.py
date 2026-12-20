@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from dispsolver.solver.traction import (
     SurfaceTraction,
     compute_face_forces,
@@ -98,14 +99,16 @@ def test_finite_displacement():
     assert diff > 1e-6, "Follower effect should change forces with displacement"
 
 
-def test_stiffness_symmetric():
-    """Traction stiffness matrix should be symmetric."""
-    X_face = np.array([1.0, 1.0, 0.0, 1.0])
-    u_face = np.zeros(4)
-    p = -1.0
-
-    K = compute_face_stiffness(u_face, X_face, p)
-    assert np.allclose(K, K.T), "Stiffness matrix should be symmetric"
+@pytest.mark.parametrize("X_face", [[1.0, 1.0, 0.0, 1.0], [0.0, 0.0, 6.0, 0.0, 3.2, -0.4]], ids=["2-node", "3-node"])
+def test_stiffness_is_the_derivative_of_the_force(X_face):
+    """K = -df/du. A follower pressure on a single face has no symmetric stiffness."""
+    X_face = np.array(X_face)
+    u, p, h = 0.02 * np.sin(np.arange(len(X_face)) + 1.0), 2.0, 1e-6
+    K = compute_face_stiffness(u, X_face, p)
+    K_fd = np.column_stack([(compute_face_forces(u - h * e, X_face, p) - compute_face_forces(u + h * e, X_face, p)) / (2 * h)
+                            for e in np.eye(len(X_face))])
+    np.testing.assert_allclose(K, K_fd, atol=1e-8)
+    assert not np.allclose(K, K.T)
 
 
 def test_traction_config():
@@ -119,3 +122,88 @@ def test_traction_config():
     assert len(f) == n_dofs
     # Check that forces are applied to face nodes
     assert abs(f[4]) > 0 or abs(f[5]) > 0 or abs(f[6]) > 0 or abs(f[7]) > 0
+
+
+def test_closed_rectangle_zero_resultant_and_translation_invariant():
+    """닫힌 사각형의 네 면에 같은 p: 힘의 합 0, 모멘트 합 0.
+    좌표를 (10, -7) 옮겨도 절점력이 같아야 함 (1e-12).
+    """
+    # 사각형: (0,0)-(2,0)-(2,1)-(0,1), 시계 방향이 아닌 반시계 방향(node 1..4)
+    # 면 1: (0,0)->(2,0) 아래, 면 2: (2,0)->(2,1) 오른쪽, 면 3: (2,1)->(0,1) 위, 면 4: (0,1)->(0,0) 왼쪽
+    p = 3.0
+    nodes = {
+        1: (0.0, 0.0),
+        2: (2.0, 0.0),
+        3: (2.0, 1.0),
+        4: (0.0, 1.0),
+    }
+    f_all = {}
+    for offset in [(0.0, 0.0), (10.0, -7.0)]:
+        f_total = np.zeros(2)
+        moment = 0.0
+        for face_no in (1, 2, 3, 4):
+            if face_no == 1:
+                n1, n2 = 1, 2
+            elif face_no == 2:
+                n1, n2 = 2, 3
+            elif face_no == 3:
+                n1, n2 = 3, 4
+            else:
+                n1, n2 = 4, 1
+            X1 = np.array(nodes[n1]) + np.array(offset)
+            X2 = np.array(nodes[n2]) + np.array(offset)
+            X_face = np.array([X1[0], X1[1], X2[0], X2[1]])
+            f = compute_face_forces(np.zeros(4), X_face, p)
+            f_total += f[0:2] + f[2:4]
+            # 모멘트: 면 중점 기준
+            xm = 0.5 * (X1 + X2)
+            moment += xm[0] * (f[1] + f[3]) - xm[1] * (f[0] + f[2])
+            f_all[(offset, face_no)] = f
+        assert np.linalg.norm(f_total) < 1e-12, f"힘의 합이 0이 아님: {f_total}"
+        assert abs(moment) < 1e-12, f"모멘트 합이 0이 아님: {moment}"
+
+    # 이동 후에도 각 면의 절점력이 동일해야 함
+    for face_no in (1, 2, 3, 4):
+        f0 = f_all[((0.0, 0.0), face_no)]
+        f1 = f_all[((10.0, -7.0), face_no)]
+        assert np.linalg.norm(f0 - f1) < 1e-12, f"면 {face_no}: 이동에 따라 절점력이 변함"
+
+
+def test_slanted_face_resultant_inward_normal():
+    """비스듬한 면: 합력 = p·L, 방향 = 안쪽 법선."""
+    # 면: (0,0) -> (3,4), 길이 L=5, p=2.0
+    X_face = np.array([0.0, 0.0, 3.0, 4.0])
+    p = 2.0
+    f = compute_face_forces(np.zeros(4), X_face, p)
+    f_total = np.array([f[0] + f[2], f[1] + f[3]])
+    # 안쪽 법선 방향: (-dy, dx) = (-4, 3), 단위화: (-0.8, 0.6)
+    expected = p * 5.0 * np.array([-0.8, 0.6])
+    assert np.linalg.norm(f_total - expected) < 1e-10, f"합력={f_total}, 예상={expected}"
+
+
+def test_straight_3node_face_distribution():
+    """곧은 3절점 면: 배분 1/6, 1/6, 4/6."""
+    # 직선 3절점 면: 노드1=(0,0), 노드2=(6,0), 노드3=(3,0)=중간
+    # 반시계 요소 순서상 면 1->2, 중간 노드 3
+    X_face = np.array([0.0, 0.0, 6.0, 0.0, 3.0, 0.0])
+    p = 6.0
+    f = compute_face_forces(np.zeros(6), X_face, p)
+    # p L = 36: 6, 6, 24
+    assert abs(f[1] - 6.0) < 1e-10, f"f1y={f[1]}"
+    assert abs(f[3] - 6.0) < 1e-10, f"f2y={f[3]}"
+    assert abs(f[5] - 24.0) < 1e-10, f"f3y={f[5]}"
+    assert abs(f[0]) < 1e-10 and abs(f[2]) < 1e-10 and abs(f[4]) < 1e-10
+
+
+def test_closed_shape_3node_curved_faces_zero_resultant():
+    """굽은 3절점 면 네 개로 닫은 도형: 합력 0, 원점 모멘트 0."""
+    corner = np.array([[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]])
+    mid = np.array([[2.1, -0.4], [4.3, 1.4], [1.8, 3.5], [-0.2, 1.6]])
+    f_total, moment = np.zeros(2), 0.0
+    for k in range(4):
+        x = np.array([corner[k], corner[(k + 1) % 4], mid[k]])
+        f = compute_face_forces(np.zeros(6), x.ravel(), 2.0).reshape(3, 2)
+        assert np.abs(f).max() > 0.5
+        f_total += f.sum(axis=0)
+        moment += (x[:, 0] * f[:, 1] - x[:, 1] * f[:, 0]).sum()
+    assert np.linalg.norm(f_total) < 1e-12 and abs(moment) < 1e-12
