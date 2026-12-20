@@ -9,7 +9,7 @@ Equivalents: Abaqus CPE6M / Modified 6-node Tri.
 import numpy as np
 from numba import njit, prange
 
-from dispsolver.material3d.numba_materials import material_dispatch_2d
+from dispsolver.material3d.numba_materials import material_dispatch_2d, plane_strain_s33
 
 _GPS_TRI = np.array([
     [1.0 / 6.0, 1.0 / 6.0],
@@ -52,7 +52,8 @@ def compute_cpe6m_element_numba(
     props: np.ndarray,       # [E, nu, ...]
     sdvs: np.ndarray,        # (3, 7)
     dt: float,
-    elem_controls: np.ndarray = None
+    elem_controls: np.ndarray = None,
+    gp_out: np.ndarray = None
 ):
     """
     Computes 12x12 Ke and 12-element fe for 1 CPE6M modified element with volumetric B-bar.
@@ -144,6 +145,16 @@ def compute_cpe6m_element_numba(
         sigma, Dm, sdv_new, mat_err = material_dispatch_2d(mat_type, props, sdv_pt, eps, dt)
         if mat_err != 0:
             has_error = 1
+        if gp_out is not None:                  # for output: what this point assembled with
+            gp_out[q, 0] = sigma[0]
+            gp_out[q, 1] = sigma[1]
+            gp_out[q, 2] = plane_strain_s33(mat_type, props, sdv_pt, eps, dt)
+            gp_out[q, 3] = sigma[2]
+            gp_out[q, 4] = eps[0]
+            gp_out[q, 5] = eps[1]
+            gp_out[q, 6] = 0.0
+            gp_out[q, 7] = eps[2]
+            gp_out[q, 8] = detJ * wt
         if sdvs is not None and len(sdvs) > q:
             for s_i in range(min(len(sdv_new), len(sdvs[q]))):
                 sdvs[q, s_i] = sdv_new[s_i]

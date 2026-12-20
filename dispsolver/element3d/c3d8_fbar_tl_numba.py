@@ -123,6 +123,7 @@ def _c3d8_fbar_tl_residual_only(
     dt: float,
     stress_init: np.ndarray,
     commit_sdv: bool,
+    gp_out: np.ndarray = None,
 ):
     """Internal force only (no tangent) -- the ONE place F-bar's residual is
     assembled, reused both by the real element call and by the FD tangent
@@ -296,6 +297,20 @@ def _c3d8_fbar_tl_residual_only(
                 dV = detJ
 
                 f_int += (B_L.T @ S_voigt) * dV
+
+                if gp_out is not None:          # for output: Cauchy stress consistent with f_int (F, not F_bar)
+                    S_t = np.array([[S_voigt[0], S_voigt[3], S_voigt[5]],
+                                    [S_voigt[3], S_voigt[1], S_voigt[4]],
+                                    [S_voigt[5], S_voigt[4], S_voigt[2]]])
+                    cauchy = F @ S_t @ F.T / detF
+                    for i in range(3):
+                        gp_out[gp, i] = cauchy[i, i]
+                    gp_out[gp, 3] = cauchy[0, 1]
+                    gp_out[gp, 4] = cauchy[1, 2]
+                    gp_out[gp, 5] = cauchy[2, 0]
+                    for i in range(6):
+                        gp_out[gp, 6 + i] = E_voigt[i]
+                    gp_out[gp, 12] = detF * detJ
 
     return f_int, global_err
 

@@ -5,6 +5,31 @@
 
 ---
 
+## 0. 현재 기준 (2026-12-21)
+
+> **§1 이후는 2026-07-30에 옛 2D 해석기(`DynamicSolver`)로 잰 기록입니다.** 새 모델은 이 절을 보세요.
+> 요소와 재료의 실제 조합은 `dispsolver/model/element_catalog.py`가 정하고, 지원하지 않는 조합은 풀기 전에 오류로 멈춥니다.
+
+### 0.1 폴더블 적층의 권장 요소
+
+| 층 | 2D | 3D | 근거 |
+|---|---|---|---|
+| PET, 유리 (굽힘) | `CPE4I`, 또는 `CPE4R` + `HOURGLASS=ENHANCED` | `C3D8I` | 180° 말기 시험에서 모멘트 오차 0.4 %(`CPE4I`+`CPE4H`, `C3D8I`+`C3D8H`). AGENTS.md §2.4, §4.21 |
+| PSA (거의 비압축성) | `CPE4H` | `C3D8H` | 체적 잠김이 없음. 같은 시험 |
+
+### 0.2 초탄성 재료와 `NLGEOM=YES`
+
+| | 쓸 수 있음 | 풀기 전에 거부 |
+|---|---|---|
+| 2D | `CPE3`, `CPE4`, `CPE4H`, `CPE4I`, `CPE4R`, `CPE6`, `CPE6M`, `CPE8`, `CPE8R` | `CPE4IH`, `CPS4`·`CPS4I`·`CPS4IH`, `CPS3`·`CPS6`·`CPS6M`·`CPS8`·`CPS8R`, 축대칭 요소 |
+| 3D | `C3D4`, `C3D6`, `C3D8`, `C3D8H`, `C3D8I`, `C3D10`, `C3D10M`, `C3D20`, `C3D20R` | `C3D8R`, `C3D8IH`, `C3D20H`, `C3D20RH`, solid shell |
+
+- solid shell(`SOLID_SHELL`, `SOLID_SHELL_CR`, `SOLID_SHELL_LINEAR`)은 선형 탄성만 됩니다.
+- 축대칭 요소는 `NLGEOM=YES`를 지원하지 않습니다.
+- 이름에 `H`가 있어도 실제 압력장이 있는 요소는 `CPE4H`, `CPE4IH`, `C3D8H`, `C3D8IH`뿐입니다. 나머지(`CPE4RH`, `CPE8H`, `C3D10H`, `C3D20H` 등)는 경고를 내고 일반 요소의 식으로 계산합니다. 거의 비압축성인 재료에는 `CPE4H`를 쓰세요.
+
+---
+
 ## 1. 개요
 
 이 프로젝트의 `DynamicSolver`는 다양한 Q4 요소 변형을 지원한다.  

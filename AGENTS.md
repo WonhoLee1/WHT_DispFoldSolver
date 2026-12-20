@@ -395,15 +395,14 @@ pytest tests/test_3d_c3d8r.py tests/test_3d_c3d4_anp.py tests/test_3d_c3d10m.py 
   `solver._check_mesh_quality(solver.u)` for `n_inverted`/`n_warped`.
 
 - **Known-failing baseline (verify against this, not against zero)**:
-  `pytest tests/` is **135 passed, 10 failed** on a clean tree —
-  `test_solver.py` 5 (`NR should converge, got -40`), `test_rbe2.py` 3
-  (`assert len(result.constraints) == 1`; rigid bodies land in
-  `rbe2_constraints`, not `constraints`), `test_linear_visco_hybrid.py`
-  2 (`assert -20 >= 0`). All confirmed pre-existing by A/B comparison
-  (2026-07-26). The two-file subset in the command above is a fast
-  smoke check, **not** the suite — don't report its "6 passed" as if it
-  were. When you change solver code, A/B the failing set with
-  `git stash` rather than assuming a failure is pre-existing.
+  full `pytest tests/` on 2026-12-21: **3883 passed, 11 failed** --
+  `test_rbe2.py` 3, `test_damage_ductile_jc.py` 2, and one each in
+  `test_3d_c3d6.py`, `test_bind_fallbacks.py`, `test_diagnostics.py`,
+  `test_keyword_index_integrity.py`, `test_schema_parse.py`,
+  `test_tie_gap_verification.py`. The two-file subset in the command above
+  is a fast smoke check, **not** the suite. Before you call a failure
+  pre-existing, reproduce it on a clean worktree of HEAD (never
+  `git stash` in a shared tree, see 3.2).
 
 - **Mandatory, scoped to what the change touches**: run
   `python -m verification.run_all --changed` before committing. It diffs

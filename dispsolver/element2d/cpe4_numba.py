@@ -68,7 +68,8 @@ def compute_cpe4_element_numba(
     dt: float,
     elem_controls: np.ndarray = None,
     axisymmetric: bool = False,
-    plane_stress: bool = False
+    plane_stress: bool = False,
+    gp_out: np.ndarray = None
 ):
     """
     Computes 8x8 tangent stiffness Ke and 8-element internal force vector fe for 1 CPE4/CAX4 element with B-bar volumetric projection.
@@ -194,6 +195,10 @@ def compute_cpe4_element_numba(
                         Cep4[i, j] = C6[i, j]
 
             dV = dV_all[q]
+            if gp_out is not None:              # for output: what this point assembled with
+                gp_out[q, 0:4] = sigma
+                gp_out[q, 4:8] = eps
+                gp_out[q, 8] = dV
 
             for i in range(8):
                 fe[i] += (B[0, i] * sigma[0] + B[1, i] * sigma[1] + B[2, i] * sigma[2] + B[3, i] * sigma[3]) * dV

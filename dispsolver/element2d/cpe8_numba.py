@@ -10,6 +10,7 @@ import numpy as np
 from numba import njit, prange
 
 from dispsolver.material3d.numba_materials import (
+    plane_strain_s33,
     MAT_LINEAR_ELASTIC,
     is_hyperelastic_material,
     material_dispatch_2d,
@@ -96,7 +97,8 @@ def compute_cpe8_element_numba(
     dt: float,
     elem_controls: np.ndarray = None,
     reduced: bool = False,
-    axisymmetric: bool = False
+    axisymmetric: bool = False,
+    gp_out: np.ndarray = None
 ):
     """
     Computes 16x16 Ke and 16-element fe for 1 CPE8/CPE8R/CAX8/CAX8R element.
@@ -202,6 +204,10 @@ def compute_cpe8_element_numba(
                         Cep[i, j] = C6[i, j]
 
             dV = 2.0 * np.pi * r_gp * abs(detJ) * wt
+            if gp_out is not None:              # for output: what this point assembled with
+                gp_out[q, 0:4] = sigma
+                gp_out[q, 4:8] = eps
+                gp_out[q, 8] = dV
 
             for i in range(16):
                 fe[i] += (B[0, i] * sigma[0] + B[1, i] * sigma[1] + B[2, i] * sigma[2] + B[3, i] * sigma[3]) * dV
@@ -254,6 +260,16 @@ def compute_cpe8_element_numba(
         sigma, Cep, sdv_new, mat_err = material_dispatch_2d(mat_type, props, sdv_pt, eps, dt)
         if mat_err != 0:
             has_error = 1
+        if gp_out is not None:                  # for output: what this point assembled with
+            gp_out[q, 0] = sigma[0]
+            gp_out[q, 1] = sigma[1]
+            gp_out[q, 2] = plane_strain_s33(mat_type, props, sdv_pt, eps, dt)
+            gp_out[q, 3] = sigma[2]
+            gp_out[q, 4] = eps[0]
+            gp_out[q, 5] = eps[1]
+            gp_out[q, 6] = 0.0
+            gp_out[q, 7] = eps[2]
+            gp_out[q, 8] = abs(detJ) * wt
         if sdvs is not None and len(sdvs) > q:
             for s_i in range(min(len(sdv_new), len(sdvs[q]))):
                 sdvs[q, s_i] = sdv_new[s_i]

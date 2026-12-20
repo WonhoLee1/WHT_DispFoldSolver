@@ -49,6 +49,7 @@ from dispsolver.material3d.numba_materials import (
     is_hyperelastic_material,
 )
 from dispsolver.model.element_catalog import KERNELS as _KERNELS_2D
+from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels
 from dispsolver.output.peeq import element_peeq, warn_unsupported_variables
 from dispsolver.output.variables import FieldPosition, FieldType
 from dispsolver.output.contact_fields import recover_contact_fields
@@ -231,11 +232,11 @@ def recover_2d_fields(
 
             C = F3d.T @ F3d
             E3d = 0.5 * (C - np.eye(3))
-            # CPE4IH: stress and strain come from the element kernel's own Gauss points
+            # stress and strain come from the element kernel's own Gauss points
             ih = None
-            if elem_kernel.get(e_idx) in (20, 21) and (need_stress or need_e or need_le):
-                ih = _recover_cpe4ih(el, et, e_idx, u_arr, mesh, nid_to_idx, elem_mat_types,
-                                     elem_props, elem_sdvs, elem_kernel[e_idx])
+            if elem_kernel.get(e_idx) in _KERNEL_VALUE_IDS and (need_stress or need_e or need_le):
+                ih = _recover_kernel_values(el, et, e_idx, u_arr, mesh, nid_to_idx, elem_mat_types,
+                                            elem_props, elem_sdvs, elem_kernel[e_idx], nlgeom)
             if need_e:
                 e_data[e_idx] = [E3d[0, 0], E3d[1, 1], E3d[2, 2], 2.0 * E3d[0, 1]]
 
@@ -250,7 +251,7 @@ def recover_2d_fields(
                     e_data[e_idx] = ih[1]
                 if need_le:
                     le_data[e_idx] = ih[1]
-            elif elem_kernel.get(e_idx) in (20, 21):
+            elif elem_kernel.get(e_idx) in _KERNEL_VALUE_IDS:
                 if need_e:
                     e_data[e_idx] = np.nan
                 if need_le:
@@ -258,7 +259,7 @@ def recover_2d_fields(
 
             # Cauchy Stress via the element's own kernel measure (never a default E/nu)
             if need_stress:
-                if elem_kernel.get(e_idx) in (20, 21):
+                if elem_kernel.get(e_idx) in _KERNEL_VALUE_IDS:
                     sig4 = None if ih is None else ih[0]
                 else:
                     sig4 = _recover_element_cauchy(
@@ -456,9 +457,9 @@ def _recover_element_cauchy(el: Any, et: str, e_idx: int,
         S = np.average(points[0], axis=0, weights=points[2])
         return np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1]])
     node_ids = list(getattr(el, "node_ids", []))
-    if kernel in (20, 21):
-        ih = _recover_cpe4ih(el, et, e_idx, u_nodes, mesh, nid_to_idx,
-                             elem_mat_types, elem_props, elem_sdvs, kernel)
+    if kernel in _KERNEL_VALUE_IDS:
+        ih = _recover_kernel_values(el, et, e_idx, u_nodes, mesh, nid_to_idx,
+                                    elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom)
         return None if ih is None else ih[0]
     if len(node_ids) != 4:
         return _recover_centroid_fallback(
@@ -579,32 +580,60 @@ def _elem_coords_u(el: Any, mesh: Any, nid_to_idx: Dict[int, int],
 
 
 # ---------------------------------------------------------------------------
-# CPE4IH (k=20 small strain, k=21 co-rotational): the kernel's own values
+# Kernels that return their own Gauss point values: CPE6 (7), CPE6M (8, 14),
+# CPE8/8R (9, 10), CAX8/8R/4 (15-17), CPE4IH (20, 21)
 # ---------------------------------------------------------------------------
 
-def _recover_cpe4ih(el, et, e_idx, u_nodes, mesh, nid_to_idx,
-                    elem_mat_types, elem_props, elem_sdvs, kernel):
+_KERNEL_VALUE_IDS = frozenset({7, 8, 9, 10, 14, 15, 16, 17, 20, 21})
+
+
+def _recover_kernel_values(el, et, e_idx, u_nodes, mesh, nid_to_idx,
+                           elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom):
     """(S [11,22,33,12], E [11,22,33,2*12]) averaged over the element volume, or None.
 
     The element kernel evaluates the element from a copy of the converged state with dt=0 (no new plastic
-    or viscous flow) and returns its 4 Gauss point values. The nonlinear routine also covers linear
-    elasticity (one Newton step).
+    or viscous flow) and returns its Gauss point values. Co-rotated kernels get the same local
+    displacements as in the assembly; S is rotated back.
     """
     if elem_mat_types is None or elem_props is None:
         return None
-    from dispsolver.element2d.cpe4ih_numba import compute_cpe4ih_nonlinear_numba
     coords, u_elem = _elem_coords_u(el, mesh, nid_to_idx, u_nodes)
-    R = None
+    R = None                                                    # current -> local frame
     if kernel == 21:
         from dispsolver.element2d.cr_wrapper_2d import _extract_corotational_variational_quad2d
         R, u_elem = _extract_corotational_variational_quad2d(coords, u_elem)[:2]
-    sdvs = (np.array(elem_sdvs[e_idx], dtype=np.float64) if elem_sdvs is not None else np.zeros((4, 0)))
-    gp = np.zeros((4, 9))
-    err = compute_cpe4ih_nonlinear_numba(coords, np.ascontiguousarray(u_elem), int(elem_mat_types[e_idx]),
-                                         np.array(elem_props[e_idx], dtype=np.float64), sdvs, 0.0, gp)[2]
-    if err != 0 or not np.all(np.isfinite(gp)) or gp[:, 8].sum() <= 0.0:
+    elif kernel == 14:
+        from dispsolver.element2d.cr_wrapper_2d import _extract_corotational_frame_tri6_2d
+        R, u_elem = _extract_corotational_frame_tri6_2d(coords, u_elem)[:2]
+    elif nlgeom and kernel in _cr_wrapped_kernels(2):
+        from dispsolver.element2d.cr_generic_2d import corotational_local_mesh_2d
+        conn = np.arange(len(coords), dtype=np.int64).reshape(1, -1)
+        _, _, u_elem, cs = corotational_local_mesh_2d(coords, conn, u_elem)
+        R = np.array([[cs[0, 0], cs[0, 1]], [-cs[0, 1], cs[0, 0]]])
+    mat_type = int(elem_mat_types[e_idx])
+    props = np.array(elem_props[e_idx], dtype=np.float64)
+    sdvs = (np.array(elem_sdvs[e_idx], dtype=np.float64) if elem_sdvs is not None else np.zeros((9, 0)))
+    gp = np.zeros((9, 9))
+    args = (coords, np.ascontiguousarray(u_elem), mat_type, props, sdvs, 0.0)
+    if kernel in (20, 21):
+        from dispsolver.element2d.cpe4ih_numba import compute_cpe4ih_nonlinear_numba
+        err = compute_cpe4ih_nonlinear_numba(*args, gp)[2]
+    elif kernel == 7:
+        from dispsolver.element2d.cpe6_numba import compute_cpe6_element_numba
+        err = compute_cpe6_element_numba(*args, None, gp)[2]
+    elif kernel in (8, 14):
+        from dispsolver.element2d.cpe6m_numba import compute_cpe6m_element_numba
+        err = compute_cpe6m_element_numba(*args, None, gp)[2]
+    elif kernel == 17:
+        from dispsolver.element2d.cpe4_numba import compute_cpe4_element_numba
+        err = compute_cpe4_element_numba(*args, None, True, False, gp)[2]
+    else:
+        from dispsolver.element2d.cpe8_numba import compute_cpe8_element_numba
+        err = compute_cpe8_element_numba(*args, None, kernel in (10, 16), kernel in (15, 16), gp)[2]
+    total = gp[:, 8].sum()
+    if err != 0 or not np.all(np.isfinite(gp)) or total <= 0.0:
         return None
-    avg = gp[:, 8] @ gp[:, :8] / gp[:, 8].sum()
+    avg = gp[:, 8] @ gp[:, :8] / total
     S, E = avg[0:4].copy(), avg[4:8].copy()
     if R is not None:
         S = _rotate_stress_to_global(S, R)

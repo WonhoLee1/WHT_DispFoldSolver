@@ -205,6 +205,26 @@ flowchart TD
 
 ### 4.4 미결 구현 항목 점검표 (2026-12-16, 코드와 대조)
 
+**상태 갱신 (2026-12-21, 통합 가지 `integ/all-bundles`)** — 아래 표의 "상태" 칸보다 이 목록이 최신이다.
+
+- **코드에 들어간 것**: A1~A19, A21~A23. A7과 A10은 일부가 남았다: `C3D8R`, `C3D8IH`, `C3D20H`, `C3D20RH`, `CPE4IH`, 평면응력 요소(`CPS4H`, `CPS4R` 제외), 축대칭 요소, solid shell은 초탄성 + `NLGEOM=YES`를 풀기 전에 거부한다(2026-12-21 카탈로그로 확인).
+- **남은 것**: A20(`NLGEOM=YES`의 변형률 척도), A24(유효한 Abaqus 입력을 오류로 분류하는 리더).
+- **12/19~12/21에 더 들어간 것**
+  - `C3D10M`의 Abaqus 방식 정식화, `C3D20`·`C3D20R`의 소성과 초탄성, 변분 동시회전 접선, 외삽
+  - 2D 요소 이름을 Abaqus 이름으로 통일, `CPE4`의 평균 체적 변형률을 모든 포아송비에 적용
+  - 선탐색 기본값 끔(`N^ls = 0`), 접촉 승수는 평형에 도달한 뒤에만 갱신
+  - 콘크리트 손상소성의 항복면과 손상 해석, 요소별 변형에너지
+  - `*CONTROLS, TIME INCREMENTATION`의 Abaqus 자동 증분 규칙(2D와 3D 공용 `solver/increment_control.py`)
+  - 비적합 모드 요소(`CPE4I`, `CPE4IH`, `C3D8I`, `C3D8IH`)의 내부 반복에 선탐색, 요소가 계산한 응력을 그대로 출력, `PEEQ` 출력
+  - 재료 입력: 없는 값을 상수로 채우던 곳 일부를 오류로 바꿈, `*CYCLIC HARDENING` 거부, solid shell은 선형 탄성만 허용
+- **새로 찾은 미결**
+  - 비선형 결합경화(`*PLASTIC, HARDENING=COMBINED` + `*CYCLIC HARDENING`) 재료 모델 없음(거부)
+  - 적분점별 출력과 절점 외삽이 Abaqus와 다름(요소당 값 하나, 절점은 평균). `SENER`는 지원하지 않음(경고)
+  - Drucker-Prager의 `PEEQ`는 정의를 확인하지 못해 NaN
+  - `C3D8_FBAR`의 내력이 교과서 F-bar 식과 가우스점마다 `(J/J̄)^(1/3)`배 다른 것으로 보임(확인 필요)
+  - 콘크리트 손상소성: 점성 정규화, 속도·온도 의존, `TYPE=DISPLACEMENT/GFI`, 6점을 넘는 표, 기본값이 아닌 강성 회복 계수 없음
+  - 초탄성, 점탄성 등에 남은 지어낸 기본 물성값(조사 중)
+
 `.inp` 절차 항목은 1요소 덱을 읽고 푸는 것까지 실행해 확인했다. "없음"은 `dispsolver/` 전체 검색 결과다.
 
 **A. 틀린 결과가 조용히 나오는 것 (로드맵보다 먼저)**
@@ -278,3 +298,4 @@ flowchart TD
 | **2026-12-16** | **`P1-1` 최종 회귀 확인, `P1-2` T1·T2·T4 구현** | 일부만 덮인 종속 면의 기저를 덮인 부분에서 적분(3D 두 mortar 클래스와 2D 쌍대 mortar), 3D 대미끄럼 mortar Coulomb 마찰(정확한 비대칭 접선, 페널티·AL, `.inp`·`Model` 경로, 컷백·재시작), 절점 접촉 출력 계약(`CPRESS`·`COPEN`·`CSTATUS`·`CSHEAR`·`CSLIP`, 낼 수 없는 값은 NaN). **실측**: 커밋 `3b17138`의 전체 스위트 2365 passed / 21 failed(새 실패 1건 `test_contact_field_output_recovery_3d`: 테스트의 가짜 풀이기에 `DofMap`이 없던 것, 이번에 수정). 이번 트리의 전체 스위트 2513 passed / 20 failed / 24 skipped / 26 xfailed(새 실패 0, 실패 20건은 모두 기준선에 있던 것). `verification.run_all --changed bf0b0d9` 13개 중 12개 통과. 실패는 Gulati 2점 굽힘 하나이고 `bf0b0d9`부터 있던 것이다(오차 30.17 %, 값 같음). 잔여: 2D mortar 마찰(T3), 벤치마크(T5), 연성 법칙의 면적, 3D 노드-면 마찰의 재접촉, LM+PDASS. 기록: [P1-1 PRD](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/docs/prd/P1-1_mortar_contact_and_3d_convergence.md), [P1-2 PRD](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/docs/prd/P1-2_finite_sliding_friction.md) |
 | **2026-12-16** | **`P1-2` T3와 후속 수정** | 2D 대미끄럼 mortar와 마찰(3D 클래스로 계산, 컷백·재시작 확인), 절점 출력의 번호와 합력 기반 압력 수정(R1~R3), 3D 풀이기의 대칭 판정을 대각 크기 기준으로 통일, 3D 노드-면·강체 평면·`GeneralContact3D`의 마찰 기준점을 열릴 때 삭제, 연화 법칙의 압력에 종속 면적을 곱하고 `FINITE` 접선에 면적 변화 항 추가(요소로 정의한 면에 연화 법칙을 쓴 노드-면 접촉의 결과가 달라진다). **실측**: 합친 트리의 접촉 테스트 묶음 1489 passed / 13 failed / 4 xfailed(새 실패 0). 전체 스위트 2677 passed / 20 failed(전부 기준선) / 24 skipped / 26 xfailed(232개 파일, 새 실패 0). `verification.run_all --changed 9bbd103` 13개 중 12개 통과(실패는 기준선의 Gulati 2점 굽힘). 잔여: 벤치마크(T5), LM+PDASS, 착지 증분의 마찰. 기록: [P1-2 PRD](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/docs/prd/P1-2_finite_sliding_friction.md) |
 | **2026-12-16** | **현재 상태와 다음 순서 (`P1-2` T5, `P2-1` Stage A, 2D 응력 출력 결함)** | **① `P1-2` T3와 후속 수정**: 검증 완료, 커밋 승인 대기(위 행). 면적 계산 비용 수정 뒤의 `verification.run_all --changed 9bbd103`도 12/13(Gulati 기준선만 실패). **② `P1-2` T5 마찰 벤치마크**(`wht_bench_friction`, 미커밋): 기본 실행 8 passed / 2 skipped / 1 xfailed. Ironing의 Ft/Fn은 mu와 일치. Mindlin 고착 폭은 크게 과대평가된다(xfail). 캡스턴은 당김 0.05까지 해석해와 1.3 % 이내지만, 당김 0.10에서는 **수렴으로 판정된 비물리 해**(장력비 871, 해석해 1.78)가 나온다(xfail, 원인 미조사). **③ `P2-1` Stage A**(`wht_p2_1`, 미커밋): 초탄성 `CPE4H`·`CPE4H_CR`을 Total Lagrangian Q1P0로 교체. 접선 비대칭 113 %에서 4e-16으로, 감마 1.37 단순전단 힘의 오차 +132 %에서 6자리 일치로 바뀌었다. `DynamicSolver2D` teardrop(1°/증분)은 30°에서 38°까지 간다. 재검증 172 passed / 1 failed(기준선 `CPE4R`). **`docs/prd/`의 P2-1 PRD는 아직 없고, §4.0 Gate 2의 사용자 Seam 합의 기록도 없다**(초안만 있음). 90° 완주는 `DynamicSolver`(`ex12`)의 결과이며 이 경로와 다르다. **④ 새로 찾은 기존 결함**: `dispsolver/output/recovery2d.py`가 재료와 무관하게 E=1000, nu=0.3으로 `S`·`MISES`·주응력·`PRESS`를 계산한다. 변위와 반력은 이 계산을 거치지 않는다. 실측: E=210000에서 반력/면적 23.077, 출력 S11 0.110. **이 출력으로 읽은 2D 응력값은 다시 확인해야 한다.** 별도 작업 폴더 `wht_recovery2d`에서 수정 중. **다음 순서**(미결 항목 전체는 §4.4): (1) `P1-2` 후속 커밋, (2) 2D 응력 출력 수정과 미지원 해석 절차 거부, (3) `P2-1` PRD와 Seam 합의 뒤 Stage A 커밋, (4) T5 커밋과 캡스턴 비물리 수렴 조사, (5) 실험 결과로 Stage B 방식 결정, (6) N6 재료 계약 A, (7) `P2-2`(PRD 초안 있음). | [claude_review_p2_1.md](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/.omc/handoffs/claude_review_p2_1.md), [agy_p2_1_stageA.md](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/.omc/handoffs/agy_p2_1_stageA.md), [agy_p2_1_stageB_plan.md](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/.omc/handoffs/agy_p2_1_stageB_plan.md), [opencode_t5_benchmarks.md](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/.omc/handoffs/opencode_t5_benchmarks.md), [opencode_p2_2_prd_draft.md](file:///D:/PythonCodeStudy/WHT_DispFoldSolver/.omc/handoffs/opencode_p2_2_prd_draft.md) |
+| **2026-12-21** | **통합 가지 정리 (`integ/all-bundles`)** | 12/18 이후 묶음(접촉 수렴, 고차 요소 재료, 콘크리트, Abaqus 증분 규칙, 비적합 모드 요소, 응력·`PEEQ` 출력)을 차례로 합치고 묶음마다 전체 회귀를 돌렸다. `23e4dd1` 시점: **3825 passed, 새 실패 0**, 알려진 실패 11건, 검증 13/14(Gulati). | `LESSONS_LEARNED.md` §28~§35, §4.4 상태 갱신 |

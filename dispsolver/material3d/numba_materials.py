@@ -2262,3 +2262,13 @@ def resolve_hourglass_mode(code: float, mat_type: int) -> float:
             or mat_type == 9 or mat_type == 10 or mat_type == 11):
         return 0.0
     return 1.0
+
+
+@njit(fastmath=True)
+def plane_strain_s33(mat_type, props, sdv_prev, eps_2d, dt):
+    """S33 of the plane-strain update material_dispatch_2d makes (it returns the in-plane terms only)."""
+    E_voigt = np.zeros(6, dtype=np.float64)
+    E_voigt[0] = eps_2d[0]
+    E_voigt[1] = eps_2d[1]
+    E_voigt[3] = eps_2d[2]
+    return material_dispatch_3d(mat_type, props, sdv_prev, E_voigt, np.eye(3, dtype=np.float64), 1.0, dt)[0][2]

@@ -110,7 +110,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_tie.py`](test_tie.py)
 - [`test_tie_gap_verification.py`](test_tie_gap_verification.py)
 
-## 입력 파일과 키워드 (24개)
+## 입력 파일과 키워드 (25개)
 
 `.inp` 읽기와 키워드 동작
 
@@ -130,6 +130,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_keyword_index_integrity.py`](test_keyword_index_integrity.py)
 - [`test_keyword_schema.py`](test_keyword_schema.py)
 - [`test_legacy_adapter.py`](test_legacy_adapter.py)
+- [`test_material_input_defects.py`](test_material_input_defects.py)
 - [`test_material_keywords.py`](test_material_keywords.py)
 - [`test_p1_reader_keywords.py`](test_p1_reader_keywords.py)
 - [`test_controls_field_layout.py`](test_controls_field_layout.py)
@@ -158,7 +159,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_terminology_main_secondary.py`](test_terminology_main_secondary.py)
 - [`test_unified_time_integrator_presets.py`](test_unified_time_integrator_presets.py)
 
-## 결과 출력과 화면 (17개)
+## 결과 출력과 화면 (18개)
 
 - [`test_field_output.py`](test_field_output.py)
 - [`test_initial_stress_output.py`](test_initial_stress_output.py)
@@ -172,6 +173,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_recovery2d_nonuniform.py`](test_recovery2d_nonuniform.py)
 - [`test_incompatible_stress_output.py`](test_incompatible_stress_output.py)
 - [`test_peeq_output.py`](test_peeq_output.py)
+- [`test_stress_output_other_elements.py`](test_stress_output_other_elements.py)
 - [`test_recovery2d_stress_material.py`](test_recovery2d_stress_material.py)
 - [`test_recovery3d_stress_material.py`](test_recovery3d_stress_material.py)
 - [`test_recovery3d_task3.py`](test_recovery3d_task3.py)

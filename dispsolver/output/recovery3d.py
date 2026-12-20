@@ -550,9 +550,9 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
       (see _recover_ih3d).
     - k=4/5/6/7/15 (tet10m/tet10/tet4/wedge6/hex20): generic per-GP paths
       with the solver's Kabsch CR wrapper under NLGEOM.
-    - k=0/11/18 C3D8I: the element kernel returns its own Gauss point values
-      (see _recover_c3d8i).
-    - fallback (k=3/9/10/12/14): centroid F + GP0 SDV + push.
+    - k=0/11/18 C3D8I, k=3 F-bar: the element kernel returns its own Gauss point
+      values (see _recover_c3d8i).
+    - fallback (k=9/10/12/14): centroid F + GP0 SDV + push.
     SDVs are copies, dt=0 throughout. (None, None, None) on failure.
     """
     rule = _KERNELS[3][kernel].hyperelastic_rule if kernel in _KERNELS[3] else ""
@@ -571,7 +571,7 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
     et = str(getattr(el, "elem_type", "")).upper()
     n_nodes = len(getattr(el, "node_ids", []))
     if n_nodes == 8:
-        if kernel in (0, 11, 18):
+        if kernel in (0, 3, 11, 18):
             return _recover_c3d8i(el, e_idx, u, mesh, nid_to_idx,
                                   elem_mat_types, elem_props, elem_sdvs, kernel, solver)
         if kernel in (2, 17) or et in ("C3D8H", "CPS4H"):
@@ -634,7 +634,7 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
 
 
 def _recover_c3d8i(el, e_idx, u, mesh, nid_to_idx, elem_mat_types, elem_props, elem_sdvs, kernel, solver):
-    """C3D8I (k=0 total Lagrangian, k=11 co-rotational elastic, k=18 small-strain elastic).
+    """C3D8I (k=0 total Lagrangian, k=11 co-rotational elastic, k=18 small-strain elastic) and F-bar (k=3).
 
     The element kernel itself evaluates the element, from a copy of the converged state with dt=0 (no new
     plastic or viscous flow), and returns stress and strain at its 8 Gauss points; they are averaged over
@@ -649,7 +649,13 @@ def _recover_c3d8i(el, e_idx, u, mesh, nid_to_idx, elem_mat_types, elem_props, e
     props = np.array(elem_props[e_idx], dtype=np.float64)
     gp = np.zeros((8, 13))
     R = None
-    if kernel == 0:
+    if kernel == 3:
+        from dispsolver.element3d.c3d8_fbar_tl_numba import _c3d8_fbar_tl_residual_only
+        sdvs = (np.array(elem_sdvs[e_idx], dtype=np.float64) if elem_sdvs is not None else np.zeros((8, 0)))
+        # initial stress is added by the caller (as for every "native" kernel here), so none goes in
+        if _c3d8_fbar_tl_residual_only(coords, u_elem, mat_type, props, sdvs, 0.0, np.zeros((8, 6)), False, gp)[1] != 0:
+            return failed
+    elif kernel == 0:
         from dispsolver.element3d.c3d8_eas_tl_numba import _compute_c3d8_eas_tl_element_umat_numba
         sdvs = (np.array(elem_sdvs[e_idx], dtype=np.float64) if elem_sdvs is not None else np.zeros((8, 0)))
         s0 = getattr(solver, "elem_stress_init", None)
@@ -676,7 +682,7 @@ def _recover_c3d8i(el, e_idx, u, mesh, nid_to_idx, elem_mat_types, elem_props, e
     E_gp[:, 3:] *= 0.5                                   # engineering shear -> tensor components
     E = _out6(_tensor_std(w @ E_gp / total))
     E[3:] *= 2.0
-    if kernel == 0:                                      # finite strain: LE from C = I + 2 E at each point
+    if kernel in (0, 3):                                 # finite strain: LE from C = I + 2 E at each point
         LE_t = np.zeros((3, 3))
         for q in range(8):
             vals, vecs = np.linalg.eigh(np.eye(3) + 2.0 * _tensor_std(E_gp[q]))
@@ -1623,7 +1629,7 @@ def _recover_c3d10m(coords, u_elem, mat_type, props, sdvs, finite, R, u_loc, fra
         if int(err) != 0:
             return None, None, None
         S.append(sig)
-    return _gp_loop_finish(S, grads, [v * (np.linalg.det(F) if framed else 1.0) for v, F in zip(V0, grads)], R, framed)
+    return _gp_loop_finish(S, grads, list(V0), R, framed)
 
 
 def _recover_tet10_3d(el, e_idx, u, mesh, nid_to_idx,
@@ -1652,7 +1658,7 @@ def _recover_tet10_3d(el, e_idx, u, mesh, nid_to_idx,
             return None, None, None
         dNdx = np.linalg.inv(J) @ dN
         F_list.append(_F_from_u(dNdx, u_loc.reshape(-1, 3)))
-        weights.append(detJ * _TET10_WTS[q] * (float(np.linalg.det(F_list[-1])) if nlgeom else 1.0))
+        weights.append(detJ * _TET10_WTS[q] * (float(np.linalg.det(F_list[-1])) if nlgeom and not framed else 1.0))   # co-rotated: reference volume
         try:
             S_bar, _, _, err = material_dispatch_3d(
                 int(mat_type), np.ascontiguousarray(props), np.ascontiguousarray(np.array(sdv4[q], copy=True)),
@@ -1735,7 +1741,7 @@ def _recover_wedge6_3d(el, e_idx, u, mesh, nid_to_idx,
         S_list.append(S_bar)
         Fq = _F_from_u(dNdx, ul2)
         F_list.append(Fq)
-        weights.append(detJ * _WEDGE6_WTS[q] * (float(np.linalg.det(Fq)) if nlgeom else 1.0))
+        weights.append(detJ * _WEDGE6_WTS[q] * (float(np.linalg.det(Fq)) if nlgeom and not framed else 1.0))   # co-rotated: reference volume
     return _gp_loop_finish(S_list, F_list, weights, R, framed)
 
 
@@ -1787,7 +1793,7 @@ def _recover_hex20_3d(el, e_idx, u, mesh, nid_to_idx,
                 Fq = _F_from_u(dNdx, ul2)
                 F_list.append(Fq)
                 weights.append(detJ * wts[gi] * wts[gj] * wts[gk]
-                               * (float(np.linalg.det(Fq)) if nlgeom else 1.0))
+                               * (float(np.linalg.det(Fq)) if nlgeom and not framed else 1.0))   # co-rotated: reference volume
     return _gp_loop_finish(S_list, F_list, weights, R, framed)
 
 
