@@ -47,6 +47,13 @@ _WEDGE = [(x, y, z) for z in (-1, 1) for x, y in _TRI]
 _BILINEAR = [(0, 0), (1, 0), (0, 1), (1, 1)]
 _P2 = [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)]
 
+# serendipity hexahedron, nodes as in c3d20_numba.py: corners, then the mid-edge nodes 9-20
+_HEX20 = _mid([tuple(map(float, n)) for n in _HEX], [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4),
+                                                     (0, 4), (1, 5), (2, 6), (3, 7)])
+_HEX20_POWERS = [(i, j, k) for i in range(3) for j in range(3) for k in range(3) if (i, j, k).count(2) <= 1]
+_HEX20_WT = {-_G3: 5 / 9, 0.0: 8 / 9, _G3: 5 / 9}
+_HEX20_PTS = [(a, b, c) for a in _HEX20_WT for b in _HEX20_WT for c in _HEX20_WT]
+
 # rule: (nodes, monomial exponents that span the shape functions, Gauss points, weights, F-bar).  The points are in
 # the order of the small-strain kernels, so the state variables of a point keep their row when NLGEOM changes.
 _RULES = {
@@ -62,6 +69,10 @@ _RULES = {
               None, [1 / 24] * 4, False),
     "WEDGE6": (_WEDGE, [(i, j, k) for k in (0, 1) for i, j in _BILINEAR[:3]],
                [(a, b, s * _G2) for s in (-1, 1) for a, b in _TRI3GP], [1 / 6] * 6, False),
+    "HEX20": (_HEX20, _HEX20_POWERS, _HEX20_PTS,
+              [_HEX20_WT[a] * _HEX20_WT[b] * _HEX20_WT[c] for a, b, c in _HEX20_PTS], False),
+    "HEX20_REDUCED": (_HEX20, _HEX20_POWERS,
+                      [(a, b, c) for a in (-_G2, _G2) for b in (-_G2, _G2) for c in (-_G2, _G2)], [1.0] * 8, False),
 }
 
 

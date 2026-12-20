@@ -94,11 +94,17 @@ def test_hyperelastic_without_nlgeom_is_accepted(element, X):
     model_of(element, X, neo_hookean, False)
 
 
-@pytest.mark.parametrize("nlgeom", [False, True])
 @pytest.mark.parametrize("element, X", [("C3D20", HEX20), ("C3D20R", HEX20)])
-def test_c3d20_refuses_hyperelastic_materials(element, X, nlgeom):
-    with pytest.raises(NotImplementedError, match=f"{element}.*hyperelastic.*NLGEOM={'YES' if nlgeom else 'NO'}"):
-        model_of(element, X, neo_hookean, nlgeom)
+def test_c3d20_refuses_hyperelastic_without_nlgeom(element, X):
+    """NLGEOM=NO 초탄성은 계속 거부."""
+    with pytest.raises(NotImplementedError, match=f"{element}.*hyperelastic.*NLGEOM=NO"):
+        model_of(element, X, neo_hookean, False)
+
+
+@pytest.mark.parametrize("element, X", [("C3D20", HEX20), ("C3D20R", HEX20)])
+def test_c3d20_accepts_hyperelastic_with_nlgeom(element, X):
+    """새 동작: C3D20/C3D20R는 NLGEOM=YES 초탄성을 받는다 (커널 26/27)."""
+    model_of(element, X, neo_hookean, True)
 
 
 def test_c3d10m_refuses_hyperelastic_materials_without_nlgeom():

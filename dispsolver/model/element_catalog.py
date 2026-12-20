@@ -87,6 +87,10 @@ KERNELS: Dict[int, Dict[int, KernelInfo]] = {
         24: KernelInfo("C3D6 finite-strain hyperelastic", 6, small_strain=False, finite_strain=True,
                        hyperelastic_rule="WEDGE6"),
         25: KernelInfo("C3D10M finite-strain hyperelastic", 10, small_strain=False, finite_strain=True),
+        26: KernelInfo("C3D20 finite-strain hyperelastic", 20, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="HEX20", small_strain_hyperelastic=False),
+        27: KernelInfo("C3D20R finite-strain hyperelastic", 20, small_strain=False, finite_strain=True,
+                       hyperelastic_rule="HEX20_REDUCED", small_strain_hyperelastic=False),
     },
     2: {
         0: KernelInfo("CPE4", 4, small_strain=True, cr_wrap=True, initial_stress="added", hyperelastic_kernel=22),   # cr_wrap: the NLGEOM kernel for nonlinear materials
@@ -248,8 +252,8 @@ _ELEMENT_DESCRIPTORS: Tuple[ElementDescriptor, ...] = (
     _hex("C3D8H_CR", 2, 2, hybrid=True),
     _hex("C3D8R_CR", 13, 13, "REDUCED"),
     _hex("C3D8_FBAR", 3, 3),
-    _hex("C3D20", 15, 15, nodes=20),
-    _hex("C3D20R", 15, 15, "REDUCED", nodes=20),
+    _hex("C3D20", 15, 15, nodes=20, kernel_yes_hyperelastic=26),
+    _hex("C3D20R", 15, 15, "REDUCED", nodes=20, kernel_yes_hyperelastic=27),
     _hex("C3D20H", 15, 15, hybrid=True, nodes=20, note="runs as C3D20; " + _NO_HYBRID),
     _hex("C3D20RH", 15, 15, "REDUCED", True, nodes=20,
          note="runs as C3D20R (reduced integration); " + _NO_HYBRID),
