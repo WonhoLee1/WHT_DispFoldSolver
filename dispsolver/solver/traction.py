@@ -4,7 +4,6 @@ traction.py
 Surface traction (distributed pressure) for 2D elements.
 
 Abaqus DLOAD/DSLOAD counterpart.
-JAX autodiff for force vector (no manual derivation).
 
 Q4 face numbering (Abaqus convention):
     Face 1: nodes 1-2 (y=min edge)
@@ -22,8 +21,6 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Tuple
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 
 
@@ -96,86 +93,29 @@ def _resolve_face_indices(face: str | int, elem_type: str) -> List[int]:
 
 
 # ------------------------------------------------------------------
-# JAX autodiff traction potential
+# Follower pressure on one face
 # ------------------------------------------------------------------
-
-def _traction_energy_q4(u_face: jnp.ndarray, X_face: jnp.ndarray,
-                        pressure: jnp.ndarray) -> jnp.ndarray:
-    """Q4 face follower pressure potential.
-
-    Based on the area swept by the face edge under deformation.
-    W = -p * (x_i × x_j) for edge nodes i,j where × is 2D cross product.
-
-    JAX differentiates this potential to get force (grad) + tangent (hessian)
-    automatically — no manual derivation needed.
-
-    Parameters
-    ----------
-    u_face : (4,) jnp.ndarray
-        Displacements of the two face nodes: [u1x, u1y, u2x, u2y]
-    X_face : (4,) jnp.ndarray
-        Initial coordinates of the two face nodes: [X1x, X1y, X2x, X2y]
-    pressure : (1,) jnp.ndarray
-        Pressure magnitude (positive = compression).
-
-    Returns
-    -------
-    W : scalar jnp.ndarray
-        Potential energy contribution of this face.
-    """
-    x1 = X_face[0:2] + u_face[0:2]
-    x2 = X_face[2:4] + u_face[2:4]
-    # 2D area swept: W = -p * (x1x * x2y - x2x * x1y)
-    return -pressure * (x1[0] * x2[1] - x2[0] * x1[1])
-
-
-_traction_grad = jax.jit(jax.grad(_traction_energy_q4, argnums=0))
-_traction_hessian = jax.jit(jax.hessian(_traction_energy_q4, argnums=0))
+# f_i = p * integral of N_i (-y', x') d(xi), with x = X + u along the face and p > 0 pushing on the element whose
+# nodes run counter-clockwise.  x' = sum_j N_j' x_j, so only A_ij = integral of N_i N_j' is needed; nodes are
+# (first, second) or (first, second, mid-edge).
+_EDGE = {4: np.array([[-1 / 2, 1 / 2], [-1 / 2, 1 / 2]]),
+         6: np.array([[-1 / 2, -1 / 6, 2 / 3], [1 / 6, 1 / 2, -2 / 3], [-2 / 3, 2 / 3, 0.0]])}
 
 
 def compute_face_forces(u_face: np.ndarray, X_face: np.ndarray,
                         pressure: float) -> np.ndarray:
-    """Compute nodal forces for one Q4 face using JAX autodiff.
-
-    Parameters
-    ----------
-    u_face : (4,) np.ndarray
-        Current displacements of the 2 face nodes [u1x, u1y, u2x, u2y].
-    X_face : (4,) np.ndarray
-        Initial coordinates of the 2 face nodes [X1x, X1y, X2x, X2y].
-    pressure : float
-        Pressure magnitude (positive = compression).
-
-    Returns
-    -------
-    f_face : (4,) np.ndarray
-        Nodal force vector [f1x, f1y, f2x, f2y].
-    """
-    u_jax = jnp.array(u_face, dtype=jnp.float64)
-    X_jax = jnp.array(X_face, dtype=jnp.float64)
-    p_jax = jnp.array(pressure, dtype=jnp.float64)
-    return -np.asarray(_traction_grad(u_jax, X_jax, p_jax))
+    """Nodal forces [f1x, f1y, f2x, f2y(, f3x, f3y)] of a pressure (positive = compression) on one element face,
+    from the displacements and initial coordinates of its 2 or 3 nodes in the same order."""
+    x = (np.asarray(X_face, dtype=np.float64) + np.asarray(u_face, dtype=np.float64)).reshape(-1, 2)
+    Ax = _EDGE[x.size] @ x
+    return pressure * np.column_stack([-Ax[:, 1], Ax[:, 0]]).ravel()
 
 
 def compute_face_stiffness(u_face: np.ndarray, X_face: np.ndarray,
                            pressure: float) -> np.ndarray:
-    """Compute tangent stiffness for one Q4 face using JAX autodiff.
-
-    Parameters
-    ----------
-    u_face : (4,) np.ndarray
-    X_face : (4,) np.ndarray
-    pressure : float
-
-    Returns
-    -------
-    K_face : (4, 4) np.ndarray
-        Tangent stiffness matrix contribution.
-    """
-    u_jax = jnp.array(u_face, dtype=jnp.float64)
-    X_jax = jnp.array(X_face, dtype=jnp.float64)
-    p_jax = jnp.array(pressure, dtype=jnp.float64)
-    return np.asarray(_traction_hessian(u_jax, X_jax, p_jax))
+    """K = -df/du of compute_face_forces. It is not symmetric: only the sum over a closed surface is."""
+    A = _EDGE[np.asarray(X_face).size]
+    return pressure * np.kron(A, np.array([[0.0, 1.0], [-1.0, 0.0]]))
 
 
 # ------------------------------------------------------------------
@@ -308,23 +248,7 @@ class SurfaceTraction:
             u_face_arr = np.array(u_face, dtype=np.float64)
             X_face_arr = np.array(X_face, dtype=np.float64)
 
-            if len(face_nids) == 3:
-                u_sub1 = u_face_arr[[0, 1, 4, 5]]
-                X_sub1 = X_face_arr[[0, 1, 4, 5]]
-                u_sub2 = u_face_arr[[4, 5, 2, 3]]
-                X_sub2 = X_face_arr[[4, 5, 2, 3]]
-                f_sub1 = compute_face_forces(u_sub1, X_sub1, pressure)
-                f_sub2 = compute_face_forces(u_sub2, X_sub2, pressure)
-                f_face = np.zeros(6, dtype=np.float64)
-                f_face[0:2] = f_sub1[0:2]
-                f_face[4:6] = f_sub1[2:4] + f_sub2[0:2]
-                f_face[2:4] = f_sub2[2:4]
-            else:
-                f_face = compute_face_forces(
-                    u_face_arr,
-                    X_face_arr,
-                    pressure,
-                )
+            f_face = compute_face_forces(u_face_arr, X_face_arr, pressure)
 
             # Assemble
             for i, dof_i in enumerate(dofs):
