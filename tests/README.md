@@ -156,7 +156,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_terminology_main_secondary.py`](test_terminology_main_secondary.py)
 - [`test_unified_time_integrator_presets.py`](test_unified_time_integrator_presets.py)
 
-## 결과 출력과 화면 (15개)
+## 결과 출력과 화면 (17개)
 
 - [`test_field_output.py`](test_field_output.py)
 - [`test_initial_stress_output.py`](test_initial_stress_output.py)
@@ -168,6 +168,8 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_plastic_stress_output_more.py`](test_plastic_stress_output_more.py)
 - [`test_reaction_forces_moments.py`](test_reaction_forces_moments.py)
 - [`test_recovery2d_nonuniform.py`](test_recovery2d_nonuniform.py)
+- [`test_incompatible_stress_output.py`](test_incompatible_stress_output.py)
+- [`test_peeq_output.py`](test_peeq_output.py)
 - [`test_recovery2d_stress_material.py`](test_recovery2d_stress_material.py)
 - [`test_recovery3d_stress_material.py`](test_recovery3d_stress_material.py)
 - [`test_recovery3d_task3.py`](test_recovery3d_task3.py)
@@ -281,7 +283,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_visco_hybrid_jax_verify.py`](test_visco_hybrid_jax_verify.py)
 - [`test_viscoelastic.py`](test_viscoelastic.py)
 
-## 요소 (57개)
+## 요소 (58개)
 
 요소 강성, 조각 시험, 잠김, 공회전, 초기 응력
 
@@ -313,6 +315,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_cpe4h_linear_reference.py`](test_cpe4h_linear_reference.py)
 - [`test_cpe4i_ih_repair.py`](test_cpe4i_ih_repair.py)
 - [`test_cpe4ih_c3d8ih.py`](test_cpe4ih_c3d8ih.py)
+- [`test_incompatible_local_newton.py`](test_incompatible_local_newton.py)
 - [`test_cpe4r_element.py`](test_cpe4r_element.py)
 - [`test_cpe4rh_enhanced.py`](test_cpe4rh_enhanced.py)
 - [`test_cpe4rh_patch.py`](test_cpe4rh_patch.py)

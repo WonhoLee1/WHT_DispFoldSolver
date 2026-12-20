@@ -35,6 +35,7 @@ import numpy as np
 from numba import njit, prange
 
 from dispsolver.material3d.numba_materials import material_dispatch_3d, MAT_CUSTOM_ELASTIC
+from dispsolver.element2d import local_line_search as line_search
 
 _GP_GAUSS = np.array([-1.0 / np.sqrt(3.0), 1.0 / np.sqrt(3.0)], dtype=np.float64)
 
@@ -167,7 +168,8 @@ def _compute_c3d8_eas_tl_element_umat_numba(
     props: np.ndarray,
     sdvs_elem: np.ndarray,
     dt: float = 1.0,
-    stress_init: np.ndarray = _EMPTY_2D_CONTROLS
+    stress_init: np.ndarray = _EMPTY_2D_CONTROLS,
+    gp_out=None
 ):
     """Compute 3D Total Lagrangian C3D8I EAS (9-mode) tangent stiffness (24x24)
     and internal force vector (24) under finite strain deformation using UMAT material dispatcher.
@@ -338,11 +340,20 @@ def _compute_c3d8_eas_tl_element_umat_numba(
     C_final = np.zeros((n_gp, 6, 6), dtype=np.float64)
     sdv_final = np.zeros((n_gp, sdv_n), dtype=np.float64)
 
-    for _local_iter in range(25):
+    base = np.zeros(9, dtype=np.float64)
+    step = np.zeros(9, dtype=np.float64)
+    search = np.zeros(7, dtype=np.float64)
+    searching = False
+    converged = False
+
+    for _local_iter in range(60):
+        fu_local = np.zeros(24, dtype=np.float64)
         f_alpha = np.zeros(9, dtype=np.float64)
         K_aa_trial = np.zeros((9, 9), dtype=np.float64)
         for gpi in range(n_gp):
             E_enh = E_compat_all[gpi] + B_tilde_all[gpi] @ alpha
+            if gp_out is not None:
+                gp_out[gpi, 6:12] = E_enh       # output: the strain the material sees (last pass = converged)
             if sdv_n > 0:
                 sdv_gp = sdvs_elem[gpi].copy()
             else:
@@ -366,6 +377,7 @@ def _compute_c3d8_eas_tl_element_umat_numba(
                 sdv_final[gpi, :] = sdv_new
 
             dV = dV_all[gpi]
+            fu_local += (B_L_all[gpi].T @ S_voigt) * dV
             f_alpha += (B_tilde_all[gpi].T @ S_voigt) * dV
             K_aa_trial += (B_tilde_all[gpi].T @ C_tangent @ B_tilde_all[gpi]) * dV
 
@@ -373,8 +385,15 @@ def _compute_c3d8_eas_tl_element_umat_numba(
         for i in range(9):
             res_norm += f_alpha[i] * f_alpha[i]
         res_norm = np.sqrt(res_norm)
-        if res_norm < 1e-10:
+        # relative to the nodal forces of the element (as CPE4I), not an absolute force
+        force = max(np.sqrt(np.sum(fu_local * fu_local)), 1.0e-3)
+        if res_norm <= 1e-12 * force:
+            converged = True
             break
+        converged = res_norm <= 1e-6 * force
+        if searching and not line_search.accept(search, np.dot(f_alpha, step)):
+            alpha = base + search[1] * step
+            continue
 
         ridge = 1e-12 * (abs(K_aa_trial[0, 0]) + abs(K_aa_trial[1, 1]) + abs(K_aa_trial[2, 2]))
         if ridge < 1e-14:
@@ -382,7 +401,16 @@ def _compute_c3d8_eas_tl_element_umat_numba(
         for i in range(9):
             K_aa_trial[i, i] += ridge
         d_alpha = np.linalg.solve(K_aa_trial, -f_alpha)
-        alpha += d_alpha
+        if np.dot(f_alpha, d_alpha) >= 0.0:         # no descent direction: shift the diagonal
+            d_alpha = np.linalg.solve(K_aa_trial + (1e-8 * np.trace(K_aa_trial) / 9) * np.eye(9), -f_alpha)
+        base[:] = alpha
+        step[:] = d_alpha
+        line_search.start(search, np.dot(f_alpha, step))
+        searching = True
+        alpha = base + step
+
+    if not converged:
+        global_err = 1          # (alpha) did not reach equilibrium: let the increment be cut back
 
     if sdv_n > 0:
         for gpi in range(n_gp):
@@ -416,6 +444,22 @@ def _compute_c3d8_eas_tl_element_umat_numba(
                 K_geo[3*a + 0, 3*b + 0] += g_ab
                 K_geo[3*a + 1, 3*b + 1] += g_ab
                 K_geo[3*a + 2, 3*b + 2] += g_ab
+
+    # Output rows (8, 13): Cauchy [11,22,33,12,23,31] = F S F^T / J, strain (written above), current volume.
+    if gp_out is not None:
+        for gpi in range(n_gp):
+            F = F_all[gpi]
+            J = np.linalg.det(F)
+            s = S_final[gpi]
+            S_tensor = np.array([[s[0], s[3], s[5]], [s[3], s[1], s[4]], [s[5], s[4], s[2]]], dtype=np.float64)
+            c = F @ S_tensor @ F.T / J
+            gp_out[gpi, 0] = c[0, 0]
+            gp_out[gpi, 1] = c[1, 1]
+            gp_out[gpi, 2] = c[2, 2]
+            gp_out[gpi, 3] = c[0, 1]
+            gp_out[gpi, 4] = c[1, 2]
+            gp_out[gpi, 5] = c[2, 0]
+            gp_out[gpi, 12] = J * dV_all[gpi]
 
     # 4. Static Condensation of the 9 EAS Internal Modes (now consistent: K_uu,
     #    K_ua, K_aa, f_int all evaluated at the SAME alpha-equilibrium state).

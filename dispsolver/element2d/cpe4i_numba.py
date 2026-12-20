@@ -19,6 +19,7 @@ import numpy as np
 from numba import njit, prange
 
 from dispsolver.material3d.numba_materials import material_dispatch_2d
+from dispsolver.element2d import local_line_search as line_search
 
 N_ENH = 5            # internal (incompatible-mode) degrees of freedom of CPE4I, see the module docstring
 _GP1D = 1.0 / np.sqrt(3.0)
@@ -208,7 +209,12 @@ def compute_cpe4i_element_numba(
     fu = np.zeros(8, dtype=np.float64)
     fa = np.zeros(N_ENH, dtype=np.float64)
 
-    for it in range(30):
+    base = np.zeros(N_ENH, dtype=np.float64)
+    step = np.zeros(N_ENH, dtype=np.float64)
+    search = np.zeros(7, dtype=np.float64)
+    searching = False
+
+    for it in range(60):
         Kuu.fill(0.0)
         Kua.fill(0.0)
         Kaa.fill(0.0)
@@ -243,11 +249,21 @@ def compute_cpe4i_element_numba(
         fu_norm = np.sqrt(np.sum(fu * fu))
         if fa_norm <= 1e-12 * max(fu_norm, 1.0e-3):
             break
+        if searching and not line_search.accept(search, np.dot(fa, step)):
+            alpha = base + search[1] * step
+            continue
         d_alpha, solved = solve_small(Kaa, fa.reshape(N_ENH, 1))
+        if not solved or np.dot(fa, d_alpha[:, 0]) <= 0.0:      # no descent direction: shift the diagonal
+            d_alpha, solved = solve_small(Kaa + (1e-8 * np.trace(Kaa) / N_ENH) * np.eye(N_ENH),
+                                          fa.reshape(N_ENH, 1))
         if not solved:
             has_error = 1               # singular enhanced block (collapse): the solver cuts the increment back
             break
-        alpha = alpha - d_alpha[:, 0]
+        base[:] = alpha
+        step[:] = -d_alpha[:, 0]
+        line_search.start(search, np.dot(fa, step))
+        searching = True
+        alpha = base + step
     else:
         fa_norm = np.sqrt(np.sum(fa * fa))
         if fa_norm > 1e-6 * max(np.sqrt(np.sum(fu * fu)), 1.0e-3):

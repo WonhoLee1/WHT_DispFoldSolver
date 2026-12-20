@@ -16,6 +16,7 @@
 | [`cpe4h_numba.py`](cpe4h_numba.py) | CPE4H 변위-압력 혼합 |
 | [`cpe4i_numba.py`](cpe4i_numba.py) | CPE4I 비적합 모드 |
 | [`cpe4ih_numba.py`](cpe4ih_numba.py) | CPE4IH 비적합 모드 + 선형 압력 |
+| [`local_line_search.py`](local_line_search.py) | 비적합 모드 요소 안 Newton 반복의 선탐색(2D, 3D, 응력 출력 공용) |
 | [`cpe4r_numba.py`](cpe4r_numba.py) | CPE4R 1점 적분과 모래시계 제어 |
 | [`cpe6_numba.py`](cpe6_numba.py) | CPE6 6절점 삼각형 |
 | [`cpe6m_hyperelastic_numba.py`](cpe6m_hyperelastic_numba.py) | CPE6M 대변형 초탄성 |

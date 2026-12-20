@@ -36,10 +36,24 @@ from dispsolver.material3d.numba_materials import (
     MAT_CONCRETE_DP,
     MAT_COHESIVE,
     MAT_CUSTOM_ELASTIC,
+    MAT_ORTHOTROPIC_CYLINDRICAL,
 )
 
 # Orthotropic cylindrical / engineering constants (used in dynamic3d:642)
 MAT_ORTHOTROPIC_CYLINDRICAL = 17
+
+
+# Row of Abaqus PEEQ in a material's Gauss point state (checked against the numba_materials kernels).
+# Concrete damaged plasticity: PEEQ is the equivalent plastic strain in compression (kappa_c).
+PEEQ_STATE_INDEX = {MAT_J2_PLASTICITY: 6, MAT_J2_PLASTICITY_NONLINEAR: 6, MAT_J2_PLASTICITY_TABULAR: 6,
+                    MAT_J2_DUCTILE_DAMAGE: 6, MAT_CONCRETE_DP: 6}
+# No plastic strain: PEEQ is 0.  A type in neither table (Drucker-Prager: its hardening variable is not
+# confirmed to be Abaqus' PEEQ) gives NaN and a warning.
+NO_PLASTIC_STRAIN = frozenset({
+    MAT_LINEAR_ELASTIC, MAT_CUSTOM_ELASTIC, MAT_ORTHOTROPIC_CYLINDRICAL, MAT_COHESIVE,
+    MAT_HYPERELASTIC_NEOHOOKEAN, MAT_HYPERELASTIC_ARRUDA_BOYCE, MAT_HYPERELASTIC_YEOH,
+    MAT_HYPERELASTIC_MOONEY_RIVLIN, MAT_HYPERELASTIC_OGDEN, MAT_HYPERELASTIC_POLYNOMIAL,
+    MAT_HYPERELASTIC_MARLOW, MAT_VISCOELASTIC_PRONY, MAT_HYPER_VISCOELASTIC})
 
 
 @dataclass(frozen=True)

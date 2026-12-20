@@ -96,10 +96,8 @@ from dispsolver.element3d.initial_stress3d import initial_stress_force_single_3d
 from dispsolver.material3d.numba_materials import MAT_CUSTOM_ELASTIC
 
 @njit(fastmath=True)
-def compute_c3d8i_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None, elem_stress_init=None):
-    """Compute 3D C3D8I EAS element with Co-rotational kinematics."""
-    R, u_loc, _ = _extract_corotational_frame_hex3d(coords, u_elem)
-    
+def c3d8i_cr_elastic_matrix(mat_type, props):
+    """The 6x6 elastic matrix of C3D8I co-rotational (assembly and output use this one)."""
     # Constitutive matrix C_mat (isotropic 3D)
     if mat_type == MAT_CUSTOM_ELASTIC:
         C_mat = np.zeros((6, 6), dtype=np.float64)
@@ -121,6 +119,15 @@ def compute_c3d8i_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, el
             [0,          0,          0,          0,  mu, 0],
             [0,          0,          0,          0,  0,  mu]
         ], dtype=np.float64)
+    return C_mat
+
+
+@njit(fastmath=True)
+def compute_c3d8i_cr_element_numba(coords, u_elem, mat_type, props, sdvs, dt, elem_controls=None, elem_stress_init=None):
+    """Compute 3D C3D8I EAS element with Co-rotational kinematics."""
+    R, u_loc, _ = _extract_corotational_frame_hex3d(coords, u_elem)
+    
+    C_mat = c3d8i_cr_elastic_matrix(mat_type, props)
 
     K_loc, f_loc, _ = compute_c3d8_eas_element_numba(coords, u_loc, C_mat)
     # A13-1: *INITIAL CONDITIONS, TYPE=STRESS is carried with the element --

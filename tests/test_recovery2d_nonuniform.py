@@ -123,10 +123,17 @@ def _solve_cpe4i_model_j2(nlgeom, e_load, e_unload=None):
 
     s1 = add_step("s1", e_load)
     sol, sys = m.create_solver2d("s1")
-    odb = sol.solve_with_odb(step=s1, sys=sys, verbose=False)
+
+    def run(step):
+        odb = sol.solve_with_odb(step=step, sys=sys, verbose=False)
+        # solve_with_odb does not return the solve status: an aborted step leaves its last frame short of the period
+        assert odb.steps[step.name].frames[-1].frameValue == pytest.approx(1.0), f"step {step.name} did not finish"
+        return odb
+
+    odb = run(s1)
     if e_unload is not None:
         s2 = add_step("s2", e_unload)
-        odb = sol.solve_with_odb(step=s2, sys=sys, verbose=False)
+        odb = run(s2)
         lname = "s2"
     else:
         lname = "s1"

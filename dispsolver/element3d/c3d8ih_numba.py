@@ -30,6 +30,7 @@ from dispsolver.material3d.numba_materials import (
     MAT_J2_PLASTICITY,
 )
 
+from dispsolver.element2d import local_line_search as line_search
 from dispsolver.element2d.cpe4i_numba import solve_small
 
 _EMPTY_CONTROLS = np.empty(0, dtype=np.float64)
@@ -158,7 +159,17 @@ def compute_c3d8ih_nonlinear_numba(
     has_error = 0
     converged = False
 
-    for it in range(30):
+    # Line search (see local_line_search). r_p is linear in (alpha, p_lin), so with p_lin = p(alpha) the problem
+    # in alpha alone is convex and the Newton direction of the coupled system is its Newton direction.
+    base = np.zeros(9, dtype=np.float64)
+    step = np.zeros(9, dtype=np.float64)
+    p_full = np.zeros(3, dtype=np.float64)          # p(base + step)
+    p_back = np.zeros(3, dtype=np.float64)          # p(base + step) - p(base)
+    search = np.zeros(7, dtype=np.float64)
+    searching = False
+    invHpp, hpp_ok = solve_small(Hpp.copy(), np.eye(3))
+
+    for it in range(60):
         Kuu.fill(0.0)
         Kua.fill(0.0)
         Kaa.fill(0.0)
@@ -213,6 +224,10 @@ def compute_c3d8ih_nonlinear_numba(
         if r_norm <= 1e-12 * f_scale:
             converged = True
             break
+        if searching and not line_search.accept(search, np.dot(R_alpha, step)):
+            alpha = base + search[1] * step
+            p_lin = p_full - (1.0 - search[1]) * p_back
+            continue
         Jm = np.zeros((12, 12), dtype=np.float64)
         Jm[:9, :9] = Kaa
         Jm[:9, 9:] = Kap
@@ -222,11 +237,21 @@ def compute_c3d8ih_nonlinear_numba(
         rhs[:9, 0] = R_alpha
         rhs[9:, 0] = R_p
         dx, solved = solve_small(Jm, rhs)
+        R_red = R_alpha + K_eff * (Kap @ (invHpp @ R_p))       # residual of the reduced problem at alpha
+        if not solved or np.dot(R_red, dx[:9, 0]) <= 0.0:    # no descent direction: shift the diagonal
+            Jm[:9, :9] += (1e-8 * np.trace(Kaa) / 9) * np.eye(9)
+            dx, solved = solve_small(Jm, rhs)
         if not solved:
             has_error = 1               # singular enhanced block (collapse): let the solver cut back
             break
-        alpha = alpha - dx[:9, 0]
-        p_lin = p_lin - dx[9:, 0]
+        base[:] = alpha
+        step[:] = -dx[:9, 0]
+        p_full = p_lin - dx[9:, 0]
+        p_back = K_eff * (invHpp @ (Kap.T @ step))
+        line_search.start(search, np.dot(R_red, step))
+        searching = True
+        alpha = base + step
+        p_lin = p_full.copy()
     if (not converged) and has_error == 0:
         R_alpha = fa + Kap @ p_lin
         R_p = Kup.T @ u_elem + Kap.T @ alpha - (Hpp @ p_lin) / K_eff

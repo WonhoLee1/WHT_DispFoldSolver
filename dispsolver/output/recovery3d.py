@@ -11,9 +11,11 @@ import numpy as np
 
 from dispsolver.material3d.numba_materials import material_dispatch_3d
 from dispsolver.model.element_catalog import KERNELS as _KERNELS_3D
+from dispsolver.output.peeq import element_peeq, warn_unsupported_variables
 from dispsolver.output.variables import FieldPosition, FieldType
 from dispsolver.output.contact_fields import recover_contact_fields
 from dispsolver.output.field_data import FieldOutput
+from dispsolver.element2d import local_line_search as line_search
 from dispsolver.element3d.hyperelastic_eas_numba import element_cauchy
 from dispsolver.model.element_catalog import KERNELS as _KERNELS
 
@@ -74,6 +76,7 @@ def recover_3d_fields(
     position: FieldPosition = FieldPosition.INTEGRATION_POINTS
 ) -> Dict[str, FieldOutput]:
     """Recover requested field outputs from a converged 3D solver state."""
+    warn_unsupported_variables(requested_vars)
     res: Dict[str, FieldOutput] = {}
     mesh = solver.mesh
     n_nodes = len(mesh.nodes)
@@ -150,6 +153,8 @@ def recover_3d_fields(
         elem_props = getattr(solver, "elem_props", np.zeros((n_elems, 10), dtype=np.float64))
         elem_sdvs = getattr(solver, "elem_sdvs", None)
         elem_kernel = _element_kernel_map_3d(solver, elements_list)
+        if need_peeq:
+            peeq_data = element_peeq(solver, elements_list, elem_kernel, 3)
         nlgeom = bool(getattr(solver, "nlgeom", False))
         elem_stress_init = getattr(solver, "elem_stress_init", None)
 
@@ -164,7 +169,7 @@ def recover_3d_fields(
                     el, e_idx, u, mesh, nid_to_idx,
                     elem_mat_types, elem_props, elem_sdvs,
                     elem_kernel.get(e_idx, None), nlgeom,
-                    elem_controls[e_idx] if elem_controls is not None else None)
+                    elem_controls[e_idx] if elem_controls is not None else None, solver)
             if need_stress:
                 if S_rec is not None:
                     # *INITIAL CONDITIONS, TYPE=STRESS (A13-1): the kernels add
@@ -215,11 +220,6 @@ def recover_3d_fields(
                               "recovery3d: no gradient for element type "
                               f"{getattr(el, 'elem_type', '?')!r}; LE is NaN")
 
-            # PEEQ from element states if plastic
-            if need_peeq and hasattr(solver, "element_states") and el.id in solver.element_states:
-                states = solver.element_states[el.id]
-                if len(states) > 0 and hasattr(states[0], "plastic_strain"):
-                    peeq_data[e_idx] = float(np.linalg.norm(states[0].plastic_strain))
 
         # Compute derived stress invariants if needed
         if need_mises:
@@ -538,7 +538,7 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
                                u: np.ndarray, mesh: Any, nid_to_idx: Dict[int, int],
                                elem_mat_types: Any, elem_props: Any, elem_sdvs: Any,
                                kernel: Any = None, nlgeom: bool = False,
-                               controls: Any = None):
+                               controls: Any = None, solver: Any = None):
     """(S, E, LE) in output order, volume-averaged with the kernel's measure.
 
     Routing (kernel id from the solver's own dispatch map):
@@ -550,8 +550,9 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
       (see _recover_ih3d).
     - k=4/5/6/7/15 (tet10m/tet10/tet4/wedge6/hex20): generic per-GP paths
       with the solver's Kabsch CR wrapper under NLGEOM.
-    - fallback (k=0/3/9/10/12/14/18): centroid F + GP0 SDV + push; k=11
-      (C3D8I CR elastic) additionally replicates the triad frame.
+    - k=0/11/18 C3D8I: the element kernel returns its own Gauss point values
+      (see _recover_c3d8i).
+    - fallback (k=3/9/10/12/14): centroid F + GP0 SDV + push.
     SDVs are copies, dt=0 throughout. (None, None, None) on failure.
     """
     rule = _KERNELS[3][kernel].hyperelastic_rule if kernel in _KERNELS[3] else ""
@@ -570,6 +571,9 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
     et = str(getattr(el, "elem_type", "")).upper()
     n_nodes = len(getattr(el, "node_ids", []))
     if n_nodes == 8:
+        if kernel in (0, 11, 18):
+            return _recover_c3d8i(el, e_idx, u, mesh, nid_to_idx,
+                                  elem_mat_types, elem_props, elem_sdvs, kernel, solver)
         if kernel in (2, 17) or et in ("C3D8H", "CPS4H"):
             return _recover_hybrid3d(el, e_idx, u, mesh, nid_to_idx,
                                      elem_mat_types, elem_props, elem_sdvs,
@@ -605,32 +609,7 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
     if mp is None:
         return None, None, None
     mat_type, props, sdv1 = mp
-    R = None
-    uu = u
-    if nlgeom and kernel == 11 and n_nodes == 8:
-        # C3D8I co-rotational (elastic-only) dedicated triad frame.
-        try:
-            coords = np.array([[mesh.nodes[nid].x, mesh.nodes[nid].y, mesh.nodes[nid].z]
-                               for nid in el.node_ids], dtype=np.float64)
-            u_elem = np.zeros(24)
-            for a, nid in enumerate(el.node_ids):
-                i3 = nid_to_idx[nid]
-                u_elem[3 * a:3 * a + 3] = u[3 * i3:3 * i3 + 3]
-            R = _rotation_3d_triad(coords, coords + u_elem.reshape(-1, 3))
-            Xc = coords.mean(axis=0)
-            xc = (coords + u_elem.reshape(-1, 3)).mean(axis=0)
-            ul = np.zeros_like(u_elem)
-            for a in range(8):
-                ul[3 * a:3 * a + 3] = (R.T @ (coords[a] + u_elem[3 * a:3 * a + 3] - xc)
-                                       - (coords[a] - Xc))
-            tmp = np.zeros_like(u)
-            tmp[:] = u
-            for a, nid in enumerate(el.node_ids):
-                tmp[3 * nid_to_idx[nid]:3 * nid_to_idx[nid] + 3] = ul[3 * a:3 * a + 3]
-            uu = tmp
-        except Exception:
-            return None, None, None
-    F = _compute_element_centroid_F(el, uu, mesh, nid_to_idx)
+    F = _compute_element_centroid_F(el, u, mesh, nid_to_idx)
     if F is None:
         return None, None, None
     detF = float(np.linalg.det(F))
@@ -651,9 +630,62 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
     out = _push_cauchy_3d(S_voigt, F)
     if out is None:
         return None, None, None
-    if R is not None:
-        out = _rotate_out6(out, R)
     return out, None, None
+
+
+def _recover_c3d8i(el, e_idx, u, mesh, nid_to_idx, elem_mat_types, elem_props, elem_sdvs, kernel, solver):
+    """C3D8I (k=0 total Lagrangian, k=11 co-rotational elastic, k=18 small-strain elastic).
+
+    The element kernel itself evaluates the element, from a copy of the converged state with dt=0 (no new
+    plastic or viscous flow), and returns stress and strain at its 8 Gauss points; they are averaged over
+    the element volume here. S/E/LE are NaN if it fails.
+    """
+    failed = (None, np.full(6, np.nan), np.full(6, np.nan))
+    if elem_mat_types is None or elem_props is None:
+        return failed
+    from dispsolver.element3d.c3d8_eas_numba import compute_c3d8_eas_element_numba
+    coords, u_elem = _elem_coords_u_3d(el, mesh, nid_to_idx, u)
+    mat_type = int(elem_mat_types[e_idx])
+    props = np.array(elem_props[e_idx], dtype=np.float64)
+    gp = np.zeros((8, 13))
+    R = None
+    if kernel == 0:
+        from dispsolver.element3d.c3d8_eas_tl_numba import _compute_c3d8_eas_tl_element_umat_numba
+        sdvs = (np.array(elem_sdvs[e_idx], dtype=np.float64) if elem_sdvs is not None else np.zeros((8, 0)))
+        s0 = getattr(solver, "elem_stress_init", None)
+        s0 = np.array(s0[e_idx], dtype=np.float64) if s0 is not None else np.zeros((8, 6))
+        if _compute_c3d8_eas_tl_element_umat_numba(coords, u_elem, mat_type, props, sdvs, 0.0, s0, gp)[2] != 0:
+            return failed
+    elif kernel == 11:
+        from dispsolver.element3d.cr_wrapper_3d import _extract_corotational_frame_hex3d, c3d8i_cr_elastic_matrix
+        R, u_loc, _ = _extract_corotational_frame_hex3d(coords, u_elem)
+        compute_c3d8_eas_element_numba(coords, u_loc, c3d8i_cr_elastic_matrix(mat_type, props), gp)
+    else:
+        if solver is None:
+            return failed
+        _, C = next(iter(solver._elastic_C_groups(np.array([e_idx]))))
+        compute_c3d8_eas_element_numba(coords, u_elem, np.ascontiguousarray(C), gp)
+    w = gp[:, 12]
+    total = float(w.sum())
+    if not np.isfinite(total) or total <= 0.0 or not np.all(np.isfinite(gp)):
+        return failed
+    S = _tensor_std(w @ gp[:, 0:6] / total)
+    if R is not None:
+        S = R @ S @ R.T
+    E_gp = gp[:, 6:12].copy()
+    E_gp[:, 3:] *= 0.5                                   # engineering shear -> tensor components
+    E = _out6(_tensor_std(w @ E_gp / total))
+    E[3:] *= 2.0
+    if kernel == 0:                                      # finite strain: LE from C = I + 2 E at each point
+        LE_t = np.zeros((3, 3))
+        for q in range(8):
+            vals, vecs = np.linalg.eigh(np.eye(3) + 2.0 * _tensor_std(E_gp[q]))
+            LE_t += w[q] * 0.5 * (vecs @ np.diag(np.log(np.maximum(vals, 1e-12))) @ vecs.T)
+        LE = _out6(LE_t / total)
+        LE[3:] *= 2.0
+    else:
+        LE = E.copy()                                    # small-strain kernel
+    return _out6(S), E, LE
 
 
 def _elem_coords_u_3d(el: Any, mesh: Any, nid_to_idx: Dict[int, int],
@@ -1323,7 +1355,10 @@ def _recover_ih3d(el, e_idx, u, mesh, nid_to_idx,
         # Pass 1 mirror iteration from the converged SDVs
         base = [np.array(s, copy=True) for s in sdv8]
         converged = False
-        for _it in range(30):
+        # the kernel's line search: p_lin = p(alpha) makes the problem in alpha alone convex
+        base_alpha, step, search, searching = np.zeros(9), np.zeros(9), np.zeros(7), False
+        p_full, p_back = np.zeros(3), np.zeros(3)
+        for _it in range(60):
             Kaa = np.zeros((9, 9))
             fa = np.zeros(9)
             fu = np.zeros(24)
@@ -1348,6 +1383,10 @@ def _recover_ih3d(el, e_idx, u, mesh, nid_to_idx,
             if r_norm <= 1e-12 * f_scale:
                 converged = True
                 break
+            if searching and not line_search.accept(search, float(R_alpha @ step)):
+                alpha = base_alpha + search[1] * step
+                p_lin = p_full - (1.0 - search[1]) * p_back
+                continue
             Jm = np.zeros((12, 12))
             Jm[:9, :9] = Kaa
             Jm[:9, 9:] = Kap
@@ -1355,12 +1394,20 @@ def _recover_ih3d(el, e_idx, u, mesh, nid_to_idx,
             Jm[9:, 9:] = -Hpp / K_eff
             rhs = np.concatenate([R_alpha, R_p])
             try:
+                R_red = R_alpha + K_eff * (Kap @ np.linalg.solve(Hpp, R_p))
                 dx = np.linalg.solve(Jm, rhs)
-            except Exception:
+                if float(R_red @ dx[:9]) <= 0.0:                # no descent direction: shift the diagonal
+                    Jm[:9, :9] += (1e-8 * np.trace(Kaa) / 9) * np.eye(9)
+                    dx = np.linalg.solve(Jm, rhs)
+                p_back = K_eff * np.linalg.solve(Hpp, Kap.T @ -dx[:9])
+            except np.linalg.LinAlgError:
                 return None, None, None
-            alpha = alpha - dx[:9]
-            p_lin = p_lin - dx[9:]
-        # final stresses at the converged (alpha, p_lin)
+            base_alpha, step, p_full = alpha, -dx[:9], p_lin - dx[9:]
+            line_search.start(search, float(R_red @ step))
+            searching = True
+            alpha, p_lin = base_alpha + step, p_full
+        if not converged and r_norm > 1e-6 * f_scale:
+            return None, None, None                 # not in equilibrium: no stress rather than a wrong one
         for g in range(8):
             _eps, s_dev, _C = _eval_gp(g, alpha, base[g])
             if s_dev is None:

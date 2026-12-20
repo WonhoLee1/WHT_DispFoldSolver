@@ -91,8 +91,11 @@ if HAS_NUMBA:
                 K_local[3 * a + 2, 3 * b + 2] += s_ab
 
     @njit(fastmath=True)
-    def compute_c3d8_eas_element_numba(coords: np.ndarray, u_elem: np.ndarray, C_mat: np.ndarray):
-        """Compute 3D C3D8I EAS element stiffness (24x24) and internal force vector (24)."""
+    def compute_c3d8_eas_element_numba(coords: np.ndarray, u_elem: np.ndarray, C_mat: np.ndarray, gp_out=None):
+        """Compute 3D C3D8I EAS element stiffness (24x24) and internal force vector (24).
+
+        gp_out (8, 13), if given, receives per Gauss point: stress and strain (B u + B_tilde alpha), both
+        [11,22,33,12,23,31], and the volume."""
         # Central Jacobian J0 and Transformation Matrix inv(T0).T
         J0, detJ0, _ = _jacobian3d(0.0, 0.0, 0.0, coords)
         invT0_T = _compute_invT0_T_numba(J0)
@@ -101,6 +104,8 @@ if HAS_NUMBA:
         K_ua = np.zeros((24, 9), dtype=np.float64)
         K_aa = np.zeros((9, 9), dtype=np.float64)
         f_int = np.zeros(24, dtype=np.float64)
+        B_tilde_all = np.zeros((8, 6, 9), dtype=np.float64)
+        gp = 0
 
         for gi in range(2):
             xi = _GP_GAUSS[gi]
@@ -147,6 +152,11 @@ if HAS_NUMBA:
                     stress = C_mat @ strain
 
                     dV = detJ  # Gauss weight = 1.0
+                    B_tilde_all[gp] = B_tilde
+                    if gp_out is not None:
+                        gp_out[gp, 6:12] = strain
+                        gp_out[gp, 12] = dV
+                    gp += 1
 
                     K_uu += (B.T @ C_mat @ B) * dV
                     K_ua += (B.T @ C_mat @ B_tilde) * dV
@@ -158,6 +168,11 @@ if HAS_NUMBA:
         K_condensed = K_uu - K_ua @ inv_K_aa @ K_ua.T
         alpha_opt = -inv_K_aa @ (K_ua.T @ u_elem)
         f_condensed = f_int + K_ua @ alpha_opt
+
+        if gp_out is not None:
+            for q in range(8):
+                gp_out[q, 6:12] += B_tilde_all[q] @ alpha_opt
+                gp_out[q, 0:6] = C_mat @ gp_out[q, 6:12]
 
         return K_condensed, f_condensed, alpha_opt
 

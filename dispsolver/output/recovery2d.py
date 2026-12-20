@@ -42,12 +42,14 @@ import warnings
 from typing import Any, Dict, List, Optional, Tuple, Sequence
 import numpy as np
 
+from dispsolver.element2d import local_line_search as line_search
 from dispsolver.material3d.numba_materials import (
     material_dispatch_2d,
     material_dispatch_3d,
     is_hyperelastic_material,
 )
 from dispsolver.model.element_catalog import KERNELS as _KERNELS_2D
+from dispsolver.output.peeq import element_peeq, warn_unsupported_variables
 from dispsolver.output.variables import FieldPosition, FieldType
 from dispsolver.output.contact_fields import recover_contact_fields
 from dispsolver.output.field_data import FieldOutput
@@ -134,6 +136,7 @@ def recover_2d_fields(
     position: FieldPosition = FieldPosition.INTEGRATION_POINTS
 ) -> Dict[str, FieldOutput]:
     """Recover requested field outputs from a converged 2D solver state."""
+    warn_unsupported_variables(requested_vars)
     res: Dict[str, FieldOutput] = {}
     mesh = solver.mesh
     n_nodes = len(mesh.nodes)
@@ -208,6 +211,8 @@ def recover_2d_fields(
         elem_props = getattr(solver, "elem_props", None)
         elem_sdvs = getattr(solver, "elem_sdvs", None)
         elem_kernel = _element_kernel_map(solver, elements_list)
+        if need_peeq:
+            peeq_data = element_peeq(solver, elements_list, elem_kernel, 2)
         nlgeom = bool(getattr(solver, "nlgeom", False))
         elem_stress_init = getattr(solver, "elem_stress_init", None)
 
@@ -226,6 +231,11 @@ def recover_2d_fields(
 
             C = F3d.T @ F3d
             E3d = 0.5 * (C - np.eye(3))
+            # CPE4IH: stress and strain come from the element kernel's own Gauss points
+            ih = None
+            if elem_kernel.get(e_idx) in (20, 21) and (need_stress or need_e or need_le):
+                ih = _recover_cpe4ih(el, et, e_idx, u_arr, mesh, nid_to_idx, elem_mat_types,
+                                     elem_props, elem_sdvs, elem_kernel[e_idx])
             if need_e:
                 e_data[e_idx] = [E3d[0, 0], E3d[1, 1], E3d[2, 2], 2.0 * E3d[0, 1]]
 
@@ -235,13 +245,26 @@ def recover_2d_fields(
                 logC2d = vecs @ np.diag(np.log(vals)) @ vecs.T
                 LE2d = 0.5 * logC2d
                 le_data[e_idx] = [LE2d[0, 0], LE2d[1, 1], 0.0, 2.0 * LE2d[0, 1]]
+            if ih is not None:                  # small-strain kernel: E and LE are its strain
+                if need_e:
+                    e_data[e_idx] = ih[1]
+                if need_le:
+                    le_data[e_idx] = ih[1]
+            elif elem_kernel.get(e_idx) in (20, 21):
+                if need_e:
+                    e_data[e_idx] = np.nan
+                if need_le:
+                    le_data[e_idx] = np.nan
 
             # Cauchy Stress via the element's own kernel measure (never a default E/nu)
             if need_stress:
-                sig4 = _recover_element_cauchy(
-                    el, et, e_idx, u_arr, mesh, nid_to_idx,
-                    elem_mat_types, elem_props, elem_sdvs,
-                    elem_kernel.get(e_idx, None), nlgeom)
+                if elem_kernel.get(e_idx) in (20, 21):
+                    sig4 = None if ih is None else ih[0]
+                else:
+                    sig4 = _recover_element_cauchy(
+                        el, et, e_idx, u_arr, mesh, nid_to_idx,
+                        elem_mat_types, elem_props, elem_sdvs,
+                        elem_kernel.get(e_idx, None), nlgeom)
                 if sig4 is not None:
                     # *INITIAL CONDITIONS, TYPE=STRESS (A13-1): s0 is carried
                     # with the element frame (the "added" force is assembled on
@@ -264,11 +287,6 @@ def recover_2d_fields(
                     _warn_once(f"stress:{et}",
                                f"recovery2d: material stress failed for element type {et!r}; S is NaN")
 
-            # PEEQ from states if plastic
-            if need_peeq and hasattr(solver, "element_states") and el.id in solver.element_states:
-                states = solver.element_states[el.id]
-                if len(states) > 0 and hasattr(states[0], "plastic_strain"):
-                    peeq_data[e_idx] = float(np.linalg.norm(states[0].plastic_strain))
 
         # Compute derived stress invariants if needed (NaN propagates: no silent 0)
         if need_mises:
@@ -438,6 +456,10 @@ def _recover_element_cauchy(el: Any, et: str, e_idx: int,
         S = np.average(points[0], axis=0, weights=points[2])
         return np.array([S[0, 0], S[1, 1], S[2, 2], S[0, 1]])
     node_ids = list(getattr(el, "node_ids", []))
+    if kernel in (20, 21):
+        ih = _recover_cpe4ih(el, et, e_idx, u_nodes, mesh, nid_to_idx,
+                             elem_mat_types, elem_props, elem_sdvs, kernel)
+        return None if ih is None else ih[0]
     if len(node_ids) != 4:
         return _recover_centroid_fallback(
             el, et, e_idx, u_nodes, mesh, nid_to_idx,
@@ -554,6 +576,41 @@ def _elem_coords_u(el: Any, mesh: Any, nid_to_idx: Dict[int, int],
     for a, nid in enumerate(node_ids):
         u_elem[2 * a:2 * a + 2] = u_nodes[nid_to_idx[nid]]
     return coords, u_elem
+
+
+# ---------------------------------------------------------------------------
+# CPE4IH (k=20 small strain, k=21 co-rotational): the kernel's own values
+# ---------------------------------------------------------------------------
+
+def _recover_cpe4ih(el, et, e_idx, u_nodes, mesh, nid_to_idx,
+                    elem_mat_types, elem_props, elem_sdvs, kernel):
+    """(S [11,22,33,12], E [11,22,33,2*12]) averaged over the element volume, or None.
+
+    The element kernel evaluates the element from a copy of the converged state with dt=0 (no new plastic
+    or viscous flow) and returns its 4 Gauss point values. The nonlinear routine also covers linear
+    elasticity (one Newton step).
+    """
+    if elem_mat_types is None or elem_props is None:
+        return None
+    from dispsolver.element2d.cpe4ih_numba import compute_cpe4ih_nonlinear_numba
+    coords, u_elem = _elem_coords_u(el, mesh, nid_to_idx, u_nodes)
+    R = None
+    if kernel == 21:
+        from dispsolver.element2d.cr_wrapper_2d import _extract_corotational_variational_quad2d
+        R, u_elem = _extract_corotational_variational_quad2d(coords, u_elem)[:2]
+    sdvs = (np.array(elem_sdvs[e_idx], dtype=np.float64) if elem_sdvs is not None else np.zeros((4, 0)))
+    gp = np.zeros((4, 9))
+    err = compute_cpe4ih_nonlinear_numba(coords, np.ascontiguousarray(u_elem), int(elem_mat_types[e_idx]),
+                                         np.array(elem_props[e_idx], dtype=np.float64), sdvs, 0.0, gp)[2]
+    if err != 0 or not np.all(np.isfinite(gp)) or gp[:, 8].sum() <= 0.0:
+        return None
+    avg = gp[:, 8] @ gp[:, :8] / gp[:, 8].sum()
+    S, E = avg[0:4].copy(), avg[4:8].copy()
+    if R is not None:
+        S = _rotate_stress_to_global(S, R)
+    if et in _CPS_TYPES:
+        S[2] = 0.0
+    return S, E
 
 
 # ---------------------------------------------------------------------------
@@ -745,7 +802,8 @@ def _recover_cpe4i(el, et, e_idx, u_nodes, mesh, nid_to_idx,
     base = [np.array(s, copy=True) for s in sdv4]
     # element-internal alpha solve from the converged SDVs (mirrors the kernel loop)
     alpha = np.zeros(_N_ENH)
-    for _it in range(30):
+    base_alpha, step, search, searching = np.zeros(_N_ENH), np.zeros(_N_ENH), np.zeros(7), False
+    for _it in range(60):
         Kua = np.zeros((8, _N_ENH))
         Kaa = np.zeros((_N_ENH, _N_ENH))
         fu = np.zeros(8)
@@ -778,13 +836,25 @@ def _recover_cpe4i(el, et, e_idx, u_nodes, mesh, nid_to_idx,
             return None
         if float(np.sqrt(fa @ fa)) <= 1e-12 * max(float(np.sqrt(fu @ fu)), 1e-3):
             break
+        if searching and not line_search.accept(search, float(fa @ step)):
+            alpha = base_alpha + search[1] * step
+            continue
         try:
-            alpha = alpha - np.linalg.solve(Kaa, fa)
-        except Exception:
-            return None
+            step = -np.linalg.solve(Kaa, fa)
+            if float(fa @ step) >= 0.0:
+                raise np.linalg.LinAlgError
+        except np.linalg.LinAlgError:
+            try:
+                step = -np.linalg.solve(Kaa + (1e-8 * np.trace(Kaa) / _N_ENH) * np.eye(_N_ENH), fa)
+            except np.linalg.LinAlgError:
+                return None
+        base_alpha = alpha
+        line_search.start(search, float(fa @ step))
+        searching = True
+        alpha = base_alpha + step
     else:
-        # check residual after 30 iterations like the kernel does
-        pass
+        if float(np.sqrt(fa @ fa)) > 1e-6 * max(float(np.sqrt(fu @ fu)), 1e-3):
+            return None                     # not in equilibrium: no stress rather than a wrong one
     stresses: List[np.ndarray] = []
     weights: List[float] = []
     for q in range(4):
@@ -1067,9 +1137,9 @@ def _recover_centroid_fallback(el, et, e_idx, u_nodes, mesh, nid_to_idx,
         eps3 = _centroid_small_strain_eps(el, tmp, mesh, nid_to_idx)
         if eps3 is None:
             return None
-    elif nlgeom and kernel in (5, 11, 12, 13, 21) and nn == 4:
-        # Edge-frame CR kernels reaching the fallback (k=21 CPE4IH; the
-        # dedicated _recover_* functions handle 5/11/12/13).  Mirror of
+    elif nlgeom and kernel in (5, 11, 12, 13) and nn == 4:
+        # Edge-frame CR kernels reaching the fallback (the dedicated
+        # _recover_* functions handle these).  Mirror of
         # _extract_corotational_variational_quad2d -- the kernel runs its
         # small-strain law in this frame.
         coords = np.array([[mesh.nodes[nid].x, mesh.nodes[nid].y]

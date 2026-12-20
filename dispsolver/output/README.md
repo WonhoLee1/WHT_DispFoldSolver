@@ -13,6 +13,7 @@
 | [`history_data.py`](history_data.py) | 이력 출력과 에너지 기록 |
 | [`manager.py`](manager.py) | 출력 요청과 실시간 저장을 조율 |
 | [`odb.py`](odb.py) | Abaqus Odb 모양의 결과 묶음과 HDF5 저장 |
+| [`peeq.py`](peeq.py) | 등가 소성변형률(PEEQ) 출력, 지원하지 않는 출력 변수 경고 |
 | [`recovery2d.py`](recovery2d.py) | 2D 요소의 응력/변형률 계산 |
 | [`recovery3d.py`](recovery3d.py) | 3D 요소의 응력, 변형률, 소성변형률, 에너지 계산 |
 | [`requests.py`](requests.py) | 출력 요청과 출력 시점 |

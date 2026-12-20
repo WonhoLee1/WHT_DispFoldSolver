@@ -19,6 +19,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit, prange
 
+from dispsolver.element2d import local_line_search as line_search
 from dispsolver.element2d.cpe4i_numba import _shape_derivs_cpe4i, _voigt_transform_2d, _GPS, _WTS, solve_small
 from dispsolver.material3d.numba_materials import (
     material_dispatch_3d,
@@ -49,6 +50,7 @@ def compute_cpe4ih_nonlinear_numba(
     props: np.ndarray,       # (64,)
     sdvs: np.ndarray,        # (4, n_sdv), updated in place with the converged state
     dt: float,
+    gp_out=None,
 ):
     """CPE4IH for a path-dependent / nonlinear material (plasticity, hyperelasticity).
 
@@ -162,7 +164,17 @@ def compute_cpe4ih_nonlinear_numba(
     F_dummy = np.eye(3, dtype=np.float64)
     converged = False
 
-    for it in range(30):
+    # Line search (see local_line_search). r_p is linear in (alpha, p_lin), so with p_lin = p(alpha) the problem
+    # in alpha alone is convex and the Newton direction of the coupled system is its Newton direction.
+    base = np.zeros(4, dtype=np.float64)
+    step = np.zeros(4, dtype=np.float64)
+    p_full = np.zeros(2, dtype=np.float64)          # p(base + step)
+    p_back = np.zeros(2, dtype=np.float64)          # p(base + step) - p(base)
+    search = np.zeros(7, dtype=np.float64)
+    searching = False
+    invHpp, hpp_ok = solve_small(Hpp.copy(), np.eye(2))
+
+    for it in range(60):
         Kuu.fill(0.0)
         Kua.fill(0.0)
         Kaa.fill(0.0)
@@ -193,6 +205,14 @@ def compute_cpe4ih_nonlinear_numba(
             s_dev[0] = S_voigt[0] - tr_s
             s_dev[1] = S_voigt[1] - tr_s
             s_dev[2] = S_voigt[3]
+            if gp_out is not None:      # output rows (4, 9): stress [11,22,33,12], strain (same), volume
+                p_q = p0 + p_lin[0] * npq[q, 0] + p_lin[1] * npq[q, 1]
+                gp_out[q, 0] = s_dev[0] + p_q
+                gp_out[q, 1] = s_dev[1] + p_q
+                gp_out[q, 2] = S_voigt[2] - tr_s + p_q
+                gp_out[q, 3] = s_dev[2]
+                gp_out[q, 4:8] = E_voigt[0:4]
+                gp_out[q, 8] = dV
             C_dev_6x6 = P_dev_3d @ C_6x6 @ P_dev_3d
             C_dev = np.zeros((3, 3), dtype=np.float64)
             C_dev[0, 0] = C_dev_6x6[0, 0]
@@ -224,6 +244,10 @@ def compute_cpe4ih_nonlinear_numba(
         if r_norm <= 1e-12 * f_scale:
             converged = True
             break
+        if searching and not line_search.accept(search, np.dot(R_alpha, step)):
+            alpha = base + search[1] * step
+            p_lin = p_full - (1.0 - search[1]) * p_back
+            continue
         Jm = np.zeros((6, 6), dtype=np.float64)
         Jm[:4, :4] = Kaa
         Jm[:4, 4:] = Kap
@@ -233,11 +257,21 @@ def compute_cpe4ih_nonlinear_numba(
         rhs[:4, 0] = R_alpha
         rhs[4:, 0] = R_p
         dx, solved = solve_small(Jm, rhs)
+        R_red = R_alpha + K * (Kap @ (invHpp @ R_p))       # residual of the reduced problem at alpha
+        if not solved or np.dot(R_red, dx[:4, 0]) <= 0.0:    # no descent direction: shift the diagonal
+            Jm[:4, :4] += (1e-8 * np.trace(Kaa) / 4) * np.eye(4)
+            dx, solved = solve_small(Jm, rhs)
         if not solved:
             has_error = 1               # singular enhanced block (collapse): let the solver cut back
             break
-        alpha = alpha - dx[:4, 0]
-        p_lin = p_lin - dx[4:, 0]
+        base[:] = alpha
+        step[:] = -dx[:4, 0]
+        p_full = p_lin - dx[4:, 0]
+        p_back = K * (invHpp @ (Kap.T @ step))
+        line_search.start(search, np.dot(R_red, step))
+        searching = True
+        alpha = base + step
+        p_lin = p_full.copy()
     if (not converged) and has_error == 0:
         R_alpha = fa + Kap @ p_lin
         R_p = Kup.T @ u_elem + Kap.T @ alpha - (Hpp @ p_lin) / K
