@@ -808,16 +808,25 @@ def test_c3d20_elastic_bit_exact_invariance():
 
 
 @pytest.mark.parametrize("elem_type", ["C3D20", "C3D20R"])
-@pytest.mark.parametrize("nlgeom", [False, True])
 @pytest.mark.parametrize("hyper_mat", [
     {"hyperelastic": {"model": "NEOHOOKEAN", "c10": 100.0, "d1": 0.01}},
     {"hyperelastic": {"model": "MOONEY_RIVLIN", "c10": 80.0, "c01": 20.0, "d1": 0.01}},
 ])
-def test_c3d20_hyperelastic_refused_with_not_implemented_error(elem_type, nlgeom, hyper_mat):
-    """Hyperelastic materials are out of scope for C3D20/C3D20R and must raise NotImplementedError."""
+def test_c3d20_refuses_hyperelastic_without_nlgeom(elem_type, hyper_mat):
+    """NLGEOM=NO 초탄성은 C3D20/C3D20R에서 계속 거부. NLGEOM=YES는 커널 26/27로 수락."""
     mesh = _make_hex20_block(1, 1, 1, 1.0, 1.0, 1.0, elem_type=elem_type)
     with pytest.raises(NotImplementedError):
-        DynamicSolver3D(mesh, nlgeom=nlgeom, materials={1: hyper_mat})
+        DynamicSolver3D(mesh, nlgeom=False, materials={1: hyper_mat})
+
+
+def test_c3d20_accepts_hyperelastic_with_nlgeom_yes():
+    """새 동작: C3D20/C3D20R는 NLGEOM=YES에서 초탄성 커널(26/27)로 풀이 가능하다."""
+    for et in ("C3D20", "C3D20R"):
+        mesh = _make_hex20_block(1, 1, 1, 1.0, 1.0, 1.0, elem_type=et)
+        solver = DynamicSolver3D(
+            mesh, nlgeom=True, materials={1: {"hyperelastic": {"model": "NEOHOOKEAN", "c10": 100.0, "d1": 0.01}}}
+        )
+        assert solver.nlgeom is True
 
 
 def test_c3d20_kernel_direct_hyperelastic_returns_error():
