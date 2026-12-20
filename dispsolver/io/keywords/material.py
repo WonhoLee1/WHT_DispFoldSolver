@@ -339,6 +339,7 @@ def _apply_cyclic_hardening(reader: AbaqusInputReader, rec: CyclicHardeningRecor
     mat = reader.current_material
     if mat is not None:
         mat.CyclicHardening(table=rec.table)
+        mat.extra_params["cyclic_hardening_keyword"] = True  # resolve checks the *PLASTIC it goes with
 
 
 # ─── 5. *CREEP ───────────────────────────────────────────────────────────────

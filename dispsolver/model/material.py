@@ -132,7 +132,11 @@ class Material:
             if h_up in ["KINEMATIC", "COMBINED"]:
                 self.mat_type = "J2_PLASTICITY"
                 self.extra_params["hardening_type"] = h_up
-                sy0 = self.plastic[0][0] if self.plastic else 400.0
+                if not self.plastic:
+                    raise NotImplementedError(
+                        f"material {self.name!r}: *PLASTIC, HARDENING={h_up} without a data line: the yield "
+                        "stress is not given; no default is assumed")
+                sy0 = self.plastic[0][0]
                 self.extra_params["yield_stress"] = float(sy0)
                 if len(self.plastic) > 1:
                     dep = self.plastic[1][1] - self.plastic[0][1]
@@ -737,7 +741,10 @@ class Material:
             props["mat_type"] = MAT_J2_PLASTICITY_TABULAR
             props["E"] = float(E_val)
             props["nu"] = float(nu_val)
-            tab = self.extra_params.get("tabular_plastic", self.plastic) or [(100.0, 0.0)]
+            tab = self.extra_params.get("tabular_plastic", self.plastic)
+            if not tab:
+                raise NotImplementedError(
+                    f"material {self.name!r}: tabular plasticity without a hardening table; no default is assumed")
             props["tabular"] = tab
             props["eps_fail"] = float(self.extra_params.get("eps_fail", 1e9))
             props["sigma_fail"] = float(self.extra_params.get("sigma_fail", 0.0))
@@ -760,8 +767,17 @@ class Material:
                 props["mat_type"] = MAT_J2_PLASTICITY_NONLINEAR
                 props["E"] = float(E_val)
                 props["nu"] = float(nu_val)
-                props["yield_stress"] = float(sy0 if sy0 is not None else 400.0)
-                props["hardening_modulus"] = float(H_mod if H_mod is not None else 0.0)
+                # size of the elastic range at zero plastic strain: the *CYCLIC HARDENING value when it
+                # was given (Materials Guide: it defines that size), else the first *PLASTIC row
+                if sy0 is None:
+                    sy0 = self.extra_params.get("yield_stress", self.plastic[0][0] if self.plastic else None)
+                if sy0 is None:
+                    raise NotImplementedError(
+                        f"material {self.name!r}: Voce hardening without a yield stress; no default is assumed")
+                if H_mod is None:
+                    H_mod = self.extra_params.get("hardening_modulus", 0.0)
+                props["yield_stress"] = float(sy0)
+                props["hardening_modulus"] = float(H_mod)
                 props["R_inf"] = float(R_inf)
                 props["b_exp"] = float(b_exp)
             else:
@@ -779,7 +795,12 @@ class Material:
                     else:
                         slope = float(H_mod) if H_mod is not None else float(self.extra_params.get("hardening_modulus", 0.0))
                 else:
-                    props["yield_stress"] = float(sy0) if sy0 is not None else float(self.extra_params.get("yield_stress", 1e9))
+                    if sy0 is None:
+                        sy0 = self.extra_params.get("yield_stress")
+                    if sy0 is None:
+                        raise NotImplementedError(
+                            f"material {self.name!r}: J2 plasticity without a yield stress; no default is assumed")
+                    props["yield_stress"] = float(sy0)
                     slope = float(H_mod) if H_mod is not None else float(self.extra_params.get("hardening_modulus", 0.0))
 
                 if h_type == "KINEMATIC":

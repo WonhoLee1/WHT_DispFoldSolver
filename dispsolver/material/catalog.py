@@ -430,7 +430,9 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
             if plastic:
                 sy = plastic[0][0]
             else:
-                sy = extra.get("yield_stress", extra.get("sigma_y0", 400.0))
+                sy = extra.get("yield_stress", extra.get("sigma_y0"))
+        if sy is None:
+            raise NotImplementedError("J2 plasticity without a yield stress; no default is assumed")
         H = getattr(material, "H", getattr(material, "hardening_modulus", None))
         if H is None:
             H = extra.get("hardening_modulus", extra.get("H", 0.0))
@@ -457,10 +459,14 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
         return props
 
     if mid == MAT_J2_PLASTICITY_NONLINEAR:
-        sy = float(getattr(material, "sigma_y0", extra.get("yield_stress", extra.get("sigma_y0", 400.0))))
+        sy = getattr(material, "sigma_y0", extra.get("yield_stress", extra.get("sigma_y0")))
         H = float(getattr(material, "H", extra.get("hardening_modulus", extra.get("H", 0.0))))
-        R_inf = float(extra.get("R_inf", 100.0))
-        b_exp = float(extra.get("b_exp", 10.0))
+        missing = [k for k, v in (("yield_stress", sy), ("R_inf", extra.get("R_inf")),
+                                  ("b_exp", extra.get("b_exp"))) if v is None]
+        if missing:
+            raise NotImplementedError(
+                f"Voce hardening without {', '.join(missing)}; no default is assumed")
+        sy, R_inf, b_exp = float(sy), float(extra["R_inf"]), float(extra["b_exp"])
         props[0] = E_val
         props[1] = nu_val
         props[2] = sy
@@ -470,7 +476,9 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
         return props
 
     if mid == MAT_J2_PLASTICITY_TABULAR:
-        table = extra.get("tabular_plastic", extra.get("tabular", getattr(material, "plastic", []))) or [(100.0, 0.0)]
+        table = extra.get("tabular_plastic", extra.get("tabular", getattr(material, "plastic", [])))
+        if not table:
+            raise NotImplementedError("tabular plasticity without a hardening table; no default is assumed")
         eps_fail = float(extra.get("eps_fail", 1e9))
         sigma_fail = float(extra.get("sigma_fail", 0.0))
         if len(table) > 10:

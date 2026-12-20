@@ -293,6 +293,8 @@ def _stored_definitions(m) -> dict:
         out["*RATE DEPENDENT"] = None
     if ex.get("trs"):
         out["*TRS"] = None
+    if "R_inf" in ex or "b_exp" in ex:
+        out["*CYCLIC HARDENING"] = None
     return out
 
 
@@ -303,7 +305,7 @@ def _consumed_by(mid: int) -> set:
         MAT_HYPER_VISCOELASTIC: {"*HYPERELASTIC", "*VISCOELASTIC"},
         MAT_VISCOELASTIC_PRONY: {"*VISCOELASTIC"},
         MAT_J2_PLASTICITY: {"*PLASTIC"},
-        MAT_J2_PLASTICITY_NONLINEAR: {"*PLASTIC"},
+        MAT_J2_PLASTICITY_NONLINEAR: {"*PLASTIC", "*CYCLIC HARDENING"},
         MAT_J2_PLASTICITY_TABULAR: {"*PLASTIC"},
         MAT_J2_DUCTILE_DAMAGE: {"*PLASTIC", "*DAMAGE INITIATION", "*DAMAGE EVOLUTION"},
         MAT_DRUCKER_PRAGER: {"*DRUCKER PRAGER"},
@@ -314,6 +316,23 @@ def _consumed_by(mid: int) -> set:
 
 def _refuse_unconsumed_definitions(m, mid: int, label: str) -> None:
     from dispsolver.model.regions import describe
+
+    # deck rule only: the Python API keeps its stand-alone Voce hardening
+    if m.extra_params.get("cyclic_hardening_keyword"):
+        where = describe(m, label) + (f" (material {m.name!r})" if getattr(m, "name", None) else "")
+        hardening = m.extra_params.get("hardening_type")
+        if hardening == "COMBINED":
+            raise NotImplementedError(
+                f"{where}: *CYCLIC HARDENING with *PLASTIC, HARDENING=COMBINED is not implemented: no solver model "
+                f"changes the size of the elastic range together with kinematic hardening, so the data would be "
+                f"ignored")
+        if hardening == "KINEMATIC":
+            given = "*PLASTIC, HARDENING=KINEMATIC"
+        else:
+            given = "*PLASTIC, HARDENING=ISOTROPIC (the default)" if m.plastic else "no *PLASTIC"
+        raise NotImplementedError(
+            f"{where}: *CYCLIC HARDENING is not allowed here: Abaqus defines it only for the combined model, "
+            f"*PLASTIC, HARDENING=COMBINED (Keywords Guide, *CYCLIC HARDENING); the material has {given}")
 
     stored = _stored_definitions(m)
     dropped = sorted(set(stored) - _consumed_by(mid))

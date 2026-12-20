@@ -68,9 +68,9 @@ KERNELS: Dict[int, Dict[int, KernelInfo]] = {
                       initial_stress="added"),
         10: KernelInfo("C3D8 linear small strain", 8, small_strain=True, elastic_only=True),
         11: KernelInfo("C3D8I co-rotational EAS", 8, small_strain=False, elastic_only=True, initial_stress="native"),
-        12: KernelInfo("solid shell small strain", 8, small_strain=True),
+        12: KernelInfo("solid shell small strain", 8, small_strain=True, elastic_only=True),
         13: KernelInfo("C3D8R co-rotational", 8, small_strain=False, initial_stress="native"),
-        14: KernelInfo("solid shell co-rotational", 8, small_strain=False),
+        14: KernelInfo("solid shell co-rotational", 8, small_strain=False, elastic_only=True),
         15: KernelInfo("C3D20 quadratic hexahedron", 20, small_strain=True, cr_wrap=True, initial_stress="added",
                        small_strain_hyperelastic=False),
         16: KernelInfo("C3D8 B-bar small strain", 8, small_strain=True, initial_stress="native"),
@@ -157,7 +157,7 @@ def material_refusal(element_type: str, dim: int, kernel: int, material_type: in
     if not nlgeom and not info.small_strain_hyperelastic and is_hyperelastic_material(material_type):
         return (f"element type {element_type}: hyperelastic materials with NLGEOM=NO are not implemented for this "
                 f"element ({info.name})" + ("; use NLGEOM=YES" if info.hyperelastic_kernel is not None else ""))
-    if nlgeom and not info.elastic_only and not info.finite_strain and is_hyperelastic_material(material_type):
+    if nlgeom and not info.finite_strain and is_hyperelastic_material(material_type):
         usable = {2: "CPE4R or CPE4H", 3: "C3D8I"}[dim]
         return (f"element type {element_type}: hyperelastic materials with NLGEOM=YES are not implemented for this "
                 f"element ({info.name} passes the law a small strain instead of the Green strain, which gives wrong "

@@ -45,7 +45,7 @@ from dispsolver.material3d.numba_materials import (
     MAT_ORTHOTROPIC_CYLINDRICAL,
     get_default_sdv_count,
 )
-from dispsolver.material.catalog import is_linear_elastic
+from dispsolver.material.catalog import is_linear_elastic, MATERIALS
 from dispsolver.model.dof_map import constraint_to_global, constraint_u, refuse_inert_rotation
 from dispsolver.solver.convergence import field_correction_ok, field_residual_criteria_ok
 from dispsolver.solver.elimination import EliminationMixin
@@ -858,10 +858,14 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         for kk, what in elastic_only_kernels(3).items():
             rows = [r for gk, rr in self.elem_kernel_groups.items() if gk[0] == kk for r in rr]
             if rows and getattr(self, "elem_mat_types", None) is not None:
-                bad = sorted({int(self.elem_mat_types[r]) for r in rows if not is_linear_elastic(int(self.elem_mat_types[r]))})
-                if bad:
+                bad_rows = [r for r in rows if not is_linear_elastic(int(self.elem_mat_types[r]))]
+                if bad_rows:
+                    bad = sorted({int(self.elem_mat_types[r]) for r in bad_rows})
+                    types = ", ".join(sorted({elements_list[r].elem_type.upper() for r in bad_rows}))
+                    names = ", ".join(MATERIALS[m].name if m in MATERIALS else str(m) for m in bad)
                     raise NotImplementedError(
-                        f"{what} elements run a linear-elastic-only kernel ({kk}); found material types {bad}.")
+                        f"element type {types}: {what} elements run a linear-elastic-only kernel ({kk}); "
+                        f"material {names} is not implemented for it (found material types {bad}).")
 
     def _elastic_C_groups(self, elem_indices: np.ndarray):
         """Yield (local selection, 6x6 C) for groups of identical linear

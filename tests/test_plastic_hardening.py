@@ -208,9 +208,11 @@ def test_material_cae_advanced_plasticity_interface():
 
 
 def test_plastic_keyword_kinematic_and_cyclic_hardening_reader():
-    """Verify *PLASTIC, HARDENING=KINEMATIC/COMBINED and *CYCLIC HARDENING .inp parsing."""
+    """Verify *PLASTIC, HARDENING=KINEMATIC/COMBINED .inp parsing and the *CYCLIC HARDENING refusal."""
     from dispsolver.io.abaqus_reader import _parse_source
     from dispsolver.material.resolve import resolve_material
+
+    cyclic = "*CYCLIC HARDENING\n250.0, 100.0, 10.0\n"
 
     # 1. Kinematic hardening deck
     text_kin = """*MATERIAL, NAME=STEEL_KIN
@@ -219,9 +221,12 @@ def test_plastic_keyword_kinematic_and_cyclic_hardening_reader():
 *PLASTIC, HARDENING=KINEMATIC
 250.0, 0.0
 300.0, 0.01
-*CYCLIC HARDENING
-250.0, 100.0, 10.0
 """
+    # Abaqus does not allow *CYCLIC HARDENING with the kinematic model
+    _, m_bad = _parse_source(text_kin + cyclic, dim=2)
+    with pytest.raises(NotImplementedError, match="not allowed.*HARDENING=KINEMATIC"):
+        resolve_material(m_bad.materials["STEEL_KIN"], 2)
+
     _, m_kin = _parse_source(text_kin, dim=2)
     mat_k = m_kin.materials["STEEL_KIN"]
     assert mat_k.extra_params["hardening_type"] == "KINEMATIC"
@@ -242,9 +247,12 @@ def test_plastic_keyword_kinematic_and_cyclic_hardening_reader():
 *PLASTIC, HARDENING=COMBINED
 250.0, 0.0
 300.0, 0.01
-*CYCLIC HARDENING
-250.0, 100.0, 10.0
 """
+    # allowed by Abaqus, but no solver model: refused instead of dropping the cyclic data
+    _, m_bad = _parse_source(text_comb + cyclic, dim=2)
+    with pytest.raises(NotImplementedError, match="HARDENING=COMBINED is not implemented"):
+        resolve_material(m_bad.materials["STEEL_COMB"], 2)
+
     _, m_comb = _parse_source(text_comb, dim=2)
     mat_c = m_comb.materials["STEEL_COMB"]
     assert mat_c.extra_params["hardening_type"] == "COMBINED"
