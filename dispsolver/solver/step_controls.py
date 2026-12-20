@@ -62,10 +62,17 @@ class StepControlsMixin:
 
     def _begin_step_controls(self, step: Any) -> None:
         self._extrapolation_step = getattr(step, "extrapolation", None)
-        control = getattr(step, "control", None)
         current = getattr(self, "solution_controls", None)
-        if control is not None and (current is None or (current is self._step_controls
-                                                        and getattr(control, "_deck_specified", False))):
+        if current is not None and current is not self._step_controls:
+            return                                  # set from Python: kept
+        control = getattr(step, "control", None)
+        if not getattr(control, "_deck_specified", False):
+            if current is not None and getattr(current, "_deck_specified", False):
+                return                              # an earlier step's (or the model's) controls stay in effect
+            model = getattr(step, "parent_model", None)
+            default = (getattr(model, "solution_controls", None) or {}).get("DEFAULT")
+            control = default if default is not None else control
+        if control is not None:
             self.solution_controls = self._step_controls = control
 
     # Only the displacement is extrapolated; state variables, contact state and multipliers stay at the converged

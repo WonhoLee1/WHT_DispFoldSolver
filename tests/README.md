@@ -110,7 +110,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_tie.py`](test_tie.py)
 - [`test_tie_gap_verification.py`](test_tie_gap_verification.py)
 
-## 입력 파일과 키워드 (22개)
+## 입력 파일과 키워드 (24개)
 
 `.inp` 읽기와 키워드 동작
 
@@ -132,6 +132,8 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_legacy_adapter.py`](test_legacy_adapter.py)
 - [`test_material_keywords.py`](test_material_keywords.py)
 - [`test_p1_reader_keywords.py`](test_p1_reader_keywords.py)
+- [`test_controls_field_layout.py`](test_controls_field_layout.py)
+- [`test_controls_global.py`](test_controls_global.py)
 - [`test_schema_parse.py`](test_schema_parse.py)
 - [`test_source_location.py`](test_source_location.py)
 - [`test_step_amplitude.py`](test_step_amplitude.py)
@@ -176,7 +178,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_visualizer_accuracy.py`](test_visualizer_accuracy.py)
 - [`test_vtkhdf_exporter.py`](test_vtkhdf_exporter.py)
 
-## 해석 제어, 수렴, 선형 해석기 (31개)
+## 해석 제어, 수렴, 선형 해석기 (33개)
 
 - [`test_3d_symmetry_check_scaling.py`](test_3d_symmetry_check_scaling.py)
 - [`test_abaqus_config.py`](test_abaqus_config.py)
@@ -207,6 +209,8 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_solver.py`](test_solver.py)
 - [`test_static.py`](test_static.py)
 - [`test_step_controls.py`](test_step_controls.py)
+- [`test_increment_rules.py`](test_increment_rules.py)
+- [`test_increment_rules_solver.py`](test_increment_rules_solver.py)
 - [`test_unified_dynamicsolver.py`](test_unified_dynamicsolver.py)
 - [`test_visco_solver.py`](test_visco_solver.py)
 

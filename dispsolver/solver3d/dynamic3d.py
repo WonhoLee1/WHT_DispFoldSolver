@@ -20,6 +20,7 @@ except ImportError:
     from scipy.sparse.linalg import spsolve as pardiso_spsolve
     HAS_PARDISO = False
 
+from dispsolver.solver.increment_control import IncrementController, IncrementRules, IterationMonitor
 from dispsolver.solver.pardiso_manager import is_numerically_symmetric
 try:
     from dispsolver.solver.pardiso_manager import PardisoNonlinearSolver, PARDISO_AVAILABLE as _PARDISO_MGR_AVAILABLE
@@ -2682,6 +2683,10 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
             free_dof_mask[list(self.fixed_dofs.keys())] = False
         free_dof_mask, f_ext = self._begin_elimination(free_dof_mask, f_ext)
 
+        # incrementation checks: only under solve(), which owns the time increment
+        rules = getattr(self, "_increment_rules", None)
+        monitor = IterationMonitor(rules) if rules is not None else None
+        self._last_n_eq = 1
         u_k = self.u.copy()
         u_start = self._take_increment_base(u_k)
         self._clear_contact_freeze()
@@ -2701,6 +2706,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
             iter_count = raw_iter
             K_g, f_int = self.assemble_system(u_k, dt=dt)
             if self.last_assembly_error > 0:
+                self._fail_reason = "element"
                 return False, iter_count
             self._set_roundoff_floor(K_g, u_k)
 
@@ -2708,7 +2714,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
             r_free = residual[free_dof_mask]
             r_norm = float(np.linalg.norm(r_free))
 
-            if iter_count - series_start > 16 and r_norm >= prev_r_norm * 0.999 and not is_sdi:
+            if monitor is None and iter_count - series_start > 16 and r_norm >= prev_r_norm * 0.999 and not is_sdi:
                 consecutive_r_growth += 1
                 if consecutive_r_growth >= 6:
                     # Abaqus standard: Cutback on persistent residual stagnation
@@ -2749,12 +2755,30 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                 converged_at, branch = u_k, "residual"
 
             if converged_at is None:
+                if monitor is not None:
+                    if is_sdi:
+                        monitor.reset()
+                    else:
+                        r_tol = self._residual_tol(iter_count)
+                        if monitor.n > rules.I_P and self.solution_controls is not None:
+                            r_tol = self.solution_controls.get_effective_tolerances(
+                                cutback_count=getattr(self, "cutback_count", 0), iter_count=iter_count,
+                                is_stalling=(iter_count >= 6))[2]
+                        largest = float(np.max(np.abs(r_free))) if r_free.size else 0.0
+                        reason = monitor.check(largest, r_tol * q)
+                        if reason is not None:
+                            self._fail_reason = reason
+                            self._clear_contact_freeze()
+                            return False, iter_count
                 try:
                     du = self._solve_linear(K_bc, r_bc)
                 except Exception as e:
                     import traceback
                     traceback.print_exc()
                     raise RuntimeError("Pardiso linear solver failed (matrix is likely singular). Check boundary conditions or rigid body modes.") from e
+                if monitor is not None:
+                    monitor.solved()
+                    self._last_n_eq = monitor.n
                 just_augmented = False
 
                 u_next = u_k + du
@@ -2774,7 +2798,11 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
             if converged_at is not None:
                 done = self._accept_or_augment(converged_at, branch, f_ext, iter_count, dt, n_aug, reset_tuner=False)
                 if done is not None:
+                    if not done:
+                        self._fail_reason = "sdi"
                     return done, iter_count
+                if monitor is not None:
+                    monitor.reset()
                 u_k = converged_at
                 n_aug, series_start, just_augmented = n_aug + 1, iter_count, True
                 # a new series of equilibrium iterations on the same increment
@@ -2822,6 +2850,8 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                 print(f"      [DIAG LineSearch] trials: {line_search_diag} | found={found_reduction}", flush=True)
             if u_new is None:
                 # Non-descent / diverging search direction: cut back cleanly
+                inverted = line_search_diag and all(value == "err" for _, value in line_search_diag)
+                self._fail_reason = "element" if inverted else "diverged"
                 self._clear_contact_freeze()
                 return False, iter_count
             u_k = u_new
@@ -2834,6 +2864,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                 and self._freeze_lift_ok(u_k, f_ext, free_dof_mask, dt, sdi, verify=True)):
             self._accept_increment(u_k, "fallthrough", f_ext, raw_iter, dt, reset_tuner=False)
             return True, raw_iter
+        self._fail_reason = "slow" if sdi["equil_iters"] >= max_iters else "sdi"
         self._clear_contact_freeze()
         return False, raw_iter
 
@@ -2853,7 +2884,6 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         restart: a record from dispsolver.solver.restart (read with restart.load); the step continues from
         the increment it was written at instead of starting over. ``step.restart_write`` (a dict with
         ``frequency``, ``path``, ``overlay``) asks this solve to write such records."""
-        from dispsolver.solver.dt_controller import AdaptiveDtController
         from dispsolver.model.sensor import SensorManager, Sensor, IterationHook
 
         # Effective NLGEOM for this step. The solver is built before any step
@@ -2880,9 +2910,8 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         dt_init = getattr(step, "dt_init", 0.02)
         dt_min = getattr(step, "dt_min", 1e-5)
         dt_max = getattr(step, "dt_max", 0.05)
-        target_iters = getattr(step, "target_iters", 16 if len(self.constraints) > 0 else 8)
 
-        dt_ctrl = AdaptiveDtController(dt_init=dt_init, dt_min=dt_min, dt_max=dt_max, target_iters=target_iters)
+        dt_ctrl = IncrementController(dt_init, dt_min, dt_max)
 
         sensor_mgr = SensorManager(sensors if sensors else [])
         if hasattr(step, "sensors"):
@@ -2932,10 +2961,10 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                             )
                             self.add_constraint(rc)
 
-        max_step_iters = getattr(step, "max_iters", 80 if len(self.constraints) > 0 else 50)
-        controls = getattr(getattr(step, "parent_model", None), "solution_controls", None)
-        controls = (controls.get("DEFAULT") if controls else None) or self.solution_controls
-        self._max_augmentations = int(controls.time_incrementation.I_Ac)
+        rules = IncrementRules.from_controls(self.solution_controls, dynamic)
+        # *STATIC's own max_iters wins; otherwise the budget must not stop an increment before I_C does
+        max_step_iters = getattr(step, "max_iters", None) or max(80 if len(self.constraints) > 0 else 50, rules.I_C)
+        self._max_augmentations = int(self.solution_controls.time_incrementation.I_Ac)  # of this step
         plan = self._lower_step(step, sys, T_total)
         apply_interference = interference_schedule(step, getattr(step, "parent_model", None), self.constraints,
                                                    self.num_nodes * 3)
@@ -2993,16 +3022,20 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
 
             # a dynamic integrator runs this same loop on the HHT effective system
             # (it used to run every step quasi-statically whatever the integrator)
-            converged, iters = self._solve_step_with_hooks(
-                dt=dt,
-                t_next=t_next,
-                sys=sys,
-                sensor_mgr=sensor_mgr,
-                hooks=hooks,
-                f_ext=f_ext,
-                max_iters=max_step_iters,
-                f_ext_n=plan.f_ext(t, self.u) if dynamic else None,
-            )
+            self._increment_rules, self._fail_reason, self._last_n_eq = rules, "other", 1
+            try:
+                converged, iters = self._solve_step_with_hooks(
+                    dt=dt,
+                    t_next=t_next,
+                    sys=sys,
+                    sensor_mgr=sensor_mgr,
+                    hooks=hooks,
+                    f_ext=f_ext,
+                    max_iters=max_step_iters,
+                    f_ext_n=plan.f_ext(t, self.u) if dynamic else None,
+                )
+            finally:
+                self._increment_rules = None
 
             total_iters += iters
             if converged:
@@ -3013,6 +3046,8 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                 "inc": inc_no, "att": att_no, "n_sdi": int(getattr(self, "_last_n_sdi", 0)),
                 "n_iter": int(iters), "dt": float(dt), "t_step": float(t_next if converged else t),
                 "converged": bool(converged),
+                "n_eq": int(self._last_n_eq) if converged else None,
+                "reason": None if converged else self._fail_reason,
             })
             if converged:
                 inc_no, att_no = inc_no + 1, 1
@@ -3025,7 +3060,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                 self.history_t.append(t)
                 if verbose:
                     print(f"  Inc {step_inc:3d}: t = {t:6.4f}s | dt = {dt:6.4f}s | Newton Iters = {iters:2d} | STATUS: CONVERGED", flush=True)
-                dt_ctrl.notify_success(iters)
+                dt_ctrl.success(rules, self._last_n_eq, dt)
 
                 if output_mgr is not None:
                     du = self.u - u_prev
@@ -3054,11 +3089,12 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                     if c_st is not None and hasattr(c, "restore_state"):
                         c.restore_state(c_st)
                 if verbose:
-                    print(f"  Inc {step_inc:3d}: t = {t:6.4f}s | dt = {dt:6.4f}s | Newton Iters = {iters:2d} | STATUS: CUTBACK", flush=True)
-                ok = dt_ctrl.notify_cutback()
+                    print(f"  Inc {step_inc:3d}: t = {t:6.4f}s | dt = {dt:6.4f}s | Newton Iters = {iters:2d} | STATUS: CUTBACK ({self._fail_reason})", flush=True)
+                ok = dt_ctrl.failure(rules, self._fail_reason, dt)
                 if not ok:
                     if verbose:
-                        print(f"!!! STEP ABORTED: dt reduced below dt_min ({dt_min}) !!!", flush=True)
+                        print(f"!!! STEP ABORTED ({self._fail_reason}, attempt {dt_ctrl.attempts}): attempt limit or "
+                              f"minimum time increment {dt_min} reached !!!", flush=True)
                     return False
 
         if verbose:

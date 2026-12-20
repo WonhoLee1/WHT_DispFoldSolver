@@ -24,6 +24,7 @@
 | [`rigid_motion.py`](rigid_motion.py) | 기준점에 대한 강체 이동과 회전 |
 | [`stabilization.py`](stabilization.py) | `*STATIC, STABILIZE` 자동 점성 안정화 |
 | [`step_controls.py`](step_controls.py) | 스텝별 외삽, 선탐색, `*CONTROLS`(2D/3D 공용) |
+| [`increment_control.py`](increment_control.py) | Abaqus 자동 증분 규칙: 반복 판정과 다음 증분 크기(2D/3D 공용) |
 | [`step_executor.py`](step_executor.py) | 여러 스텝과 분기 해석 실행 |
 | [`time_integrator_presets.py`](time_integrator_presets.py) | 시간 적분 설정 묶음 |
 | [`traction.py`](traction.py) | 2D 요소 면 압력 |

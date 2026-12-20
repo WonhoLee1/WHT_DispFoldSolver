@@ -218,7 +218,7 @@ def generate(config: FoldModelConfig = None):
     drv = config.drive
     theta_rad = np.radians(drv.theta_max_deg)
     abq_cfg = config.to_abaqus_config()
-    _w(abq_cfg.to_inp_snippet())
+    _w(abq_cfg.to_inp_snippet(time_incrementation=False))
     _w("**")
 
     # Fix hinge translations

@@ -35,6 +35,11 @@ class FieldControl:
     C_a : float
         Alternative correction criterion tolerance. When max_correction <= C_a * max_increment,
         the increment is accepted if max_residual <= R_p * q_avg. Default = 0.001 (0.1%).
+    q_u : Optional[float]
+        User-defined average flux of the data line. Stored, not used. Default = None.
+    eps_zero, C_eps, R_l : float
+        Zero-flux criterion, correction criterion for zero flux and the single-iteration residual
+        criterion of the data line. Stored, not used. Defaults = 1e-5, 1e-3, 1e-8.
     """
     R_n: float = 0.005
     C_n: float = 0.01
@@ -42,6 +47,10 @@ class FieldControl:
     c_0: Optional[float] = None
     R_p: float = 0.02
     C_a: float = 0.001
+    q_u: Optional[float] = None
+    eps_zero: float = 1e-5
+    C_eps: float = 1e-3
+    R_l: float = 1e-8
 
     def to_tuple(self) -> Tuple[Any, ...]:
         return (self.R_n, self.C_n, self.q_0, self.c_0, self.R_p, self.C_a)
@@ -66,36 +75,37 @@ class TimeIncrementationControl:
     Parameters
     ----------
     I_0 : int
-        Equilibrium iteration limit after which time increment is cut back. Default = 16.
+        Iteration from which a residual that grew over two iterations cuts the increment back. Default = 4.
     I_R : int
-        Number of consecutive iterations before checking convergence rate. Default = 16.
+        Iteration from which the rate of convergence is judged. Default = 8.
     I_P : int
-        Iteration number after which alternative convergence check is attempted. Default = 9.
+        Iteration from which the residual tolerance R_P replaces R_n. Default = 9.
     I_C : int
-        Maximum number of cutbacks allowed in an increment. Default = 25.
+        Largest number of equilibrium iterations of an increment. Default = 16.
     I_L : int
-        Number of consecutive successful increments required before increasing dt. Default = 2.
+        More iterations than this: the next increment is D_B times the current one. Default = 10.
     I_G : int
-        Number of iterations below which dt can be increased. Default = 4.
+        Two increments in a row with at most this many iterations: the next one is D_D times larger.
+        Default = 4.
     D_G : float
-        Factor by which time increment size is multiplied when expanding dt. Default = 1.25.
-        This is Abaqus D_D (not Abaqus D_G, which is `D_G_accuracy` below).
+        That factor D_D. Default = 1.5. (Not Abaqus D_G, which is `D_G_accuracy` below.)
     D_C : float
-        Factor by which time increment size is multiplied during a cutback. Default = 0.25.
+        Factor of a diverging increment. Default = 0.25.
         This is Abaqus D_f (not Abaqus D_C, which is `D_C_rate` below).
     I_Ac : int
         Abaqus I_A^c, augmentations per increment of augmented-Lagrange contact. Default = 50.
 
     The remaining items of the Abaqus data lines are stored under their Abaqus names with the
-    Abaqus defaults (I_Sc, I_Jc: I_S^c, I_J^c). The deck solve applies I_P and I_Ac only.
+    Abaqus defaults (I_Sc, I_Jc: I_S^c, I_J^c). The step driver applies the equilibrium-iteration items
+    and their factors (dispsolver.solver.increment_control); there is no time-integration accuracy control.
     """
-    I_0: int = 16
-    I_R: int = 16
+    I_0: int = 4
+    I_R: int = 8
     I_P: int = 9
-    I_C: int = 25
-    I_L: int = 2
+    I_C: int = 16
+    I_L: int = 10
     I_G: int = 4
-    D_G: float = 1.25
+    D_G: float = 1.5
     D_C: float = 0.25
     I_Ac: int = 50
     # first data line
@@ -131,13 +141,13 @@ class TimeIncrementationControl:
     def from_tuple(cls, values: Tuple[Any, ...]) -> TimeIncrementationControl:
         args = list(values) + [None] * (8 - len(values))
         return cls(
-            I_0=int(args[0]) if args[0] is not None else 16,
-            I_R=int(args[1]) if args[1] is not None else 16,
+            I_0=int(args[0]) if args[0] is not None else 4,
+            I_R=int(args[1]) if args[1] is not None else 8,
             I_P=int(args[2]) if args[2] is not None else 9,
-            I_C=int(args[3]) if args[3] is not None else 25,
-            I_L=int(args[4]) if args[4] is not None else 2,
+            I_C=int(args[3]) if args[3] is not None else 16,
+            I_L=int(args[4]) if args[4] is not None else 10,
             I_G=int(args[5]) if args[5] is not None else 4,
-            D_G=float(args[6]) if args[6] is not None else 1.25,
+            D_G=float(args[6]) if args[6] is not None else 1.5,
             D_C=float(args[7]) if args[7] is not None else 0.25,
         )
 
@@ -191,7 +201,9 @@ class ActiveToleranceEngine:
     4. Upon successful convergence of the increment, tolerances immediately reset to base standards.
     """
 
-    def __init__(self, R_n_base: float = 0.005, C_n_base: float = 0.01, max_relax_factor: float = 5.0):
+    def __init__(self, R_n_base: float = 0.005, C_n_base: float = 0.01, max_relax_factor: float = 5.0,
+                 R_p_base: float = 0.02):
+        self.R_p_base = float(R_p_base)
         self.R_n_base = float(R_n_base)
         self.C_n_base = float(C_n_base)
         self.max_relax_factor = float(max_relax_factor)
@@ -211,7 +223,7 @@ class ActiveToleranceEngine:
             (R_n_eff, C_n_eff, R_p_eff, C_a_eff)
         """
         if not self.is_active:
-            return (self.R_n_base, self.C_n_base, self.R_n_base * 4.0, self.C_n_base * 0.1)
+            return (self.R_n_base, self.C_n_base, self.R_p_base, self.C_n_base * 0.1)
 
         relax = 1.0
         if cutback_count > 0:
@@ -223,7 +235,7 @@ class ActiveToleranceEngine:
 
         R_n_eff = self.R_n_base * relax
         C_n_eff = self.C_n_base * relax
-        R_p_eff = max(R_n_eff * 2.0, 0.02)
+        R_p_eff = max(R_n_eff * 2.0, self.R_p_base)
         C_a_eff = max(C_n_eff * 0.1, 0.001)
 
         return (R_n_eff, C_n_eff, R_p_eff, C_a_eff)
@@ -297,6 +309,7 @@ class SolutionControl:
         self.tolerance_engine = ActiveToleranceEngine(
             R_n_base=self.field.R_n,
             C_n_base=self.field.C_n,
+            R_p_base=self.field.R_p,
             max_relax_factor=self.max_relax_factor
         )
 
@@ -311,24 +324,25 @@ class SolutionControl:
 
         if p == "STANDARD":
             self.field = FieldControl(R_n=0.005, C_n=0.01, R_p=0.02, C_a=0.001)
-            self.time_incrementation = TimeIncrementationControl(I_0=16, I_C=25, I_L=2, D_G=1.25, D_C=0.25)
+            self.time_incrementation = TimeIncrementationControl()
             self.adaptive_convergence = False
         elif p == "RELAXED" or p == "ROUGH":
             self.field = FieldControl(R_n=0.02, C_n=0.05, R_p=0.05, C_a=0.005)
-            self.time_incrementation = TimeIncrementationControl(I_0=16, I_C=25, I_L=2, D_G=1.25, D_C=0.25)
+            self.time_incrementation = TimeIncrementationControl()
             self.adaptive_convergence = False
         elif p == "CONCEPTUAL":
             self.field = FieldControl(R_n=0.05, C_n=0.10, R_p=0.10, C_a=0.01)
-            self.time_incrementation = TimeIncrementationControl(I_0=25, I_C=30, I_L=1, D_G=1.50, D_C=0.50)
+            self.time_incrementation = TimeIncrementationControl(I_0=25, I_R=25, I_C=30, D_C=0.50)
             self.adaptive_convergence = False
         elif p == "ADAPTIVE":
             self.field = FieldControl(R_n=0.005, C_n=0.01, R_p=0.02, C_a=0.001)
-            self.time_incrementation = TimeIncrementationControl(I_0=16, I_C=25, I_L=2, D_G=1.25, D_C=0.25)
+            self.time_incrementation = TimeIncrementationControl()
             self.adaptive_convergence = True
         else:
             raise ValueError(f"Unknown solution control preset '{preset_name}'. Supported: 'STANDARD', 'RELAXED', 'CONCEPTUAL', 'ADAPTIVE'.")
 
         self.tolerance_engine.R_n_base = self.field.R_n
+        self.tolerance_engine.R_p_base = self.field.R_p
         self.tolerance_engine.C_n_base = self.field.C_n
         self.tolerance_engine.max_relax_factor = self.max_relax_factor
         self.tolerance_engine.is_active = self.adaptive_convergence
@@ -398,6 +412,7 @@ class SolutionControl:
 
         # Update engine base values
         self.tolerance_engine.R_n_base = self.field.R_n
+        self.tolerance_engine.R_p_base = self.field.R_p
         self.tolerance_engine.C_n_base = self.field.C_n
 
     def set_convergence_check(self, value: Any) -> None:
@@ -445,8 +460,8 @@ class SolutionControl:
         f = self.field
         lines.append(f"*CONTROLS, PARAMETERS=FIELD, CONVERGENCE CHECK={self.convergence_check}")
         q_0_str = f"{f.q_0}" if f.q_0 is not None else ""
-        c_0_str = f"{f.c_0}" if f.c_0 is not None else ""
-        lines.append(f"  {f.R_n}, {f.C_n}, {q_0_str}, {c_0_str}, {f.R_p}, {f.C_a}")
+        q_u_str = f"{f.q_u}" if f.q_u is not None else ""
+        lines.append(f"  {f.R_n}, {f.C_n}, {q_0_str}, {q_u_str}, {f.R_p}, {f.eps_zero}, {f.C_eps}, {f.R_l}")
 
         # Line search
         ls = self.line_search

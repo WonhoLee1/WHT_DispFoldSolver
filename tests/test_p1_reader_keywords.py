@@ -71,9 +71,9 @@ Test Controls Field & LineSearch
     assert f.R_n == 0.01
     assert f.C_n == 0.02
     assert f.q_0 == 10.0
-    assert f.c_0 == 0.05
+    assert f.q_u == 0.05
     assert f.R_p == 0.04
-    assert f.C_a == 0.002
+    assert f.eps_zero == 0.002
 
     ls = step.control.line_search
     assert ls.N_ls == 6
@@ -99,7 +99,8 @@ Test Controls Discontinuous
 """
     reader, model = _parse_source(deck, dim=3)
     step1 = model.steps["Step-1"]
-    assert step1.control.preset == "RELAXED"
+    assert step1.control.preset == "STANDARD"
+    assert (step1.control.time_incrementation.I_0, step1.control.time_incrementation.I_R) == (8, 10)
 
     step2 = model.steps["Step-2"]
     assert step2.control.preset == "STANDARD"
@@ -229,14 +230,14 @@ def test_controls_unused_values_warn_once_per_deck():
     warning however many *CONTROLS blocks the deck has; I_P and I_A^c are applied and not listed."""
     block = "*CONTROLS, PARAMETERS=TIME INCREMENTATION\n"
     deck = ("*HEADING\nControls warning\n*NODE\n1, 0.0, 0.0, 0.0\n*STEP, NAME=A\n*STATIC\n0.1, 1.0\n"
-            + block + "20, , 11, , , , , , , , , , 7\n*END STEP\n*STEP, NAME=B\n*STATIC\n0.1, 1.0\n"
-            + block + ", , , 30\n, , , , , , 2.0\n*END STEP\n")
+            + block + ", , 11, , , , , , , 5, , , 7\n*END STEP\n*STEP, NAME=B\n*STATIC\n0.1, 1.0\n"
+            + block + ", ,\n, , , , , , , 0.5\n*END STEP\n")
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         reader, model = _parse_source(deck, dim=2)
     said = [str(w.message) for w in seen if "TIME INCREMENTATION" in str(w.message)]
     assert len(said) == 1, said
-    for word in ("I_0=20", "I_C=30", "D_D=2", "fixed rule", "dt x 1.5", "dt x 0.5"):
+    for word in ("I_T=5", "W_G=0.5", "fixed rule"):
         assert word in said[0], word
     assert "I_P=11" not in said[0] and "I_A^c=7" not in said[0]
     assert model.steps["A"].control.time_incrementation.I_Ac == 7

@@ -402,8 +402,12 @@ class AbaqusSolverConfig:
             "distortion_j_crit": self.section_controls.distortion_j_crit,
         }
 
-    def to_inp_snippet(self) -> str:
-        """Generate valid Abaqus .inp keyword text block."""
+    def to_inp_snippet(self, time_incrementation: bool = True) -> str:
+        """Generate valid Abaqus .inp keyword text block.
+
+        time_incrementation=False leaves the TIME INCREMENTATION controls out: a deck without them runs
+        with the Abaqus defaults, while this class's I_0 / I_C are the iteration and cutback limits of the
+        older solver."""
         lines = []
         nlgeom_str = ", NLGEOM=YES" if self.step.nlgeom else ""
         lines.append(f"*STEP{nlgeom_str}")
@@ -415,19 +419,20 @@ class AbaqusSolverConfig:
 
         lines.append(f"  {self.step.dt_init}, {self.step.t_total}, {self.step.dt_min}, {self.step.dt_max}")
         lines.append("**")
-        lines.append("*CONTROLS, PARAMETERS=TIME INCREMENTATION")
-        lines.append(
-            f"  {self.time_incrementation.I_0}, {self.time_incrementation.I_R}, "
-            f"{self.time_incrementation.I_P}, {self.time_incrementation.I_C}, "
-            f"{self.time_incrementation.I_L}, {self.time_incrementation.I_G}"
-        )
-        # second data line: D_f (cutback) is item 1, D_D (growth) is item 7
-        lines.append(
-            f"  {self.time_incrementation.dt_cutback_factor}, , , , , , {self.time_incrementation.dt_growth_factor}"
-        )
-        lines.append("**")
+        if time_incrementation:
+            lines.append("*CONTROLS, PARAMETERS=TIME INCREMENTATION")
+            lines.append(
+                f"  {self.time_incrementation.I_0}, {self.time_incrementation.I_R}, "
+                f"{self.time_incrementation.I_P}, {self.time_incrementation.I_C}, "
+                f"{self.time_incrementation.I_L}, {self.time_incrementation.I_G}"
+            )
+            # second data line: D_f (cutback) is item 1, D_D (growth) is item 7
+            lines.append(
+                f"  {self.time_incrementation.dt_cutback_factor}, , , , , , {self.time_incrementation.dt_growth_factor}"
+            )
+            lines.append("**")
         lines.append("*CONTROLS, PARAMETERS=FIELD")
-        lines.append(f"  {self.field_controls.R_n}, {self.field_controls.C_n}, {self.field_controls.rtol}, {self.field_controls.atol}")
+        lines.append(f"  {self.field_controls.R_n}, {self.field_controls.C_n}")
 
         if self.section_controls.distortion_control:
             lines.append("**")
@@ -500,8 +505,6 @@ class AbaqusSolverConfig:
                     tokens = [t.strip() for t in lines[idx].split(",")]
                     if len(tokens) >= 1: cfg.field_controls.R_n = float(tokens[0])
                     if len(tokens) >= 2: cfg.field_controls.C_n = float(tokens[1])
-                    if len(tokens) >= 3: cfg.field_controls.rtol = float(tokens[2])
-                    if len(tokens) >= 4: cfg.field_controls.atol = float(tokens[3])
             elif upper_line.startswith("*SECTION CONTROLS"):
                 cfg.section_controls.distortion_control = "DISTORTION CONTROL=YES" in upper_line
                 lr_match = re.search(r"LENGTH RATIO\s*=\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)", upper_line)

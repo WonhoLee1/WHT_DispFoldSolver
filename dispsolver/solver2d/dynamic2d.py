@@ -22,6 +22,7 @@ try:
 except ImportError:
     from scipy.sparse.linalg import spsolve as pardiso_spsolve
 
+from dispsolver.solver.increment_control import IncrementController, IncrementRules, IterationMonitor
 from dispsolver.mesh2d.mesh2d import Mesh2D
 from dispsolver.solver2d.assembly_utils2d import (
     build_global_topology_2d,
@@ -969,6 +970,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                     break
                 if n_aug == self._max_augmentations:
                     ok = False              # still violating: cut the increment back
+                    self._fail_reason = "sdi"
                 else:
                     self._augment(self._augment_due_at, omega)
                     self._newton_guess = self._augment_due_at
@@ -1078,6 +1080,11 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             free_dof_mask[list(self.fixed_dofs.keys())] = False
         free_dof_mask, f_ext = self._begin_elimination(free_dof_mask, f_ext)
 
+        # incrementation checks: only under solve(), which owns the time increment
+        rules = getattr(self, "_increment_rules", None)
+        monitor = IterationMonitor(rules) if rules is not None else None
+        self._last_n_eq = 1
+
         u_k = self.u.copy()
         u_start = self._take_increment_base(u_k)
         if self._newton_guess is not None:       # after an augmentation: same increment, converged iterate
@@ -1122,6 +1129,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
 
             K_g, f_int = self.assemble_system(u_k, dt=dt)
             if self.last_assembly_error > 0:
+                self._fail_reason = "element"
                 self._clear_contact_freeze()
                 self._last_n_sdi = int(sdi["sdi_iters"])
                 return False, iter_count
@@ -1134,7 +1142,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             if r_0_norm is None or r_norm > r_0_norm:
                 r_0_norm = max(r_norm, q, 1.0)
 
-            if full_step:
+            if full_step and monitor is None:       # the increment rules judge divergence themselves
                 tic = getattr(self.solution_controls, "time_incrementation", None) if self.solution_controls else None
                 i_0 = int(getattr(tic, "I_0", 4)) if tic is not None else 4
                 if (iter_count > i_0 and r_hist1 is not None and r_hist2 is not None
@@ -1175,6 +1183,18 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                     self._accept_increment(u_k, "residual", f_ext, iter_count, dt)
                     return True, iter_count
 
+            if monitor is not None:
+                if is_sdi:
+                    monitor.reset()
+                else:
+                    largest = float(np.max(np.abs(r_free))) if r_free.size else 0.0
+                    reason = monitor.check(largest, (R_p_eff if monitor.n > rules.I_P else R_n_eff) * q)
+                    if reason is not None:
+                        self._fail_reason = reason
+                        self._clear_contact_freeze()
+                        self._last_n_sdi = int(sdi["sdi_iters"])
+                        return False, iter_count
+
             K_bc, r_bc = self.apply_boundary_conditions(K_g, residual, u_k)
 
             try:
@@ -1184,6 +1204,9 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 traceback.print_exc()
                 self._clear_contact_freeze()
                 raise RuntimeError("Linear solver failed. Check boundary conditions or rigid body modes.") from e
+            if monitor is not None:
+                monitor.solved()
+                self._last_n_eq = monitor.n
 
             u_next = u_k + du
             bc_err_next = max([abs(target_val - u_next[dof]) for dof, target_val in self.fixed_dofs.items()], default=0.0)
@@ -1306,6 +1329,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 s *= 0.5
 
             if not found_valid or best_u is None:
+                self._fail_reason = "element"
                 self._clear_contact_freeze()
                 self._last_n_sdi = int(sdi["sdi_iters"])
                 return False, iter_count
@@ -1326,6 +1350,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         ):
             self._accept_increment(u_k, "fallthrough", f_ext, raw_iter, dt)
             return True, raw_iter
+        self._fail_reason = "slow" if sdi["equil_iters"] >= max_iters else "sdi"
         self._clear_contact_freeze()
         return False, raw_iter
 
@@ -1457,8 +1482,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                             )
                             self.add_constraint(rc)
 
-        controls = getattr(getattr(step, "parent_model", None), "solution_controls", None)
-        controls = (controls.get("DEFAULT") if controls else None) or getattr(self, "solution_controls", None)
+        controls = getattr(self, "solution_controls", None)        # of this step: _begin_step_controls
         if getattr(controls, "time_incrementation", None) is not None:
             self._max_augmentations = int(controls.time_incrementation.I_Ac)
         plan = self._lower_step(step, sys, total_time)
@@ -1469,6 +1493,11 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             self._apply_plan_bcs(plan, 0.0)
             _dyn.initial_acceleration(self, plan.f_ext(0.0, self.u), dt,
                                       _dyn.prescribed_acceleration(plan, 0.0, dt, self._u_step_start))
+
+        rules = IncrementRules.from_controls(getattr(self, "solution_controls", None), dynamic)
+        increments = IncrementController(dt, dt_min, dt_max)
+        # *STATIC's own max_iters wins; otherwise the budget must not stop an increment before I_C does
+        max_iters = getattr(step, "max_iters", None) or max(50, rules.I_C)
 
         inc_no = 1        # number of the next converged increment (restart records count converged increments)
         if restart is not None:
@@ -1481,13 +1510,13 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                     print(f"  [RESTART] {w}", flush=True)
             t_curr, inc_count, inc_no, total_iters = rs["time"], rs["inc"], rs["inc_no"], rs["total_iters"]
             if restart["dt_ctrl"] is not None:
-                dt = restart["dt_ctrl"]["dt"]
+                vars(increments).update(restart["dt_ctrl"])
             if verbose:
                 print(f"  [RESTART] continuing step {step.name!r} at t = {t_curr:g} (increment {inc_no})", flush=True)
 
         while t_curr < total_time - 1e-9:
             inc_count += 1
-            dt_nominal = dt                 # a clamped increment must not shrink the dt that follows
+            dt = increments.dt              # clamped below to the end of the step and to time marks
             if t_curr + dt > total_time:
                 dt = total_time - t_curr
             if output_mgr is not None and hasattr(output_mgr, "next_exact_time"):
@@ -1515,7 +1544,11 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 for c in self.constraints
             ]
 
-            converged, iters = self.solve_step(dt=dt, f_ext=f_ext, max_iters=50, f_ext_n=f_ext_n)
+            self._increment_rules, self._fail_reason, self._last_n_eq = rules, "other", 1
+            try:
+                converged, iters = self.solve_step(dt=dt, f_ext=f_ext, max_iters=max_iters, f_ext_n=f_ext_n)
+            finally:
+                self._increment_rules = None
             total_iters += iters
             if converged:
                 self.last_solve_stats["increments"] += 1
@@ -1544,19 +1577,14 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                         is_last_step=is_last
                     )
 
-                dt = max(dt, dt_nominal)    # undo a clamp to a time mark before the growth rule below
-                if iters <= 4 and dt < dt_max:
-                    dt = min(dt * 1.5, dt_max)
-                elif iters >= 10:
-                    dt = max(dt * 0.85, dt_min)
+                increments.success(rules, self._last_n_eq, dt)
 
                 inc_no += 1
                 rq = getattr(step, "restart_write", None)
                 if rq is not None:
-                    from types import SimpleNamespace
                     from dispsolver.solver import restart as _restart
                     _restart.maybe_write(self, step, rq, t_curr, inc_count, inc_no, total_iters,
-                                         SimpleNamespace(dt=dt), total_time)
+                                         increments, total_time)
             else:
                 self.cutback_count += 1
                 self.u = u_prev
@@ -1564,13 +1592,14 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 for c, c_st in zip(self.constraints, constraint_states_prev):
                     if c_st is not None and hasattr(c, "restore_state"):
                         c.restore_state(c_st)
-                dt *= 0.5
-                if verbose:
-                    print(f"  Inc {inc_count:3d}: Cutback at t = {t_curr:.4f}s! Reduced dt to {dt:.6f}s", flush=True)
-                if dt < dt_min:
+                if not increments.failure(rules, self._fail_reason, dt):
                     if verbose:
-                        print("  [ERROR] Time increment fell below dt_min! Simulation aborted.", flush=True)
+                        print(f"  [ERROR] Increment failed ({self._fail_reason}, attempt {increments.attempts}): "
+                              "attempt limit or minimum time increment reached. Simulation aborted.", flush=True)
                     return False
+                if verbose:
+                    print(f"  Inc {inc_count:3d}: Cutback at t = {t_curr:.4f}s ({self._fail_reason})! "
+                          f"Reduced dt to {increments.dt:.6f}s", flush=True)
 
         if verbose:
             print(f"=== 2D Step '{step.name}' Completed Successfully (Total Inc: {inc_count}, Total Newton Iters: {total_iters}) ===", flush=True)

@@ -181,6 +181,7 @@ class AbaqusInputReader:
         self.unsupported_locations: Dict[str, str] = {}   # keyword -> first file:line
         self.diagnostics = Diagnostics()
         self.unapplied_controls: List[Tuple[str, AbaqusKeywordBlock]] = []   # reported once, after parsing
+        self.unapplied_field_controls: List[Tuple[str, AbaqusKeywordBlock]] = []
         # Report every wrong data line of a load / boundary keyword, not only the first. It re-reads
         # the block line by line, which leaves the model unusable, so only a caller that refuses a
         # deck with errors may switch it on (cli/run_inp.py).

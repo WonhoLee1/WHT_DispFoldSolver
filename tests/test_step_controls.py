@@ -13,7 +13,7 @@ NODES = {2: ["1, 0., 0.", "2, 1., 0.", "3, 1., 1.", "4, 0., 1."],
              "5, 0., 0., 1.", "6, 1., 0., 1.", "7, 1., 1., 1.", "8, 0., 1., 1."]}
 
 
-def _model(tmp_path, dim, steps, static="*STATIC"):
+def _model(tmp_path, dim, steps, static="*STATIC", head=()):
     """steps: (STEP parameters, *CONTROLS lines, shear displacement of the top)"""
     fixed, moved = ((1, 2), (3, 4)) if dim == 2 else ((1, 2, 5, 6), (3, 4, 7, 8))
     lines = ["*PART, NAME=P", "*NODE", *NODES[dim], "*ELEMENT, TYPE=%s, ELSET=E" % ("CPE4" if dim == 2 else "C3D8"),
@@ -22,6 +22,7 @@ def _model(tmp_path, dim, steps, static="*STATIC"):
              "*NSET, NSET=FIX, INSTANCE=I", ", ".join(map(str, fixed)), "*NSET, NSET=TOP, INSTANCE=I",
              ", ".join(map(str, moved)), "*END ASSEMBLY", "*MATERIAL, NAME=M", "*ELASTIC", "1000., 0.3",
              "*BOUNDARY", "FIX, 1, %d" % dim]
+    lines += list(head)                                 # ahead of the first *STEP
     for i, (params, controls, shear) in enumerate(steps, 1):
         lines += ["*STEP, NAME=S%d, NLGEOM=YES%s" % (i, params), static, "0.1, 1.0, 1e-6, 0.1", *controls,
                   "*BOUNDARY", "TOP, 1, 1, %g" % shear, "*END STEP"]

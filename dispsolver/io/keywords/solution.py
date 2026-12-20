@@ -40,31 +40,48 @@ _TIME_INCREMENTATION_LINES = (
      ("D_R", "D_R", 1.0), ("D_F", "D_F", 0.95)),
     (("D_T", "D_T", (1.0, 1.25)),),
 )
-_TIME_INCREMENTATION_APPLIED = frozenset({"I_P", "I_Ac"})
+_TIME_INCREMENTATION_APPLIED = frozenset({
+    "I_0", "I_R", "I_P", "I_C", "I_L", "I_G", "I_A", "I_Ac",
+    "D_C", "D_C_rate", "D_B", "D_S", "D_H", "D_G", "D_M", "D_M_dynamic"})   # D_C is D_f, D_G is D_D
 
-# What the deck solve does instead. These numbers must match DynamicSolver2D.solve and
-# DynamicSolver3D.execute_step (with AdaptiveDtController).
-_FIXED_INCREMENT_RULE = {
-    2: "after an increment with <= 4 iterations dt x 1.5, with >= 10 iterations dt x 0.85; a failed "
-       "increment is retried with dt x 0.5; 50 equilibrium iterations per increment; no limit on "
-       "attempts (the step stops when dt falls below the minimum of *STATIC/*DYNAMIC)",
-    3: "after an increment that needed no more than the target iterations (16 with contact, 8 without) "
-       "dt x min(target/iterations, 1.5), otherwise dt unchanged; a failed increment is retried with "
-       "dt x 0.5; 80 (with contact) or 50 equilibrium iterations per increment; no limit on attempts "
-       "(the step stops when dt reaches the minimum of *STATIC/*DYNAMIC)",
-}
+# What the deck solve does about the items it only stores
+_FIXED_INCREMENT_RULE = ("no time-integration accuracy control, and at most 50 (2D) / 200 (3D) severe "
+                         "discontinuity iterations per increment")
+
+
+# FIELD, first data line: Keywords Guide *CONTROLS
+_FIELD_LINE = ("R_n", "C_n", "q_0", "q_u", "R_p", "eps_zero", "C_eps", "R_l")
+
+
+def _read_field(reader: AbaqusInputReader, block: AbaqusKeywordBlock, ctrl: Any) -> None:
+    f = ctrl.field
+    for text, name in zip(block.data_lines[0].split(","), _FIELD_LINE):
+        if not text.strip():
+            continue
+        value = float(text)
+        setattr(f, name, value)
+        if name in ("q_0", "q_u") or (name in ("eps_zero", "C_eps", "R_l") and value != getattr(type(f), name)):
+            reader.unapplied_field_controls.append((f"{name}={value:g}", block))
+    ctrl.tolerance_engine.R_n_base = f.R_n
+    ctrl.tolerance_engine.C_n_base = f.C_n
+    ctrl.tolerance_engine.R_p_base = f.R_p
 
 
 def report_unapplied_controls(reader: AbaqusInputReader) -> None:
     """One warning per deck, after parsing, for every control value that was stored but not used."""
+    entries = getattr(reader, "unapplied_field_controls", None)
+    if entries:
+        items = ", ".join(dict.fromkeys(entry for entry, _ in entries))
+        reader.report("warning", "unsupported-feature",
+                      f"*CONTROLS, PARAMETERS=FIELD: {items}. This program does not use these values; it scales "
+                      "residuals by the largest current force and applies R_n, C_n and R_P only.", entries[0][1])
     entries = getattr(reader, "unapplied_controls", None)
     if not entries:
         return
     items = ", ".join(dict.fromkeys(entry for entry, _ in entries))
     reader.report("warning", "unsupported-feature",
                   f"*CONTROLS, PARAMETERS=TIME INCREMENTATION: {items}. This program does not use these "
-                  f"values; it computes with a fixed rule instead: {_FIXED_INCREMENT_RULE[reader.dim]}. "
-                  "Only I_P and I_A^c are taken from the deck.", entries[0][1])
+                  f"values; it computes with a fixed rule instead: {_FIXED_INCREMENT_RULE}.", entries[0][1])
 
 
 def _read_time_incrementation(reader: AbaqusInputReader, block: AbaqusKeywordBlock, ctrl: Any) -> None:
@@ -80,6 +97,8 @@ def _read_time_incrementation(reader: AbaqusInputReader, block: AbaqusKeywordBlo
                 value = int(value)
             if discontinuous and attr in ("I_0", "I_R"):    # ANALYSIS=DISCONTINUOUS overrides them
                 continue
+            if attr == "I_0" and value < 3:
+                raise ValueError(f"*CONTROLS, PARAMETERS=TIME INCREMENTATION: I_0 must be at least 3, got {value}")
             setattr(ctrl.time_incrementation, attr, value)
             defaults = default if isinstance(default, tuple) else (default,)
             if attr not in _TIME_INCREMENTATION_APPLIED and value not in defaults:
@@ -134,10 +153,12 @@ def _handle_controls(reader: AbaqusInputReader, block: AbaqusKeywordBlock) -> No
             # controls stay in effect in the later steps: start from those of the previous step that has any
             before = [s.control for s in reader.model.steps.values()
                       if s is not step and getattr(getattr(s, "control", None), "_deck_specified", False)]
-            if before:
+            # the first step starts from the *CONTROLS given ahead of it
+            base = before[-1] if before else reader.model.solution_controls.get("DEFAULT")
+            if base is not None:
                 for key in ("field", "time_incrementation", "line_search", "tolerance_engine", "convergence_check",
                             "preset", "adaptive_convergence", "max_relax_factor"):
-                    setattr(ctrl, key, copy.deepcopy(getattr(before[-1], key)))
+                    setattr(ctrl, key, copy.deepcopy(getattr(base, key)))
             ctrl._deck_specified = True
         reader.model.solution_controls[ctrl.name] = ctrl
     else:
@@ -145,6 +166,7 @@ def _handle_controls(reader: AbaqusInputReader, block: AbaqusKeywordBlock) -> No
         if ctrl is None:
             ctrl = reader.model.SolutionControl(name="DEFAULT")
             reader.model.solution_controls["DEFAULT"] = ctrl
+        ctrl._deck_specified = True
 
 
     # 2. Check RESET
@@ -155,8 +177,8 @@ def _handle_controls(reader: AbaqusInputReader, block: AbaqusKeywordBlock) -> No
 
     # 3. Check ANALYSIS=DISCONTINUOUS
     analysis = str(block.params.get("analysis", "DEFAULT")).strip().upper()
-    if analysis == "DISCONTINUOUS":
-        ctrl.apply_preset("RELAXED")
+    if analysis == "DISCONTINUOUS":     # Abaqus changes these two counts only, no tolerance
+        ctrl.time_incrementation.I_0, ctrl.time_incrementation.I_R = 8, 10
 
     # 4. Check CONVERGENCE CHECK
     conv_check = block.params.get("convergence check", block.params.get("convergence_check"))
@@ -171,27 +193,12 @@ def _handle_controls(reader: AbaqusInputReader, block: AbaqusKeywordBlock) -> No
     if param_type == "TIME INCREMENTATION":
         _read_time_incrementation(reader, block, ctrl)
         return
+    if param_type == "FIELD" and block.data_lines:
+        _read_field(reader, block, ctrl)
+        return
     rows = _parse_data_rows(block.data_lines, dtype=float, default=None)
 
-    if param_type == "FIELD" and rows:
-        row0 = rows[0]
-        f = ctrl.field
-        if len(row0) > 0 and row0[0] is not None:
-            f.R_n = float(row0[0])
-        if len(row0) > 1 and row0[1] is not None:
-            f.C_n = float(row0[1])
-        if len(row0) > 2 and row0[2] is not None:
-            f.q_0 = float(row0[2])
-        if len(row0) > 3 and row0[3] is not None:
-            f.c_0 = float(row0[3])
-        if len(row0) > 4 and row0[4] is not None:
-            f.R_p = float(row0[4])
-        if len(row0) > 5 and row0[5] is not None:
-            f.C_a = float(row0[5])
-        ctrl.tolerance_engine.R_n_base = f.R_n
-        ctrl.tolerance_engine.C_n_base = f.C_n
-
-    elif param_type == "LINE SEARCH" and rows:
+    if param_type == "LINE SEARCH" and rows:
         row0 = rows[0]
         ls = ctrl.line_search
         if len(row0) > 0 and row0[0] is not None:

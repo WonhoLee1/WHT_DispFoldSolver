@@ -70,10 +70,13 @@ def test_forced_cutbacks_still_land_on_the_path(tmp_path, behavior):
     pa = deck(tmp_path / "a", behavior=behavior, n_soft=(1, 1, 1), drag=0.3, increment=0.3)
     pc = deck(tmp_path / "c", behavior=behavior, n_soft=(1, 1, 1), drag=0.3, increment=0.3)
     ua, fa, sa = _metrics(str(pa))
-    ex_c, _, uc, fc, sc = _run(str(pc), max_iters=2)
+    # few enough iterations to force cutbacks, enough to finish within the I_A = 5 attempts of an increment
+    budget = 3 if behavior == "AUGMENTED LAGRANGE" else 2
+    ex_c, _, uc, fc, sc = _run(str(pc), max_iters=budget)
     logc = getattr(ex_c.solver, "increment_log", []) or []
+    assert logc[-1]["converged"] and abs(logc[-1]["t_step"] - 1.0) < 1e-9, "DRAG did not reach its end"
     ncut = sum(1 for e in logc if isinstance(e, dict) and (not e.get("converged", True) or e.get("att", 1) > 1))
-    assert ncut >= 1, f"max_iters=2인데 컷백 0회: 시도 {len(logc)}건 전부 1회 수렴 (검증 무의미)"
+    assert ncut >= 1, f"max_iters={budget}인데 컷백 0회: 시도 {len(logc)}건 전부 1회 수렴 (검증 무의미)"
     np.testing.assert_allclose(fc, fa, rtol=2e-2, atol=5e-3 * abs(fa[2]))
     np.testing.assert_allclose(uc, ua, rtol=5e-3, atol=5e-3)
 
