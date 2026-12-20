@@ -15,6 +15,7 @@
 | [`dt_controller.py`](dt_controller.py) | 기존 해석기의 증분 크기 조절 |
 | [`dynamic.py`](dynamic.py) | 기존 2D 해석기 `DynamicSolver` 본체 |
 | [`dynamic_jax.py`](dynamic_jax.py) | 기존 해석기의 JAX 요소 계산 |
+| [`element_energy.py`](element_energy.py) | 요소 내력으로 변형에너지 계산 |
 | [`elimination.py`](elimination.py) | 타이, 강체 등 구속 자유도의 정확한 소거 |
 | [`implicit_dynamics.py`](implicit_dynamics.py) | `*DYNAMIC`(HHT/Newmark) 동해석 |
 | [`matrix_check.py`](matrix_check.py) | 강체 운동에서 강성행렬이 0이 되는지 검사 |

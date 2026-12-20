@@ -218,7 +218,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_implicit_dynamics_review.py`](test_implicit_dynamics_review.py)
 - [`test_rayleigh_damping.py`](test_rayleigh_damping.py)
 
-## 재료 (57개)
+## 재료 (58개)
 
 재료 법칙과 접선
 
@@ -274,6 +274,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_solver_thermal_expansion_2d.py`](test_solver_thermal_expansion_2d.py)
 - [`test_solver_thermal_expansion_3d.py`](test_solver_thermal_expansion_3d.py)
 - [`test_tabular_plasticity_radioss.py`](test_tabular_plasticity_radioss.py)
+- [`test_strain_energy_elementwise.py`](test_strain_energy_elementwise.py)
 - [`test_task4_elastic_moduli.py`](test_task4_elastic_moduli.py)
 - [`test_thermal_mechanical_coupling.py`](test_thermal_mechanical_coupling.py)
 - [`test_van_der_waals.py`](test_van_der_waals.py)

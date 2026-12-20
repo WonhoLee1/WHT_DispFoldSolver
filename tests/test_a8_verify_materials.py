@@ -173,56 +173,54 @@ def test_concrete_shear_1_vs_50_end_r():
 
 
 def test_concrete_per_increment_matches_independent_reference():
-    """Per-increment agreement with the tensor-form end-r reference to 1e-10
-    (cdp_conv.ind(n, True) logic, rebuilt here without Voigt factors)."""
+    """Pure shear, 50 increments: per-increment agreement with a reference written for this state
+    only (principal stresses h + tau, h, h - tau; no eigen-solver, no code shared with the kernel)."""
+    from scipy.optimize import brentq
     E_c, nu_c = 4000.0, 0.3
     G_c = E_c / 2.0 / (1.0 + nu_c)
     K_c = E_c / 3.0 / (1.0 - 2.0 * nu_c)
     I3 = np.eye(3)
-    tb, tp = np.tan(np.radians([20.0, 10.0]))
+    tp = np.tan(np.radians(10.0))
+    alpha, gam = 0.16 / 1.32, 3.0                    # fb0/fc0 = 1.16, Kc = 2/3
+    A = 0.1 * 40.0 * tp                              # eccentricity * sigt0 * tan(psi)
+    table = lambda k: np.interp(k, [0.0, 0.1], [40.0, 80.0])   # both tables of _CDP
     mt, p, n = M.MAT_CONCRETE_DP, _props(*_CDP), 10
-    ep = np.zeros((3, 3))
-    kc = kt = 0.0
+    gp = vp = kc = kt = 0.0
     s = np.zeros(n)
     worst = 0.0
     for k in range(1, 51):
         g = 0.1 * k / 50
+        tau_tr, h_tr = G_c * (g - gp), -K_c * vp
+
+        def state(dl):
+            tau = tau_tr if dl == 0.0 else brentq(
+                lambda x: x * (1.0 + 3.0 * G_c * dl / np.hypot(A, np.sqrt(3.0) * x)) - tau_tr,
+                0.0, tau_tr, xtol=1e-18, rtol=1e-15)
+            h = h_tr - K_c * dl * tp
+            lam = np.array([h + tau, h, h - tau])
+            r = np.clip(lam, 0, None).sum() / np.abs(lam).sum()
+            flow = 1.5 * tau / np.hypot(A, np.sqrt(3.0) * tau)
+            kt1 = kt + r * dl * (flow + tp / 3.0)
+            kc1 = kc + (1.0 - r) * dl * (flow - tp / 3.0)
+            beta = table(kc1) / table(kt1) * (1.0 - alpha) - (1.0 + alpha)
+            F = (np.sqrt(3.0) * tau + 3.0 * alpha * h + beta * max(lam[0], 0.0)
+                 - gam * max(-lam[0], 0.0)) / (1.0 - alpha) - table(kc1)
+            return F, tau, h, kt1, kc1, flow
+
+        F, tau, h, kt1, kc1, flow = state(0.0)
+        if F > 1e-9:
+            dl = brentq(lambda x: state(x)[0], 0.0, tau_tr / (np.sqrt(3.0) * G_c), xtol=1e-18, rtol=1e-15)
+            F, tau, h, kt1, kc1, flow = state(dl)
+            gp += 2.0 * dl * flow
+            vp += dl * tp
+            kt, kc = kt1, kc1
         e = np.zeros((3, 3))
         e[0, 1] = e[1, 0] = g / 2
-        el = e - ep
-        st = 2.0 * G_c * (el - np.trace(el) / 3.0 * I3)
-        h = K_c * np.trace(el)
-        q = np.sqrt(1.5 * (st * st).sum())
-
-        def wt(t):
-            lv = np.linalg.eigvalsh(t)
-            den = np.abs(lv).sum()
-            return np.clip(lv, 0, None).sum() / den if den > 0 else 0.5
-
-        r = wt(st + h * I3)
-        dl = 0.0
-        sig = st + h * I3
-        for _ in range(300):
-            f = q + h * tb - ((1 - r) * (40 + 400 * kc) + r * (40 + 400 * kt))
-            if f <= 1e-9:
-                dl = 0.0
-                sig = st + h * I3
-                break
-            dl = f / (3.0 * G_c + K_c * tb * tp + 400.0 * ((1 - r) ** 2 + r * r))
-            N = 1.5 * st / q
-            sig = st - 2.0 * G_c * dl * N + (h - K_c * tp * dl) * I3
-            rn = wt(sig)
-            if abs(rn - r) < 1e-14:
-                break
-            r = rn
-        if dl:
-            ep = ep + dl * (1.5 * st / q + tp / 3.0 * I3)
-            kc += (1 - r) * dl
-            kt += r * dl
         S, _, s, err = M.material_dispatch_3d(
             mt, p, s.copy(), _v(e), I3.copy(), 1.0, 0.1)
         assert err == 0
-        worst = max(worst, abs(S[3] - sig[0, 1]) / max(abs(sig[0, 1]), 1e-30))
+        worst = max(worst, abs(S[3] - tau) / abs(tau))
+    assert gp > 0.0
     assert worst < 1e-10
 
 
@@ -360,83 +358,55 @@ def _table_lookup(tab, x):
     return tab[-1][1] + slope * (x - tab[-1][0]), slope
 
 
-def test_concrete_damage_independent_criteria():
-    # Single mixed shear/compression step from the virgin state, checked
-    # against the independent END-r return: r solves w(sig_end(r)) = r
-    # (fixed point from the trial weight), the ec/et split uses the END
-    # weight, dt/dc match their tables at the new inelastic strains and the
-    # stress equals (1-D) * sig_end.
+@pytest.mark.parametrize("strain, tension_flows", [
+    ([-0.0015, 0.0003, 0.0, 0.0012, 0.0, 0.0], False),     # all principal stresses end compressive
+    ([-0.0005, 0.0003, 0.0, 0.0025, 0.0, 0.0], True)])     # shear dominated: both histories grow
+def test_concrete_damage_independent_criteria(strain, tension_flows):
+    # Single mixed shear/compression step from the virgin state. The returned state must satisfy,
+    # on full tensors: damage tables at the new strains, elastic law for S/(1-D), flow rule,
+    # hardening (weight r) and the Lubliner yield surface.
     props, (comp, tens, dtt, dct) = _cdp_props()
     E_c, nu_c = 30000.0, 0.2
     mu_c = E_c / 2.0 / (1.0 + nu_c)
     K_c = E_c / 3.0 / (1.0 - 2.0 * nu_c)
-    Ev = np.array([-0.0015, 0.0003, 0.0, 0.0012, 0.0, 0.0])
+    Ev = np.array(strain)
     S, _, sdv, err = M.material_dispatch_3d(
         M.MAT_CONCRETE_DP, props, np.zeros(10), Ev, I3.copy(), 1.0, 1.0)
     assert err == 0
-    e_tr = Ev
-    tr = e_tr[0] + e_tr[1] + e_tr[2]
-    dev = e_tr.copy()
-    dev[0] -= tr / 3.0
-    dev[1] -= tr / 3.0
-    dev[2] -= tr / 3.0
-    s_tr = np.array([2 * mu_c * dev[0], 2 * mu_c * dev[1], 2 * mu_c * dev[2],
-                     mu_c * dev[3], mu_c * dev[4], mu_c * dev[5]])
-    h_tr = K_c * tr
-    A = np.array([[s_tr[0] + h_tr, s_tr[3], s_tr[5]],
-                  [s_tr[3], s_tr[1] + h_tr, s_tr[4]],
-                  [s_tr[5], s_tr[4], s_tr[2] + h_tr]])
-    lam = np.linalg.eigvalsh(A)
-    l_dev = np.linalg.eigvalsh(np.array([[s_tr[0], s_tr[3], s_tr[5]],
-                                         [s_tr[3], s_tr[1], s_tr[4]],
-                                         [s_tr[5], s_tr[4], s_tr[2]]]))
-    q_tr = np.sqrt(1.5 * (s_tr[0] ** 2 + s_tr[1] ** 2 + s_tr[2] ** 2
-                          + 2.0 * (s_tr[3] ** 2 + s_tr[4] ** 2 + s_tr[5] ** 2)))
-    sigc0, Hc = _table_lookup(comp, 0.0)
-    sigt0, Ht = _table_lookup(tens, 0.0)
-    tb = np.tan(np.radians(20.0))
+    table = lambda tab, x: np.interp(x, *np.array(tab).T)
+    kc, kt = float(sdv[6]), float(sdv[7])
+    assert kc > 0.0 and (kt > 0.0) == tension_flows
+    assert float(sdv[8]) == pytest.approx(table(dtt, kt), rel=1e-9)
+    assert float(sdv[9]) == pytest.approx(table(dct, kc), rel=1e-9)
+    # default recovery factors (w_t = 0, w_c = 1): 1-d = (1-dc)(1-r dt), r = tensile weight of the
+    # principal stresses (the nominal ones give the same r as the effective ones)
+    lam_s = np.linalg.eigvalsh(np.array([[S[0], S[3], S[5]], [S[3], S[1], S[4]], [S[5], S[4], S[2]]]))
+    rw = np.clip(lam_s, 0.0, None).sum() / np.abs(lam_s).sum()
+    D = 1.0 - (1.0 - float(sdv[9])) * (1.0 - rw * float(sdv[8]))
+    ten = lambda v, f: np.array([[v[0], f * v[3], f * v[5]], [f * v[3], v[1], f * v[4]],
+                                 [f * v[5], f * v[4], v[2]]])
+    sig = ten(S / (1.0 - D), 1.0)
+    ep, el = ten(sdv[:6], 0.5), ten(Ev - sdv[:6], 0.5)
+    np.testing.assert_allclose(sig, K_c * np.trace(el) * I3 + 2.0 * mu_c * (el - np.trace(el) / 3.0 * I3),
+                               rtol=1e-9, atol=1e-9)
+    h = np.trace(sig) / 3.0
+    s = sig - h * I3
+    q = np.sqrt(1.5 * (s * s).sum())
+    lam = np.linalg.eigvalsh(sig)
     tp = np.tan(np.radians(15.0))
-
-    def back(r):
-        sigy = (1 - r) * sigc0 + r * sigt0
-        f = q_tr + h_tr * tb - sigy
-        Heff = (1 - r) ** 2 * Hc + r ** 2 * Ht
-        dl = f / (3.0 * mu_c + K_c * tb * tp + Heff)
-        e = np.array([l_dev[i] * (1 - 3.0 * mu_c * dl / q_tr) + h_tr
-                      - K_c * tp * dl for i in range(3)])
-        return dl, e
-
-    def w3(e):
-        den = np.abs(e).sum()
-        return e[e > 0].sum() / den if den > 0 else 0.5
-
-    r = w3(l_dev + h_tr)
-    for _ in range(200):
-        dl, e = back(r)
-        rn = w3(e)
-        if abs(rn - r) < 1e-13:
-            break
-        r = rn
-    dl, e = back(r)
-    ec, et = float(sdv[6]), float(sdv[7])
-    assert ec == pytest.approx((1 - r) * dl, rel=1e-9)
-    assert et == pytest.approx(r * dl, rel=1e-9)
-    dt, _ = _table_lookup(dtt, et)
-    dc, _ = _table_lookup(dct, ec)
-    assert float(sdv[8]) == pytest.approx(min(max(dt, 0.0), 0.999), rel=1e-9)
-    assert float(sdv[9]) == pytest.approx(min(max(dc, 0.0), 0.999), rel=1e-9)
-    D = 1.0 - (1.0 - float(sdv[8])) * (1.0 - float(sdv[9]))
-    S_eff = np.array([e[0], e[1], e[2], 0.0, 0.0, 0.0])
-    # e holds the END principal stresses; map back to the trial frame via
-    # the trial eigenvectors (flow keeps the trial principal axes).
-    _, evec = np.linalg.eigh(A)
-    T = np.zeros((3, 3))
-    for i in range(3):
-        T[i, i] = e[i]
-    Full = evec @ T @ evec.T
-    S_eff = np.array([Full[0, 0], Full[1, 1], Full[2, 2],
-                      Full[0, 1], Full[1, 2], Full[2, 0]])
-    np.testing.assert_allclose(S, (1.0 - D) * S_eff, rtol=1e-9, atol=1e-9)
+    R = np.hypot(0.1 * tens[0][1] * tp, q)
+    dl = np.trace(ep) / tp
+    np.testing.assert_allclose(ep, dl * (1.5 * s / R + tp / 3.0 * I3), rtol=1e-9, atol=1e-12)
+    r = np.clip(lam, 0, None).sum() / np.abs(lam).sum()
+    de = np.linalg.eigvalsh(ep)
+    assert kt == pytest.approx(r * max(de[-1], 0.0), rel=1e-9)
+    assert kc == pytest.approx((1.0 - r) * max(-de[0], 0.0), rel=1e-9)
+    alpha, gam = 0.16 / 1.32, 3.0
+    sc = table(comp, kc) / (1.0 - table(dct, kc))           # effective cohesion, sig/(1-d)
+    st = table(tens, kt) / (1.0 - table(dtt, kt))
+    beta = sc / st * (1.0 - alpha) - (1.0 + alpha)
+    F = (q + 3.0 * alpha * h + beta * max(lam[-1], 0.0) - gam * max(-lam[-1], 0.0)) / (1.0 - alpha) - sc
+    assert abs(F) < 1e-8 * sc
 
 
 # --- MAT_HYPER_VISCOELASTIC tangent acceptance (task3 addendum, ported from

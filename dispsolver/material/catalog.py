@@ -249,6 +249,38 @@ def moduli_factor(extra: dict, prony) -> float:
     return 1.0 / (1.0 - g_sum)
 
 
+def cdp_plastic_tables(E0: float, tables: dict) -> dict:
+    """Abaqus concrete damaged plasticity tables -> the (plastic strain, value) tables the kernel reads.
+
+    Input as the *CONCRETE ... keywords give it: compression (inelastic strain, stress), tension
+    (cracking strain, stress), dc_table / dt_table (same strains, damage); stresses are nominal.
+    Materials Guide, Concrete damaged plasticity: eps_pl = eps_in - d/(1-d) * sig/E0, an error if
+    negative or decreasing. Stress and damage are taken at the union of both tables' strains (linear
+    in the given strain, constant outside it), so every given point is met exactly; the kernel then
+    interpolates linearly in eps_pl.
+    """
+    out = {}
+    for hard_key, dam_key in (("compression", "dc_table"), ("tension", "dt_table")):
+        hard = np.array(tables.get(hard_key, [(0.0, 0.0)]), dtype=np.float64)
+        dam = np.array(tables.get(dam_key, [(0.0, 0.0)]), dtype=np.float64)
+        for key, tab in ((hard_key, hard), (dam_key, dam)):
+            if np.any(np.diff(tab[:, 0]) <= 0.0):
+                raise ValueError(f"ConcreteDP {key}: strains must be given in increasing order")
+        if np.any(dam[:, 1] < 0.0) or np.any(dam[:, 1] >= 1.0):
+            raise ValueError(f"ConcreteDP {dam_key}: damage must be >= 0 and < 1")
+        eps = np.union1d(hard[:, 0], dam[:, 0])
+        sig = np.interp(eps, hard[:, 0], hard[:, 1])
+        d = np.interp(eps, dam[:, 0], dam[:, 1])
+        pl = eps - d / (1.0 - d) * sig / E0
+        if np.any(pl < -1e-12) or np.any(np.diff(pl) < -1e-12):
+            raise ValueError(f"ConcreteDP {dam_key}: plastic strain eps - d/(1-d)*sig/E0 is negative or "
+                             "decreasing (damage too large for these strains and stresses)")
+        pl = np.maximum(pl, 0.0)
+        out[hard_key] = list(zip(pl.tolist(), sig.tolist()))
+        out[dam_key] = list(zip(pl.tolist(), d.tolist()))
+    return out
+
+
 def pack_props(material: Any, dim: int = 3) -> np.ndarray:
     """Pack constitutive parameters of `material` into a 64-element float64 vector.
 
@@ -491,15 +523,17 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
             tabs, beta_cd, psi_cd = cd, cd["beta"], cd["psi"]
         else:
             tabs, beta_cd, psi_cd = extra.get("cdp_tables", {}), extra.get("beta", 20.0), extra.get("psi", 15.0)
+        tabs = cdp_plastic_tables(E_val, tabs)
         flat = [E_val, nu_val, float(beta_cd), float(psi_cd)]
         for key in ("compression", "tension", "dt_table", "dc_table"):
-            rows = list(tabs.get(key, [(0.0, 0.0)]))[:6]
-            flat.append(float(len(rows)))
-            for (a, b) in rows:
+            flat.append(float(len(tabs[key])))
+            for (a, b) in tabs[key]:
                 flat.append(float(a))
                 flat.append(float(b))
-        n = min(len(flat), 64)
-        props[:n] = flat[:n]
+        if len(flat) > 64:
+            raise ValueError("ConcreteDP: too many distinct strain points for the 64-slot property vector; "
+                             "give damage at the same strains as hardening / tension stiffening")
+        props[:len(flat)] = flat
         return props
 
     if mid == MAT_VISCOELASTIC_PRONY:

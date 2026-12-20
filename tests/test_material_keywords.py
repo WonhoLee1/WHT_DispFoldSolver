@@ -827,11 +827,26 @@ def test_cdp_packs_every_slot_from_the_deck():
     assert mid == MAT_CONCRETE_DP
     # [E, nu, beta, psi, nc, (ec, sig)*nc, nt, (et, sig)*nt, ndt, (et, dt)*ndt, ndc, (ec, dc)*ndc]
     assert list(p[:4]) == [30000., 0.2, 20.0, 36.0]        # psi from the deck, beta = the documented backbone 20 deg
-    assert list(p[4:11]) == [3, 0., 15., 0.001, 30., 0.004, 20.]
-    assert list(p[11:16]) == [2, 0., 3., 0.001, 0.3]
-    assert list(p[16:21]) == [2, 0., 0., 0.001, 0.9]
-    assert list(p[21:26]) == [2, 0., 0., 0.004, 0.5]
-    assert p[26] == 0.0
+    # plastic strain = eps_in - d/(1-d) sig/E (dc at eps_in 0.001 is 0.125, interpolated)
+    c1 = 0.001 - 0.125 / 0.875 * 30. / 30000.
+    c2 = 0.004 - 0.5 / 0.5 * 20. / 30000.
+    t1 = 0.001 - 0.9 / 0.1 * 0.3 / 30000.
+    np.testing.assert_allclose(p[4:11], [3, 0., 15., c1, 30., c2, 20.], rtol=1e-12)
+    np.testing.assert_allclose(p[11:16], [2, 0., 3., t1, 0.3], rtol=1e-12)
+    np.testing.assert_allclose(p[16:21], [2, 0., 0., t1, 0.9], rtol=1e-12)
+    np.testing.assert_allclose(p[21:28], [3, 0., 0., c1, 0.125, c2, 0.5], rtol=1e-12)
+    assert p[28] == 0.0
+
+
+def test_cdp_recovery_factors_accept_only_the_abaqus_defaults():
+    def deck(head, option):
+        return _CDP_DECK.replace(f"*CONCRETE {head} DAMAGE\n", f"*CONCRETE {head} DAMAGE, {option}\n")
+    for head, option in (("TENSION", "COMPRESSION RECOVERY=1.0"), ("COMPRESSION", "TENSION RECOVERY=0.0")):
+        _, m, _ = _errors(deck(head, option))
+        assert not m.materials["C"].extra_params.get("refused_definitions")
+    for head, option in (("TENSION", "COMPRESSION RECOVERY=0.5"), ("COMPRESSION", "TENSION RECOVERY=0.3")):
+        _, m, _ = _errors(deck(head, option))
+        assert any(option in r for r in m.materials["C"].extra_params["refused_definitions"])
 
 
 def test_cdp_applier_refusals_are_recorded_on_the_material():
@@ -840,6 +855,9 @@ def test_cdp_applier_refusals_are_recorded_on_the_material():
     deck = _CDP_DECK.replace("15., 0.\n30., 0.001\n20., 0.004\n", pts)
     reader, m, bad = _errors(deck)
     assert any("table rejected" in r for r in m.materials["C"].extra_params["refused_definitions"])
+    # damage too large for the strains: eps_in - d/(1-d) sig/E is negative (Abaqus input error)
+    _, m, bad = _errors(_CDP_DECK.replace("0.9, 0.001\n", "0.999, 0.001\n"))
+    assert any("negative or decreasing" in r for r in m.materials["C"].extra_params["refused_definitions"])
     # compression hardening without tension stiffening
     deck = ("*MATERIAL, NAME=C\n*ELASTIC\n30000., 0.2\n*CONCRETE DAMAGED PLASTICITY\n36.\n"
             "*CONCRETE COMPRESSION HARDENING\n15., 0.\n")

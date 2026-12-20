@@ -286,12 +286,17 @@ class Material:
     def ConcreteDP(self, beta: float = 20.0, psi: float = 15.0,
                    compression: Any = None, tension: Any = None,
                    dt_table: Any = None, dc_table: Any = None) -> None:
-        """Concrete damaged plasticity (DP backbone + tables).
+        """Concrete damaged plasticity (Lubliner/Lee-Fenves yield + tables).
 
-        compression: ((ec, sig), ...) hardening, tension: ((et, sig), ...)
-        softening, dt_table: ((et, dt), ...), dc_table: ((ec, dc), ...).
-        Each table 1..6 points. Lubliner Lode surface and cyclic recovery
-        are not included (documented extensions).
+        The tables are the Abaqus ones, as (strain, value): compression
+        ((ec_in, sig), ...), tension ((et_ck, sig), ...), dc_table ((ec_in, dc), ...),
+        dt_table ((et_ck, dt), ...). sig is the nominal (damaged) stress; the strains
+        are inelastic / cracking strains, converted to plastic strain when the solver
+        packs the material (material.catalog.cdp_plastic_tables). Each table 1..6
+        points. Yield surface and flow use the Abaqus defaults fb0/fc0 = 1.16,
+        Kc = 2/3, eccentricity 0.1; ``beta`` is kept for the property layout and not
+        used. Stiffness recovery takes the Abaqus default factors only (w_c = 1,
+        w_t = 0): 1-d = (1-dc)(1-r dt).
         """
         def _rows(tab, name):
             if tab is None:

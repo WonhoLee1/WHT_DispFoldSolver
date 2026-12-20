@@ -602,6 +602,14 @@ def test_cdp_shear_vs_rot45_biaxial():
     assert back[1, 0] == pytest.approx(Ss[3], rel=1e-7)
 
 
+def _cdp_damage(S, sdv):
+    # default recovery factors (w_t = 0, w_c = 1): 1-d = (1-dc)(1-r dt), r = tensile weight of the
+    # principal stresses of this state
+    lam = np.linalg.eigvalsh(np.array([[S[0], S[3], S[5]], [S[3], S[1], S[4]], [S[5], S[4], S[2]]]))
+    rw = np.clip(lam, 0.0, None).sum() / np.abs(lam).sum()
+    return float(1.0 - (1.0 - sdv[9]) * (1.0 - rw * sdv[8]))
+
+
 def test_cdp_unload_frozen_and_degraded_slope():
     props = _props_cdp()
     sdv = np.zeros(10, dtype=np.float64)
@@ -613,39 +621,41 @@ def test_cdp_unload_frozen_and_degraded_slope():
             MAT_CONCRETE_DP, props, sdv.copy(), ev, np.eye(3), 1.0, 0.2)
         assert err == 0
     fwd = float(S[3])
-    D = 1.0 - (1.0 - float(sdv[8])) * (1.0 - float(sdv[9]))
+    D = _cdp_damage(S, sdv)
     assert D > 0.0
     mu_cdp = E_CDP / (2.0 * (1.0 + NU_CDP))
     Su, _, sdv_u, _ = material_dispatch_3d(
         MAT_CONCRETE_DP, props, sdv.copy(),
         np.array([0.0, 0.0, 0.0, GAMMA_CDP - 0.0002, 0.0, 0.0]),
         np.eye(3), 1.0, 1.0)
+    # the effective shear stress unloads elastically; the damage follows the r of each state
     assert float(Su[3]) == pytest.approx(
-        fwd - (1.0 - D) * 0.0002 * mu_cdp, rel=1e-6)
+        (1.0 - _cdp_damage(Su, sdv_u)) * (fwd / (1.0 - D) - 0.0002 * mu_cdp), rel=1e-6)
     for i in range(10):
         assert float(sdv_u[i]) == pytest.approx(float(sdv[i]), rel=1e-12)
 
 
 def test_cdp_flow_direction_engineering_convention():
-    # Deviatoric shear history is 2x the tensor flow; the volumetric trace
-    # is exactly dlam * tan(psi) with no doubling.
+    # Pure shear. Flow rule d(ep) = dlam (1.5 s/R + tan(psi)/3 I), R = sqrt((0.1 sigt0 tan(psi))^2 + q^2):
+    # the engineering shear history is 2x the tensor flow; the trace is exactly dlam tan(psi).
     props = _props_cdp()
     S, _, sdv, err = material_dispatch_3d(
         MAT_CONCRETE_DP, props, np.zeros(10),
         np.array([0.0, 0.0, 0.0, GAMMA_CDP, 0.0, 0.0]), np.eye(3), 1.0, 1.0)
     assert err == 0
-    mu_cdp = E_CDP / (2.0 * (1.0 + NU_CDP))
-    q_tr = math.sqrt(3.0) * mu_cdp * GAMMA_CDP
-    n3 = mu_cdp * GAMMA_CDP / (q_tr / math.sqrt(1.5))
-    d_et = float(sdv[7])
-    d_ec = float(sdv[6])
-    dlam = d_et + d_ec
-    assert dlam > 0.0
-    assert float(sdv[3]) == pytest.approx(
-        2.0 * dlam * math.sqrt(1.5) * n3, rel=1e-6)
+    D = _cdp_damage(S, sdv)
+    tau = float(S[3]) / (1.0 - D)                        # effective stress
+    h = float(S[0] + S[1] + S[2]) / 3.0 / (1.0 - D)
     tanpsi = math.tan(math.radians(15.0))
-    assert float(sdv[0] + sdv[1] + sdv[2]) == pytest.approx(
-        dlam * tanpsi, rel=1e-6)
+    R = math.hypot(0.1 * TENS_CDP[0][1] * tanpsi, math.sqrt(3.0) * tau)
+    tr_p = float(sdv[0] + sdv[1] + sdv[2])
+    dlam = tr_p / tanpsi
+    assert dlam > 0.0
+    assert float(sdv[3]) == pytest.approx(2.0 * dlam * 1.5 * tau / R, rel=1e-6)
+    mu_cdp = E_CDP / (2.0 * (1.0 + NU_CDP))
+    K_cdp = E_CDP / (3.0 * (1.0 - 2.0 * NU_CDP))
+    assert tau == pytest.approx(mu_cdp * (GAMMA_CDP - float(sdv[3])), rel=1e-9)
+    assert h == pytest.approx(-K_cdp * tr_p, rel=1e-9)
 
 
 def test_cdp_tangent_matches_finite_difference():

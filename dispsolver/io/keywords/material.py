@@ -935,6 +935,10 @@ def _finalize_cdp(reader, mat) -> None:
         mat.ConcreteDP(beta=cp["beta"], psi=cp["psi"], compression=ep["cdp_compression"],
                        tension=ep["cdp_tension"], dt_table=ep.get("cdp_dt", _NO_DAMAGE),
                        dc_table=ep.get("cdp_dc", _NO_DAMAGE))
+        elastic = getattr(mat, "elastic", None)
+        if elastic is not None:
+            from dispsolver.material.catalog import cdp_plastic_tables
+            cdp_plastic_tables(float(elastic[0]), ep["concrete_dp"])   # Abaqus input errors, at read time
     except ValueError as e:
         reader.refuse_definition(mat, f"CONCRETE_DAMAGED_PLASTICITY table rejected ({e})", loc)
         reader.unsupported_keyword(f"CONCRETE_DAMAGED_PLASTICITY table rejected ({e})")
@@ -1004,19 +1008,19 @@ class ConcreteDamagedPlasticity(Keyword):
         if len(rows) > 1:
             raise Unsupported("*CONCRETE DAMAGED PLASTICITY: several data lines (temperature dependence) not represented")
         v = _cells(rows[0], 6) if rows else [None] * 6        # an all-blank line has no cells: psi == 0
-        # items 2-5: eccentricity, fb0/fc0, Kc, viscosity -- the material is a Drucker-Prager
-        # backbone that does not use them; only the Guide defaults (blank, 0.0 or the default
-        # value itself) can be accepted
+        # items 2-5: eccentricity, fb0/fc0, Kc, viscosity -- the material law uses the Guide
+        # defaults only; blank, 0.0 or the default value itself can be accepted
         for i, nm, dflt in ((1, "eccentricity", 0.1), (2, "fb0/fc0", 1.16), (3, "Kc", 2.0 / 3.0), (4, "viscosity", 0.0)):
             if v[i] not in (None, 0.0) and abs(v[i] - dflt) > 1e-3:
                 raise Unsupported(f"*CONCRETE DAMAGED PLASTICITY: {nm}={v[i]} is not represented "
-                                  f"(Drucker-Prager backbone)")
+                                  f"(only the default is)")
         if v[5] is not None:
             raise Unsupported("*CONCRETE DAMAGED PLASTICITY: temperature-dependent data is not represented")
         yield Note("gap", "cdp-backbone-approximation",
-                   "*CONCRETE DAMAGED PLASTICITY runs on a Drucker-Prager backbone (friction angle fixed at 20 deg, "
-                   "no Lubliner/Kc yield surface, no cyclic stiffness recovery); the Abaqus defaults of eccentricity, "
-                   "fb0/fc0, Kc and viscosity are not applied", loc=ctx.loc)
+                   "*CONCRETE DAMAGED PLASTICITY: Lubliner/Lee-Fenves yield and stiffness recovery with the "
+                   "default eccentricity, fb0/fc0, Kc and recovery factors (w_c=1, w_t=0); other values are "
+                   "not represented",
+                   loc=ctx.loc)
         yield ConcreteDPRecord(psi=_z(v[0]), beta=20.0, loc=ctx.loc)
 
 
@@ -1095,11 +1099,14 @@ class ConcreteCompressionDamage(Keyword):
 
     class Params(Schema):
         dependencies: int = Param(0, unsupported="CDP COMPRESSION DAMAGE DEPENDENCIES not supported")
-        tension_recovery: Optional[float] = Param(None, unsupported="TENSION RECOVERY not supported")
+        tension_recovery: float = 0.0
 
     Row = FloatRow
 
     def to_records(self, p, rows, ctx) -> Iterable[Record]:
+        if p.tension_recovery != 0.0:
+            raise Unsupported(f"*CONCRETE COMPRESSION DAMAGE: TENSION RECOVERY={p.tension_recovery} is not "
+                              "represented (only the default 0.0 is)")
         yield CDPCompressionDamageRecord(table=_cdp_pairs("CONCRETE COMPRESSION DAMAGE", rows,
                                                           ("damage dc", "inelastic strain")), loc=ctx.loc)
 
@@ -1125,11 +1132,14 @@ class ConcreteTensionDamage(Keyword):
     class Params(Schema):
         type: Literal["STRAIN", "DISPLACEMENT"] = Param("STRAIN", supported=("STRAIN",))
         dependencies: int = Param(0, unsupported="CDP TENSION DAMAGE DEPENDENCIES not supported")
-        compression_recovery: Optional[float] = Param(None, unsupported="COMPRESSION RECOVERY not supported")
+        compression_recovery: float = 1.0
 
     Row = FloatRow
 
     def to_records(self, p, rows, ctx) -> Iterable[Record]:
+        if p.compression_recovery != 1.0:
+            raise Unsupported(f"*CONCRETE TENSION DAMAGE: COMPRESSION RECOVERY={p.compression_recovery} is not "
+                              "represented (only the default 1.0 is)")
         yield CDPTensionDamageRecord(type=p.type, table=_cdp_pairs("CONCRETE TENSION DAMAGE", rows,
                                                                    ("damage dt", "cracking strain")), loc=ctx.loc)
 

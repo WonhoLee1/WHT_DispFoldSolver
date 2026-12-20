@@ -174,7 +174,7 @@ def test_p4_multistage_spec_and_deck_generation():
 
 
 def test_p4_multistage_execution_smoke():
-    """Verify that multi-stage Fold -> Hold -> Unfold cycle executes end-to-end."""
+    """Smoke test of the first increments of a Fold -> Hold -> Unfold cycle (max_steps=4)."""
     with tempfile.TemporaryDirectory() as tmpdir:
         # Pre-configure multi-stage on case
         config = DisplayStackConfig(preset="compact_4", dim="2D")
@@ -212,7 +212,9 @@ def test_p4_multistage_execution_smoke():
 
         assert summary["dim"] == "2D"
         assert summary["preset"] == "compact_4"
-        assert summary["num_steps"] == 4
+        # max_steps counts attempts, num_steps the converged increments
+        assert summary["num_steps"] + summary["cutbacks"] == 4
+        assert summary["num_steps"] >= 1
         assert summary["num_stages"] == 3
         assert summary["wall_time_s"] > 0.0
 

@@ -1,9 +1,8 @@
-# Multi-segment CDP tables (task3 item 4): the march rewrite on a REAL
-# concrete deck — compression 4-row hardening + tension 4-row softening,
-# several rows, so the old fixed-start-slope return broke (yield error
-# 0.9-108 %, tension error_flag=1 for every n).  The kernel must now agree
-# with the reference prototype (a2_a7_repro/cdp_march.py, vendored below)
-# to <= 1e-10, stay on the yield surface, and re-evaluate unchanged.
+# Multi-segment CDP tables on a REAL concrete deck -- compression 4-row
+# hardening + tension 4-row softening, several rows.  An older return broke
+# here (yield error 0.9-108 %, tension error_flag=1 for every n).  Every
+# increment must satisfy the backward-Euler equations of Abaqus CDP, checked
+# on full tensors (no code shared with the kernel), and re-evaluate unchanged.
 #
 # Kink points are avoided in the drive increments (the kernel's central-
 # difference tangent averages the two slopes at a kink; the return map
@@ -17,8 +16,6 @@ import pytest
 
 import dispsolver.material3d.numba_materials as M
 
-# --- reference prototype (vendored from .omc/handoffs/a2_a7_repro/cdp_march.py) ---
-
 def _seg(t, x):
     """value, slope to the right of x, distance to the next row (constant beyond the last row)."""
     for (a, b), (c, d) in zip(t, t[1:]):
@@ -28,75 +25,10 @@ def _seg(t, x):
     return t[-1][1], 0.0, np.inf
 
 
-def _march(top, A, C, T, kc, kt, r, dl=0.0):
-    """smallest dl > 0 with top - A dl - (1-r) sc - r st = 0, marching from the given dl."""
-    for _ in range(len(C) + len(T) + 2):
-        sc, Hc, lc = _seg(C, kc + (1 - r) * dl)
-        st, Ht, lt = _seg(T, kt + r * dl)
-        g = top - A * dl - (1 - r) * sc - r * st
-        slope = A + (1 - r) ** 2 * Hc + r * r * Ht
-        step = min(lc / (1 - r) if r < 1 else np.inf, lt / r if r > 0 else np.inf)
-        if g <= 0:
-            return dl
-        if slope > 0 and g / slope <= step:
-            return dl + g / slope
-        if not np.isfinite(step):
-            return None
-        dl += step * (1 + 1e-15) + 1e-300
-    return None
-
-
 def _w(l):
     s = np.abs(l).sum()
     return (np.clip(l, 0, None).sum() / s) if s > 0 else 0.5
 
-
-def _proto_update(e, ep, kc, kt, p):
-    E, nu, tb, tp, C, T = p
-    G = E / 2 / (1 + nu)
-    K = E / 3 / (1 - 2 * nu)
-    I = np.eye(3)
-    el = e - ep
-    s = 2 * G * (el - np.trace(el) / 3 * I)
-    h = K * np.trace(el)
-    q = np.sqrt(1.5 * (s * s).sum())
-    l = np.linalg.eigvalsh(s)
-    r = _w(l + h)
-    if q + h * tb - (1 - r) * _seg(C, kc)[0] - r * _seg(T, kt)[0] <= 1e-12 * (q + abs(h) + 1):
-        return s + h * I, ep, kc, kt, "elastic"
-    A = 3 * G + K * tb * tp
-    a, b = 0.0, 1.0
-
-    def R(r):
-        dl = _march(q + h * tb, A, C, T, kc, kt, r)
-        return (dl, _w(l * (1 - 3 * G * dl / q) + h - K * tp * dl) - r) \
-            if dl is not None and 3 * G * dl < q else (None, None)
-
-    for _ in range(80):
-        dl, y = R(r)
-        if dl is None:
-            break
-        if abs(y) < 1e-13:
-            return (s * (1 - 3 * G * dl / q) + (h - K * tp * dl) * I,
-                    ep + dl * (1.5 * s / q + tp / 3 * I), kc + (1 - r) * dl, kt + r * dl, "cone")
-        if y > 0:
-            a = r
-        else:
-            b = r
-        d = 1e-7 if r < 0.5 else -1e-7
-        y2 = R(r + d)[1]
-        n = r - y * d / (y2 - y) if y2 is not None and y2 != y else 0.5 * (a + b)
-        r = n if a < n < b else 0.5 * (a + b)
-    else:
-        return None, ep, kc, kt, "no weight"
-    d0 = q / (3 * G)
-    if h * tb - K * tb * tp * d0 - _seg(T, kt + d0)[0] < -1e-9 * (q + abs(h)):
-        return None, ep, kc, kt, "no apex"
-    dl = _march(h * tb, K * tb * tp, C, T, kc, kt, 1.0, d0)
-    if dl is None:
-        return None, ep, kc, kt, "no apex"
-    hn = h - K * tp * dl
-    return hn * I, ep + (s / (2 * G)) + dl * tp / 3 * I, kc, kt + dl, "apex"
 
 # --- the real deck ---
 
@@ -144,45 +76,59 @@ CASES = (("shear", [0.0, 0.0, 0.0, 0.1, 0.0, 0.0]),
 NSTEPS = (1, 2, 5, 20, 100)
 
 
+# Abaqus defaults: fb0/fc0 = 1.16, Kc = 2/3, flow potential eccentricity 0.1
+ALPHA, GAMMA, ECC = 0.16 / 1.32, 3.0, 0.1
+
+
+def _return_residuals(S, sdv, sdv_old, e_voigt):
+    """Residuals of the backward-Euler equations (no damage in this deck: effective = nominal stress)."""
+    I = np.eye(3)
+    G, K = E / 2 / (1 + NU), E / 3 / (1 - 2 * NU)
+    sig = np.array([[S[0], S[3], S[5]], [S[3], S[1], S[4]], [S[5], S[4], S[2]]])
+    ep, dep = _tn(sdv[:6]), _tn(sdv[:6]) - _tn(sdv_old[:6])
+    el = _tn(e_voigt) - ep
+    elastic = sig - (K * np.trace(el) * I + 2 * G * (el - np.trace(el) / 3 * I))
+    h = np.trace(sig) / 3
+    s = sig - h * I
+    q = np.sqrt(1.5 * (s * s).sum())
+    lam = np.linalg.eigvalsh(sig)
+    r = _w(lam)
+    # flow: G = sqrt((ecc sigt0 tan psi)^2 + q^2) + h tan psi
+    dl = np.trace(dep) / TP
+    flow = dep - dl * (1.5 * s / np.hypot(ECC * TENS[0][1] * TP, q) + TP / 3 * I)
+    # hardening: the weight r enters here only
+    de = np.linalg.eigvalsh(dep)
+    hard = np.array([sdv[6] - sdv_old[6] - (1 - r) * max(-de[0], 0.0),
+                     sdv[7] - sdv_old[7] - r * max(de[-1], 0.0)])
+    # yield (Lubliner / Lee-Fenves)
+    sc, st = _seg(COMP, sdv[6])[0], _seg(TENS, sdv[7])[0]
+    beta = sc / st * (1 - ALPHA) - (1 + ALPHA)
+    F = (q + 3 * ALPHA * h + beta * max(lam[-1], 0.0) - GAMMA * max(-lam[-1], 0.0)) / (1 - ALPHA) - sc
+    return elastic, flow, hard, F, dl, sc
+
+
 @pytest.mark.parametrize("nm, d", CASES)
 @pytest.mark.parametrize("n", NSTEPS)
-def test_multisegment_tables_match_prototype(nm, d, n):
+def test_multisegment_tables_satisfy_the_return_equations(nm, d, n):
     p = _props()
     dt = _tn(np.array(d))
-    ep = np.zeros((3, 3))
-    kc = kt = 0.0
     sdv = np.zeros(10)
+    flowed = 0.0
     for k in range(1, n + 1):
-        e = dt * k / n
-        sig_p, ep_p, kc_p, kt_p, f_p = _proto_update(e, ep, kc, kt, _PROTO)
-        assert sig_p is not None, f"{nm} n={n} k={k}: prototype failed ({f_p})"
-        S, sdv, err = _kern(p, sdv, _voigt(e))
+        e_v = _voigt(dt * k / n)
+        S, sdv_new, err = _kern(p, sdv, e_v)
         assert err == 0, f"{nm} n={n} k={k}: kernel error_flag={err}"
-        S_t = np.array([[S[0], S[3], S[5]], [S[3], S[1], S[4]], [S[5], S[4], S[2]]])
-        assert np.abs(S_t - sig_p).max() <= 1e-10
-        assert abs(sdv[6] - kc_p) <= 1e-10, "compression history kc"
-        assert abs(sdv[7] - kt_p) <= 1e-10, "tension history kt"
-        ep, kc, kt = ep_p, kc_p, kt_p
-
-
-@pytest.mark.parametrize("nm, d", CASES)
-@pytest.mark.parametrize("n", NSTEPS)
-def test_multisegment_tables_stay_on_yield_surface(nm, d, n):
-    """End state: the consistency residual q + h*tb - (1-r) sc(kc) - r st(kt)
-    vanishes (r = tension weight of the returned stress)."""
-    p = _props()
-    dt = _tn(np.array(d))
-    sdv = np.zeros(10)
-    for k in range(1, n + 1):
-        S, sdv, err = _kern(p, sdv, _voigt(dt * k / n))
-        assert err == 0
-    s_t = np.array([[S[0], S[3], S[5]], [S[3], S[1], S[4]], [S[5], S[4], S[2]]])
-    h = np.trace(s_t) / 3.0
-    q = np.sqrt(1.5 * ((s_t - h * np.eye(3)) ** 2).sum())
-    r = _w(np.linalg.eigvalsh(s_t))
-    kc, kt = float(sdv[6]), float(sdv[7])
-    f = q + h * TB - (1 - r) * _seg(COMP, kc)[0] - r * _seg(TENS, kt)[0]
-    assert abs(f) <= 1e-9 * (q + abs(h) + 1.0)
+        elastic, flow, hard, F, dl, sc = _return_residuals(S, sdv_new, sdv, e_v)
+        assert np.abs(elastic).max() <= 1e-9 * (np.abs(S).max() + 1.0), "elastic law"
+        assert dl >= -1e-12, "plastic multiplier"
+        assert np.abs(flow).max() <= 1e-10, "flow rule"
+        assert np.abs(hard).max() <= 1e-10, "hardening"
+        assert F <= 1e-8 * sc, "outside the yield surface"
+        if dl > 1e-10:
+            assert abs(F) <= 1e-8 * sc, "plastic state off the yield surface"
+        flowed += max(dl, 0.0)
+        sdv = sdv_new
+    assert flowed > 0.0
 
 
 @pytest.mark.parametrize("nm, d", CASES)

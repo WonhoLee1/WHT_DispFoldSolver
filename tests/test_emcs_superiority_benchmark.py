@@ -16,6 +16,7 @@ import pytest
 import numpy as np
 
 from dispsolver.mesh3d.mesh3d import Mesh3D
+from dispsolver.solver.implicit_dynamics import lumped_mass
 from dispsolver.solver3d.dynamic3d import DynamicSolver3D
 
 
@@ -92,6 +93,9 @@ def test_emcs_vs_implicit_spinning_beam_benchmark():
             solver.v[3 * idx + 1] = w_z * r_x
             solver.v[3 * idx + 2] = 0.0
 
+        # initial energy of the lumped-mass integrators (their own mass matrix)
+        e0_lumped = 0.5 * float(lumped_mass(solver, 3) @ (solver.v ** 2))
+
         e_tot_history = []
         wall_start = time.time()
         cutbacks = 0
@@ -116,6 +120,7 @@ def test_emcs_vs_implicit_spinning_beam_benchmark():
             "avg_iters": total_iters / n_steps,
             "cutbacks": cutbacks,
             "e_init": e_init,
+            "e0_lumped": e0_lumped,
             "e_final": e_final,
             "e_drift_rel": e_drift_rel,
         }
@@ -125,14 +130,19 @@ def test_emcs_vs_implicit_spinning_beam_benchmark():
     hht_res = results["moderate-3"]
     newmark_res = results["transient"]
 
+    # 0. every increment of every integrator converged
+    for name, res in results.items():
+        assert res["cutbacks"] == 0, f"{name}: {res['cutbacks']} unconverged increments"
+
     # 1. EMCS must conserve total energy without artificial dissipation (drift < 1e-4)
     assert emcs_res["e_drift_rel"] < 1e-4, f"EMCS energy drift too high: {emcs_res['e_drift_rel']}"
 
-    # 2. HHT-alpha must exhibit artificial energy decay (dissipation)
-    assert hht_res["e_final"] < emcs_res["e_final"], "HHT-alpha should artificially dissipate energy relative to EMCS"
-
-    # 3. EMCS zero cutbacks
-    assert emcs_res["cutbacks"] == 0, "EMCS must converge with 0 cutbacks"
+    # 2. HHT-alpha dissipates a little, the trapezoidal rule stays near the initial energy
+    #    (each against its own initial energy: HHT/Newmark use the lumped mass, EMCS does not)
+    d_hht = (hht_res["e_final"] - hht_res["e0_lumped"]) / hht_res["e0_lumped"]
+    assert -0.02 <= d_hht <= 0.0, f"HHT energy change {d_hht:+.3e}"
+    d_new = (newmark_res["e_final"] - newmark_res["e0_lumped"]) / newmark_res["e0_lumped"]
+    assert abs(d_new) < 0.05, f"Newmark energy change {d_new:+.3e}"
 
 
 def test_emcs_large_deflection_free_vibration_benchmark():

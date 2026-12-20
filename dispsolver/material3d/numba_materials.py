@@ -671,444 +671,195 @@ def _hyper_vol_split(S_base_v: np.ndarray, E_v: np.ndarray):
     return S_vol_v, S_dev_v
 
 
-@njit(fastmath=True, cache=True)
-def _cdp_w3(l0: float, l1: float, l2: float) -> float:
-    """Tension weight w = sum(pos)/sum(|.|) of three principal values."""
-    a_s = abs(l0) + abs(l1) + abs(l2)
-    if a_s <= 1e-300:
-        return 0.5
-    p_s = 0.0
-    if l0 > 0.0:
-        p_s += l0
-    if l1 > 0.0:
-        p_s += l1
-    if l2 > 0.0:
-        p_s += l2
-    return p_s / a_s
+# --- Concrete damaged plasticity (Abaqus Theory Guide, "Concrete damaged plasticity") ---
+# Yield (Lubliner, Lee-Fenves) in effective stress, h = mean stress (tension +):
+#   F = (q + 3 alpha h + beta <smax> - gamma <-smax>) / (1 - alpha) - sigc(kc) <= 0
+#   beta = sigc/sigt (1 - alpha) - (1 + alpha)
+# Flow: hyperbolic Drucker-Prager G = sqrt(A^2 + q^2) + h tan(psi), A = ecc sigt0 tan(psi).
+# Hardening: d kt = r max(deps_p), d kc = -(1 - r) min(deps_p), r = sum<s_i>/sum|s_i|.
+# r enters the hardening and the stiffness degradation (1-d) = (1-dc)(1 - r dt), NOT the yield
+# function: a yield strength mixed by r gave several stress solutions for one strain (no
+# convergence in softening). The degradation keeps the stress continuous: r jumps only where
+# the effective stress is zero (crack closure changes the slope there, not the stress).
+# fb0/fc0 = 1.16, Kc = 2/3, eccentricity 0.1 are the Abaqus defaults.
+_CDP_ALPHA = 0.16 / 1.32
+_CDP_GAMMA = 3.0
+_CDP_ECC = 0.1
 
 
 @njit(fastmath=True, cache=True)
-def _cdp_seg(props, b0: int, n: int, x: float):
-    """(table value at x, slope to the right of x, distance to the next row).
-
-    Tables are CONSTANT beyond their last row (slope 0, distance inf) --
-    Abaqus Keywords Guide. This replaces the old end-slope extrapolation.
-    """
-    for i in range(n - 1):
-        a0 = props[b0 + 2 * i]
-        v0 = props[b0 + 2 * i + 1]
-        a1 = props[b0 + 2 * (i + 1)]
-        v1 = props[b0 + 2 * (i + 1) + 1]
+def _cdp_table(props, b0: int, n: int, x: float) -> float:
+    """Piecewise-linear table, constant beyond both ends (Abaqus Keywords Guide)."""
+    if x <= props[b0]:
+        return props[b0 + 1]
+    for i in range(1, n):
+        a1 = props[b0 + 2 * i]
         if x < a1:
-            s = (v1 - v0) / max(a1 - a0, 1e-300)
-            return v0 + s * (x - a0), s, a1 - x
-    return props[b0 + 2 * (n - 1) + 1], 0.0, np.inf
+            a0 = props[b0 + 2 * i - 2]
+            v0 = props[b0 + 2 * i - 1]
+            return v0 + (props[b0 + 2 * i + 1] - v0) * (x - a0) / max(a1 - a0, 1e-300)
+    return props[b0 + 2 * n - 1]
 
 
 @njit(fastmath=True, cache=True)
-def _cdp_march(top: float, A: float, props, bC: int, nc: int, bT: int, nt: int,
-               kc: float, kt: float, r: float, dl0: float):
-    """Smallest dl > dl0 with top - A*dl - (1-r)*sc(kc+(1-r)*dl)
-    - r*st(kt+r*dl) = 0, marching over the table rows.
-
-    For a given weight r the consistency condition is PIECEWISE LINEAR in
-    dl, so it is solved exactly by marching; no iteration, at most
-    nc + nt segments. Returns (dl, ok).
-    """
-    dl = dl0
-    for _ in range(nc + nt + 2):
-        sc, Hc, lc = _cdp_seg(props, bC, nc, kc + (1.0 - r) * dl)
-        st_v, Ht, lt = _cdp_seg(props, bT, nt, kt + r * dl)
-        g = top - A * dl - (1.0 - r) * sc - r * st_v
-        slope = A + (1.0 - r) * (1.0 - r) * Hc + r * r * Ht
-        step = lc / (1.0 - r) if r < 1.0 else np.inf
-        s2 = lt / r if r > 0.0 else np.inf
-        if s2 < step:
-            step = s2
-        if g <= 0.0:
-            return dl, True
-        if slope > 0.0 and g / slope <= step:
-            return dl + g / slope, True
-        if not np.isfinite(step):
-            # only if A = 0 and the table end is never reached
-            return 0.0, False
-        dl += step * (1.0 + 1e-15) + 1e-300
-    return 0.0, False
-
-
-@njit(fastmath=True, cache=True)
-def _cdp_solve(q_trial: float, hydro_tr: float, tanb: float, tanpsi: float,
-               mu: float, K: float, l_dev, r_start: float,
-               ec_old: float, et_old: float,
-               props, b1: int, nc: int, b2: int, nt: int):
-    """Backward Euler with the hardening tables AND the tension weight at
-    the end of the increment (prototype: a2_a7_repro/cdp_march.py).
-
-    Outer: bracketed secant on R(r) = w(sig_end(r)) - r, started at the
-    trial weight. Inner: for a given r the consistency condition is
-    piecewise linear in dl -- solved exactly by _cdp_march. Tables are
-    CONSTANT beyond their last row.
-
-    Apex: the stress is h*I with h > 0, so r = 1 is always the consistent
-    solution: h_tr - K tp dl = st(kt + dl)/tb, the same march without the
-    3G term, STARTED from dl = q/(3G) -- the flow the cone return has
-    already spent when it reaches the tip (history continuity; skipping
-    it would cut the kt history: tension n=1 would give kt = 0).
-
-    Returns (d_lam, rw, hydro_new, status, err): status 0 = cone return,
-    1 = apex return; err = 1 -> the caller reports error_flag (no weight /
-    no apex).
-    """
-    A = 3.0 * mu + K * tanb * tanpsi
-    # ---- outer bracketed secant on r ----
-    a_b = 0.0
-    b_b = 1.0
-    r = r_start
-    for _it in range(80):
-        dl, ok = _cdp_march(q_trial + hydro_tr * tanb, A, props, b1, nc, b2, nt,
-                            ec_old, et_old, r, 0.0)
-        if not ok:
-            break
-        if 3.0 * mu * dl >= q_trial:
-            break  # cone return reaches the tip: apex
-        e0 = l_dev[0] * (1.0 - 3.0 * mu * dl / max(q_trial, 1e-12)) \
-            + hydro_tr - K * tanpsi * dl
-        e1 = l_dev[1] * (1.0 - 3.0 * mu * dl / max(q_trial, 1e-12)) \
-            + hydro_tr - K * tanpsi * dl
-        e2 = l_dev[2] * (1.0 - 3.0 * mu * dl / max(q_trial, 1e-12)) \
-            + hydro_tr - K * tanpsi * dl
-        y = _cdp_w3(e0, e1, e2) - r
-        if abs(y) < 1e-13:
-            hydro_new = hydro_tr - K * tanpsi * dl
-            return dl, r, hydro_new, 0, 0
-        if y > 0.0:
-            a_b = r
-        else:
-            b_b = r
-        d = 1e-7 if r < 0.5 else -1e-7
-        dl2, ok2 = _cdp_march(q_trial + hydro_tr * tanb, A, props, b1, nc, b2,
-                              nt, ec_old, et_old, r + d, 0.0)
-        if ok2 and 3.0 * mu * dl2 < q_trial:
-            e0 = l_dev[0] * (1.0 - 3.0 * mu * dl2 / max(q_trial, 1e-12)) \
-                + hydro_tr - K * tanpsi * dl2
-            e1 = l_dev[1] * (1.0 - 3.0 * mu * dl2 / max(q_trial, 1e-12)) \
-                + hydro_tr - K * tanpsi * dl2
-            e2 = l_dev[2] * (1.0 - 3.0 * mu * dl2 / max(q_trial, 1e-12)) \
-                + hydro_tr - K * tanpsi * dl2
-            y2 = _cdp_w3(e0, e1, e2) - (r + d)
-        else:
-            y2 = y  # invalid probe: fall back to bisection
-        if y2 != y:
-            rn = r - y * d / (y2 - y)
-        else:
-            rn = 0.5 * (a_b + b_b)
-        r = rn if a_b < rn < b_b else 0.5 * (a_b + b_b)
-    # ---- apex: r = 1 is always the consistent solution ----
-    d0 = q_trial / (3.0 * mu)
-    st0 = _cdp_seg(props, b2, nt, et_old + d0)[0]
-    if hydro_tr * tanb - K * tanb * tanpsi * d0 - st0 < -1e-9 * (q_trial + abs(hydro_tr)):
-        return 0.0, 0.0, 0.0, 0, 1  # no apex
-    dl, ok = _cdp_march(hydro_tr * tanb, K * tanb * tanpsi, props, b1, nc,
-                        b2, nt, ec_old, et_old, 1.0, d0)
-    if not ok:
-        return 0.0, 0.0, 0.0, 0, 1  # no apex
-    hydro_new = hydro_tr - K * tanpsi * dl
-    return dl, 1.0, hydro_new, 1, 0
-
+def _cdp_state(dl: float, q_tr: float, h_tr: float, pd0: float, pd1: float, pd2: float,
+               mu: float, K: float, tanpsi: float, A: float, kc_n: float, kt_n: float,
+               props, b1: int, nc: int, b2: int, nt: int, b3: int, ndt: int, b4: int, ndc: int):
+    """State for a plastic multiplier dl: (F, q, R, scale, h, kt, kc, dt, dc, r)."""
+    q = q_tr
+    if dl > 0.0 and q_tr > 0.0:
+        c = 3.0 * mu * dl
+        q = max(q_tr - c, 0.0)
+        if A > 0.0:
+            # q (1 + c / sqrt(A^2 + q^2)) = q_tr is increasing and concave in q:
+            # Newton from the left of the root converges monotonically
+            for _ in range(80):
+                R = np.sqrt(A * A + q * q)
+                dq = (q_tr - q - c * q / R) / (1.0 + c * A * A / (R * R * R))
+                q += dq
+                if dq <= 1e-16 * q_tr:
+                    break
+    R = np.sqrt(A * A + q * q)
+    scale = q / q_tr if q_tr > 0.0 else 0.0
+    h = h_tr - K * dl * tanpsi
+    s0 = pd0 * scale + h
+    s1 = pd1 * scale + h
+    s2 = pd2 * scale + h
+    total = abs(s0) + abs(s1) + abs(s2)
+    r = 0.5
+    if total > 1e-300:
+        r = (max(s0, 0.0) + max(s1, 0.0) + max(s2, 0.0)) / total
+    f = 1.5 * scale / R if R > 0.0 else 0.0
+    v = tanpsi / 3.0
+    e0 = dl * (f * pd0 + v)                     # plastic principal strain increments
+    e1 = dl * (f * pd1 + v)
+    e2 = dl * (f * pd2 + v)
+    kt = kt_n + r * max(e0, e1, e2, 0.0)
+    kc = kc_n + (1.0 - r) * max(-e0, -e1, -e2, 0.0)
+    dam_t = min(max(_cdp_table(props, b3, ndt, kt), 0.0), 0.999)
+    dam_c = min(max(_cdp_table(props, b4, ndc, kc), 0.0), 0.999)
+    sigt0 = props[b2 + 1]
+    # the tables hold nominal stress, the yield surface is written in effective stress sig/(1-d)
+    st = max(_cdp_table(props, b2, nt, kt), 1e-6 * sigt0, 1e-30) / (1.0 - dam_t)   # zero-strength table: no 0/0
+    sc = _cdp_table(props, b1, nc, kc) / (1.0 - dam_c)
+    beta = sc / st * (1.0 - _CDP_ALPHA) - (1.0 + _CDP_ALPHA)
+    smax = max(s0, s1, s2)
+    F = (q + 3.0 * _CDP_ALPHA * h + beta * max(smax, 0.0)
+         - _CDP_GAMMA * max(-smax, 0.0)) / (1.0 - _CDP_ALPHA) - sc
+    return F, q, R, scale, h, kt, kc, dam_t, dam_c, r
 
 
 @njit(fastmath=True, cache=True)
 def _cdp_response(E_voigt: np.ndarray, sdv_prev: np.ndarray,
-               props: np.ndarray, dt: float):
-    """Concrete-DP stress + SDV update (no tangent): elastic decode,
-    end-r return (fixed point on the tension weight), apex handling,
-    damage tables, SDV assembly. The dispatcher wraps this with a
-    self-contained central-difference tangent (same principle as the
-    hyperelastic entries above: exact by construction against the
-    coded stress law; the return itself is the analytic closed-form
-    solve, so the FD differentiates the solver not a surrogate)."""
+                  props: np.ndarray, dt: float):
+    """Concrete damaged plasticity: stress and SDV of one strain state (no tangent).
+
+    Backward Euler, one scalar equation F(dl) = 0 solved by bisection. The
+    dispatcher builds the tangent by central differences of this function.
+
+    props: [E, nu, beta (unused), psi, nc, (pl,sigc)*nc, nt, (pl,sigt)*nt,
+            ndt, (pl,dt)*ndt, ndc, (pl,dc)*ndc] -- plastic strain and nominal stress,
+            as material.catalog.cdp_plastic_tables converts the Abaqus input.
+    SDV: [0:6] plastic strain, [6] kc, [7] kt, [8] dt, [9] dc.
+    """
     S_voigt = np.zeros(6, dtype=np.float64)
     sdv_new = sdv_prev.copy()
-    error_flag = 0
-    # Concrete damaged plasticity on a DP backbone (Lee-Fenves spirit):
-    #   f = q + h*tanb - ((1-r)*sigc(ec) + r*sigt(et)), r = tension weight
-    # props: [E,nu,beta,psi, nc,(ec,sig)xnc, nt,(et,sig)xnt,
-    #         ndt,(et,dt)xndt, ndc,(ec,dc)xndc], each count <= 6.
-    # SDV: [0:6] ep, [6] ec_in, [7] et_in, [8] dt, [9] dc.
-    # Lubliner Lode surface and cyclic stiffness recovery are flagged
-    # extensions, not implemented here.
     E = props[0]
     nu = props[1]
-    tanb = np.tan(props[2] * np.pi / 180.0)
     tanpsi = np.tan(props[3] * np.pi / 180.0)
     mu = E / (2.0 * (1.0 + nu))
     K = E / (3.0 * (1.0 - 2.0 * nu))
 
-    ep_old = np.zeros(6, dtype=np.float64)
-    ec_old = 0.0
-    et_old = 0.0
-    if len(sdv_prev) >= 10:
-        for i in range(6):
-            ep_old[i] = sdv_prev[i]
-        ec_old = sdv_prev[6]
-        et_old = sdv_prev[7]
-
-    e_trial = E_voigt - ep_old
-    trace_e = e_trial[0] + e_trial[1] + e_trial[2]
-    e_dev = np.zeros(6, dtype=np.float64)
-    e_dev[0] = e_trial[0] - trace_e / 3.0
-    e_dev[1] = e_trial[1] - trace_e / 3.0
-    e_dev[2] = e_trial[2] - trace_e / 3.0
-    e_dev[3] = e_trial[3]
-    e_dev[4] = e_trial[4]
-    e_dev[5] = e_trial[5]
-
-    s_trial = np.zeros(6, dtype=np.float64)
-    s_trial[0] = 2.0 * mu * e_dev[0]
-    s_trial[1] = 2.0 * mu * e_dev[1]
-    s_trial[2] = 2.0 * mu * e_dev[2]
-    s_trial[3] = mu * e_dev[3]
-    s_trial[4] = mu * e_dev[4]
-    s_trial[5] = mu * e_dev[5]
-
-    norm_s = np.sqrt(
-        s_trial[0]**2 + s_trial[1]**2 + s_trial[2]**2 +
-        2.0 * (s_trial[3]**2 + s_trial[4]**2 + s_trial[5]**2)
-    )
-    q_trial = np.sqrt(1.5) * norm_s
-    hydro_tr = K * trace_e
-
-    # Table offsets.
+    # Table offsets; every count is checked against the vector before it is used as an index.
+    size = len(props)
     nc = int(props[4])
     b1 = 5
+    if nc < 1 or b1 + 2 * nc >= size:
+        return S_voigt, sdv_new, 1
     nt = int(props[b1 + 2 * nc])
     b2 = b1 + 2 * nc + 1
+    if nt < 1 or b2 + 2 * nt >= size:
+        return S_voigt, sdv_new, 1
     ndt = int(props[b2 + 2 * nt])
     b3 = b2 + 2 * nt + 1
+    if ndt < 1 or b3 + 2 * ndt >= size:
+        return S_voigt, sdv_new, 1
     ndc = int(props[b3 + 2 * ndt])
     b4 = b3 + 2 * ndt + 1
-    if nc < 1 or nc > 6 or nt < 1 or nt > 6 or ndt < 1 or ndt > 6 or ndc < 1 or ndc > 6:
-        error_flag = 1
-        return S_voigt, sdv_new, error_flag
-    if b4 + 2 * ndc > 64:
-        error_flag = 1
-        return S_voigt, sdv_new, error_flag
+    if ndc < 1 or b4 + 2 * ndc > size:
+        return S_voigt, sdv_new, 1
 
-    # Piecewise-linear table lookup with end slopes (clamped values).
-    # Compression hardening (ec,sig).
-    i = 0
-    while i < nc - 1 and ec_old > props[b1 + 2 * (i + 1)]:
-        i += 1
-    if nc == 1:
-        sigc = props[b1 + 1]
-        Hc = 0.0
-    elif i >= nc - 1:
-        e0 = props[b1 + 2 * (nc - 2)]
-        e1 = props[b1 + 2 * (nc - 1)]
-        s0 = props[b1 + 2 * (nc - 2) + 1]
-        s1 = props[b1 + 2 * (nc - 1) + 1]
-        Hc = (s1 - s0) / max(e1 - e0, 1e-300)
-        sigc = s1 + Hc * (ec_old - e1)
-    else:
-        e0 = props[b1 + 2 * i]
-        e1 = props[b1 + 2 * (i + 1)]
-        s0 = props[b1 + 2 * i + 1]
-        s1 = props[b1 + 2 * (i + 1) + 1]
-        Hc = (s1 - s0) / max(e1 - e0, 1e-300)
-        sigc = s0 + Hc * (ec_old - e0)
-    # Tension softening (et,sig).
-    j = 0
-    while j < nt - 1 and et_old > props[b2 + 2 * (j + 1)]:
-        j += 1
-    if nt == 1:
-        sigt = props[b2 + 1]
-        Ht = 0.0
-    elif j >= nt - 1:
-        e0 = props[b2 + 2 * (nt - 2)]
-        e1 = props[b2 + 2 * (nt - 1)]
-        s0 = props[b2 + 2 * (nt - 2) + 1]
-        s1 = props[b2 + 2 * (nt - 1) + 1]
-        Ht = (s1 - s0) / max(e1 - e0, 1e-300)
-        sigt = s1 + Ht * (et_old - e1)
-    else:
-        e0 = props[b2 + 2 * j]
-        e1 = props[b2 + 2 * (j + 1)]
-        s0 = props[b2 + 2 * j + 1]
-        s1 = props[b2 + 2 * (j + 1) + 1]
-        Ht = (s1 - s0) / max(e1 - e0, 1e-300)
-        sigt = s0 + Ht * (et_old - e0)
+    has_state = len(sdv_prev) >= 10
+    e = E_voigt.copy()
+    kc_n = 0.0
+    kt_n = 0.0
+    dam_t = 0.0
+    dam_c = 0.0
+    if has_state:
+        for i in range(6):
+            e[i] -= sdv_prev[i]
+        kc_n = sdv_prev[6]
+        kt_n = sdv_prev[7]
+        dam_t = sdv_prev[8]
+        dam_c = sdv_prev[9]
+    tr = e[0] + e[1] + e[2]
+    s_tr = np.zeros(6, dtype=np.float64)
+    for i in range(3):
+        s_tr[i] = 2.0 * mu * (e[i] - tr / 3.0)
+        s_tr[i + 3] = mu * e[i + 3]
+    h_tr = K * tr
+    q_tr = np.sqrt(1.5 * (s_tr[0]**2 + s_tr[1]**2 + s_tr[2]**2
+                          + 2.0 * (s_tr[3]**2 + s_tr[4]**2 + s_tr[5]**2)))
+    # deviatoric principal values: the return scales the deviator and shifts h only
+    pd0, pd1, pd2, _vec = _eigh_sym3(s_tr[0], s_tr[1], s_tr[2], s_tr[3], s_tr[5], s_tr[4])
+    A = _CDP_ECC * props[b2 + 1] * tanpsi
 
-    # Tension weight from trial principal stresses (FULL 3x3 eigensolve,
-    # frame-exact). r is NOT frozen at the trial value: it is solved so
-    # that w(sigma_end) == r (backward Euler on the weight, same
-    # construction Abaqus CDP uses for every plastic variable). Flow
-    # keeps the trial principal axes, so l_dev_i (1 - 3G dl/q) + h
-    # - K tanpsi dl are the end principal stresses and R(r) = w(sig(r))
-    # - r is a scalar equation on [0, 1].
-    lam1 = s_trial[0] + hydro_tr
-    lam2 = s_trial[1] + hydro_tr
-    lam3 = s_trial[2] + hydro_tr
-    lp1, lp2, lp3, _evec = _eigh_sym3(lam1, lam2, lam3,
-                                      s_trial[3], s_trial[5], s_trial[4])
-    # l_dev = trial DEVIATORIC principal values (eigenvalues of s_trial
-    # itself, trace 0): the return scales the deviatoric part only, so
-    # sig_end principals = l_dev_i*scale + hydro_end. Scaling the FULL
-    # principals instead would re-scale the hydrostatic part and break
-    # the end-r consistency for any state with h != 0.
-    l_dev = np.zeros(3, dtype=np.float64)
-    lp1d, lp2d, lp3d, _evec_d = _eigh_sym3(
-        s_trial[0], s_trial[1], s_trial[2],
-        s_trial[3], s_trial[5], s_trial[4])
-    l_dev[0] = lp1d
-    l_dev[1] = lp2d
-    l_dev[2] = lp3d
-    pos_sum = 0.0
-    if lp1 > 0.0:
-        pos_sum += lp1
-    if lp2 > 0.0:
-        pos_sum += lp2
-    if lp3 > 0.0:
-        pos_sum += lp3
-    abs_sum = abs(lp1) + abs(lp2) + abs(lp3)
-    if abs_sum > 1e-300:
-        rw = pos_sum / abs_sum
-    else:
-        rw = 0.5
-
-    C_el = np.zeros((6, 6), dtype=np.float64)
-    for r_i in range(3):
-        for c_i in range(3):
-            C_el[r_i, c_i] = K - (2.0 / 3.0) * mu
-        C_el[r_i, r_i] += 2.0 * mu
-    C_el[3, 3] = mu
-    C_el[4, 4] = mu
-    C_el[5, 5] = mu
-
-    # Elastic check with the tables AT THE START strains and the trial
-    # weight (prototype cdp_march.update: the residual uses seg, which is
-    # CONSTANT beyond the last row).
-    sc0 = _cdp_seg(props, b1, nc, ec_old)[0]
-    st0 = _cdp_seg(props, b2, nt, et_old)[0]
-    if q_trial + hydro_tr * tanb - (1.0 - rw) * sc0 - rw * st0 \
-            <= 1e-12 * (q_trial + abs(hydro_tr) + 1.0):
-        dt_old = 0.0
-        dc_old = 0.0
-        if len(sdv_prev) >= 10:
-            dt_old = sdv_prev[8]
-            dc_old = sdv_prev[9]
-        D_old = 1.0 - (1.0 - dt_old) * (1.0 - dc_old)
-        S_voigt = (1.0 - D_old) * s_trial.copy()
-        S_voigt[0] += (1.0 - D_old) * hydro_tr
-        S_voigt[1] += (1.0 - D_old) * hydro_tr
-        S_voigt[2] += (1.0 - D_old) * hydro_tr
-        C_mat = (1.0 - D_old) * C_el.copy()
-        return S_voigt, sdv_new, error_flag
-
-    # ---- backward Euler: hardening tables AND weight at the increment end.
-    # For a given r the consistency condition is piecewise linear in dl --
-    # solved EXACTLY by marching over the table rows (_cdp_march, no
-    # iteration); the outer r is the bracketed secant. Tables are CONSTANT
-    # beyond their last row (Abaqus Keywords Guide), which also removes the
-    # old end-slope extrapolation.
-    d_lam, rw, hydro_new, status, err_s = _cdp_solve(
-        q_trial, hydro_tr, tanb, tanpsi, mu, K,
-        l_dev, rw, ec_old, et_old, props, b1, nc, b2, nt)
-    if err_s != 0:
-        error_flag = 1
-        return S_voigt, sdv_new, error_flag
-    if status == 1:
-        # Apex return (cone tip): the stress is hydro_new*I, the WHOLE
-        # trial deviatoric strain becomes plastic (the cone return has
-        # already spent q/(3G) of flow when it reaches the tip), and
-        # kt += dl with kc unchanged (r = 1).
-        s_new = np.zeros(6, dtype=np.float64)
-        d_ec = 0.0
-        d_et = d_lam
-    else:
-        ratio = (q_trial - 3.0 * mu * d_lam) / max(q_trial, 1e-12)
-        s_new = s_trial * ratio
-        n_vec = s_trial / max(norm_s, 1e-12)
-        d_ec = (1.0 - rw) * d_lam
-        d_et = rw * d_lam
-    ec_new = ec_old + d_ec
-    et_new = et_old + d_et
-    # Damage tables at the NEW inelastic strains (backward Euler).
-    jj = 0
-    while jj < ndt - 1 and et_new > props[b3 + 2 * (jj + 1)]:
-        jj += 1
-    if ndt == 1:
-        dt_new = props[b3 + 1]
-    elif jj >= ndt - 1:
-        e0 = props[b3 + 2 * (ndt - 2)]
-        e1 = props[b3 + 2 * (ndt - 1)]
-        s0 = props[b3 + 2 * (ndt - 2) + 1]
-        s1 = props[b3 + 2 * (ndt - 1) + 1]
-        dTt = (s1 - s0) / max(e1 - e0, 1e-300)
-        dt_new = s1 + dTt * (et_new - e1)
-    else:
-        e0 = props[b3 + 2 * jj]
-        e1 = props[b3 + 2 * (jj + 1)]
-        s0 = props[b3 + 2 * jj + 1]
-        s1 = props[b3 + 2 * (jj + 1) + 1]
-        dTt = (s1 - s0) / max(e1 - e0, 1e-300)
-        dt_new = s0 + dTt * (et_new - e0)
-    kk = 0
-    while kk < ndc - 1 and ec_new > props[b4 + 2 * (kk + 1)]:
-        kk += 1
-    if ndc == 1:
-        dc_new = props[b4 + 1]
-    elif kk >= ndc - 1:
-        e0 = props[b4 + 2 * (ndc - 2)]
-        e1 = props[b4 + 2 * (ndc - 1)]
-        s0 = props[b4 + 2 * (ndc - 2) + 1]
-        s1 = props[b4 + 2 * (ndc - 1) + 1]
-        dTc = (s1 - s0) / max(e1 - e0, 1e-300)
-        dc_new = s1 + dTc * (ec_new - e1)
-    else:
-        e0 = props[b4 + 2 * kk]
-        e1 = props[b4 + 2 * (kk + 1)]
-        s0 = props[b4 + 2 * kk + 1]
-        s1 = props[b4 + 2 * (kk + 1) + 1]
-        dTc = (s1 - s0) / max(e1 - e0, 1e-300)
-        dc_new = s0 + dTc * (ec_new - e0)
-    if dt_new < 0.0:
-        dt_new = 0.0
-    elif dt_new > 0.999:
-        dt_new = 0.999
-    if dc_new < 0.0:
-        dc_new = 0.0
-    elif dc_new > 0.999:
-        dc_new = 0.999
-    D_new = 1.0 - (1.0 - dt_new) * (1.0 - dc_new)
-    S_voigt = (1.0 - D_new) * s_new.copy()
-    S_voigt[0] += (1.0 - D_new) * hydro_new
-    S_voigt[1] += (1.0 - D_new) * hydro_new
-    S_voigt[2] += (1.0 - D_new) * hydro_new
-    if len(sdv_new) >= 10:
-        if status == 1:
-            # Apex: deviatoric plastic strain kills the whole trial
-            # deviator; volumetric part follows exactly from hydro_new.
-            for i in range(6):
-                sdv_new[i] = ep_old[i] + e_dev[i]
-            tr_tot = E_voigt[0] + E_voigt[1] + E_voigt[2]
-            tr_ep_new = tr_tot - hydro_new / max(K, 1e-300)
-            tr_ep_old = tr_tot - trace_e
+    dl = 0.0
+    F, q, R, scale, h, kt, kc, _dt0, _dc0, r = _cdp_state(0.0, q_tr, h_tr, pd0, pd1, pd2, mu, K, tanpsi, A,
+                                                       kc_n, kt_n, props, b1, nc, b2, nt, b3, ndt, b4, ndc)
+    if F > 1e-12 * (q_tr + abs(h_tr) + 1.0):
+        hi = max(q_tr / (3.0 * mu), 1e-8)
+        if tanpsi > 0.0:
+            hi = max(hi, abs(h_tr) / (K * tanpsi))
+        found = False
+        for _ in range(60):
+            if _cdp_state(hi, q_tr, h_tr, pd0, pd1, pd2, mu, K, tanpsi, A,
+                          kc_n, kt_n, props, b1, nc, b2, nt, b3, ndt, b4, ndc)[0] <= 0.0:
+                found = True
+                break
+            hi *= 2.0
+        if not found:
+            return S_voigt, sdv_new, 1
+        lo = 0.0
+        for _ in range(100):
+            m = 0.5 * (lo + hi)
+            if m <= lo or m >= hi:
+                break
+            if _cdp_state(m, q_tr, h_tr, pd0, pd1, pd2, mu, K, tanpsi, A,
+                          kc_n, kt_n, props, b1, nc, b2, nt, b3, ndt, b4, ndc)[0] > 0.0:
+                lo = m
+            else:
+                hi = m
+        dl = 0.5 * (lo + hi)
+        F, q, R, scale, h, kt, kc, dam_t, dam_c, r = _cdp_state(dl, q_tr, h_tr, pd0, pd1, pd2, mu, K, tanpsi, A,
+                                                             kc_n, kt_n, props, b1, nc, b2, nt, b3, ndt, b4, ndc)
+        if has_state:
+            flow = 1.0 / R if R > 0.0 else 0.0
             for i in range(3):
-                sdv_new[i] += (tr_ep_new - tr_ep_old) / 3.0
-        else:
-            flow_fac = d_lam * np.sqrt(1.5)
-            for i in range(3):
-                sdv_new[i] = ep_old[i] + flow_fac * n_vec[i]
-            for i in range(3, 6):
-                sdv_new[i] = ep_old[i] + 2.0 * flow_fac * n_vec[i]
-            sdv_new[0] += d_lam * tanpsi / 3.0
-            sdv_new[1] += d_lam * tanpsi / 3.0
-            sdv_new[2] += d_lam * tanpsi / 3.0
-        sdv_new[6] = ec_new
-        sdv_new[7] = et_new
-        sdv_new[8] = dt_new
-        sdv_new[9] = dc_new
-    return S_voigt, sdv_new, error_flag
+                sdv_new[i] = sdv_prev[i] + dl * (1.5 * s_tr[i] * scale * flow + tanpsi / 3.0)
+                sdv_new[i + 3] = sdv_prev[i + 3] + dl * 3.0 * s_tr[i + 3] * scale * flow
+            sdv_new[6] = kc
+            sdv_new[7] = kt
+            sdv_new[8] = dam_t
+            sdv_new[9] = dam_c
+    # stiffness recovery with the Abaqus defaults w_t = 0, w_c = 1: (1-d) = (1-dc)(1 - r dt), r the
+    # tensile weight of the returned effective principal stresses (closed cracks carry compression)
+    D = 1.0 - (1.0 - dam_c) * (1.0 - r * dam_t)
+    for i in range(6):
+        S_voigt[i] = (1.0 - D) * s_tr[i] * scale
+    for i in range(3):
+        S_voigt[i] += (1.0 - D) * h
+    return S_voigt, sdv_new, 0
 
 
 @njit(fastmath=True, cache=True)
@@ -2125,14 +1876,9 @@ def material_dispatch_3d(
                         C_mat[r, c] = kfac
 
     elif mat_type == MAT_CONCRETE_DP:
-        # Concrete damaged plasticity on a DP backbone (Lee-Fenves
-        # spirit), backward Euler on EVERY plastic variable including
-        # the tension weight r (solved so w(sig_end) = r; the consistency
-        # condition is piecewise linear in dl and is solved exactly by
-        # _cdp_march over the table rows, tables constant beyond the last
-        # row). Tangent: self-contained central difference of
-        # _cdp_response (exact against the coded law, per-column
-        # adaptive step after Dennis & Schnabel 1983).
+        # Concrete damaged plasticity (see _cdp_response). Tangent: central
+        # difference of the return (exact against the coded law, per-column
+        # step after Dennis & Schnabel 1983).
         S_voigt, sdv_new, error_flag = _cdp_response(
             E_voigt, sdv_prev, props, dt)
         if error_flag != 0:
@@ -2147,7 +1893,7 @@ def material_dispatch_3d(
             S_p, sdv_p, e_p = _cdp_response(E_p, sdv_prev, props, dt)
             S_m, sdv_m, e_m = _cdp_response(E_m, sdv_prev, props, dt)
             if e_p != 0 or e_m != 0:
-                # FD straddles an invalid state (apex snap-back): keep
+                # FD straddles a state with no solution: keep
                 # the elastic tangent for that column.
                 E = props[0]
                 nu_ = props[1]

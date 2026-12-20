@@ -1134,6 +1134,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                 f_int_global = np.zeros(self.num_dofs, dtype=np.float64)
                 f_transl = f_int_global if is_uniform else np.zeros(3 * self.num_nodes, dtype=np.float64)
                 data_topo_list = []
+                energy_groups = []
                 has_error = False
 
                 # Heterogeneous element assembly: assemble each group in parallel
@@ -1427,6 +1428,10 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                     if err:
                         has_error = True
 
+                    # strain energy: element forces and displacements in the global frame
+                    energy_groups.append((node_coords_all, sub_conn, np.array(u_eval, dtype=np.float64),
+                                          np.array(f_sub, dtype=np.float64), 3, bool(self.nlgeom), False))
+
                     if self.has_nodal_transforms and self.node_transforms is not None:
                         from dispsolver.model.nodal_transform import apply_nodal_transforms_to_element_group
                         apply_nodal_transforms_to_element_group(f_sub, K_sub, sub_conn, self.node_transforms, dim=3)
@@ -1443,6 +1448,8 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
 
                 # Incorporate equivalent thermal load vector: f_int = f_int^mech - f_th
                 f_th = self.compute_thermal_load_vector()
+                self._energy_terms = {"groups": energy_groups, "thermal": None if f_th is None
+                                      else (np.array(u_vec, dtype=np.float64), np.array(f_th, dtype=np.float64))}
                 if f_th is not None:
                     if self.has_nodal_transforms and self.node_transforms is not None:
                         from dispsolver.model.nodal_transform import transform_u_to_local
@@ -3194,29 +3201,17 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         }
 
     def compute_strain_energy(self) -> float:
-        """Compute total strain energy of the 3D mesh.
-        Calculates 0.5 * sum_e (u_e^T * f_e) across all elements.
-        """
-        if not hasattr(self, "f_int") or self.f_int is None:
+        """Strain energy of the elements at the last assembly: 1/2 sum_e u_e . f_e with the
+        ELEMENT forces, each in its co-rotated frame (solver/element_energy.py)."""
+        terms = getattr(self, "_energy_terms", None)
+        if not terms:
             return 0.0
-        total_energy = 0.0
-        transl = self.dof_map.transl_dofs
-        for k, elem_indices in self.elem_kernel_groups.items():
-            sub_conn = self.elem_conn_groups[k]
-            for local_idx, e_idx in enumerate(elem_indices):
-                conn = sub_conn[local_idx]
-                n_en = len(conn)
-                u_e = np.zeros(3 * n_en, dtype=np.float64)
-                f_e = np.zeros(3 * n_en, dtype=np.float64)
-                for a in range(n_en):
-                    nid_idx = conn[a]
-                    for d_ax in range(3):
-                        gd = int(transl[nid_idx, d_ax])
-                        u_e[3 * a + d_ax] = self.u[gd] if gd >= 0 else 0.0
-                        f_e[3 * a + d_ax] = self.f_int[gd] if gd >= 0 else 0.0
-                total_energy += 0.5 * float(np.dot(u_e, f_e))
-
-        return max(0.0, total_energy)
+        from dispsolver.solver.element_energy import group_strain_energy
+        total = sum(group_strain_energy(*t) for t in terms["groups"])
+        if terms["thermal"] is not None:
+            u_th, f_th = terms["thermal"]
+            total -= 0.5 * float(np.dot(u_th, f_th))
+        return float(total)
 
     def compute_total_energy(self) -> Tuple[float, float, float]:
 

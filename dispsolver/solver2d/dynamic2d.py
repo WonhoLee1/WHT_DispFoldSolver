@@ -573,6 +573,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         f_transl = f_int_global if is_uniform else np.zeros(2 * self.num_nodes, dtype=np.float64)
         f_node_mag = np.zeros(self.num_nodes, dtype=np.float64)
         data_topo_list = []
+        energy_groups = []
         has_error = False
 
         for g_key in sorted(self.elem_kernel_groups.keys()):
@@ -715,6 +716,11 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 corotational_to_global_2d(f_sub, K_sub, cr_cs)
                 node_coords_all, sub_conn, u_eval = _cr_saved
 
+            # strain energy: element forces and displacements in the global frame
+            energy_groups.append((node_coords_all, sub_conn, np.array(u_eval, dtype=np.float64),
+                                  np.array(f_sub, dtype=np.float64), 2, bool(self.nlgeom),
+                                  _KERNELS_2D[k].name.startswith("CAX")))
+
             if self.has_nodal_transforms and self.node_transforms is not None:
                 from dispsolver.model.nodal_transform import apply_nodal_transforms_to_element_group
                 apply_nodal_transforms_to_element_group(f_sub, K_sub, sub_conn, self.node_transforms, dim=2)
@@ -729,6 +735,8 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
 
         # Incorporate equivalent thermal load vector: f_int = f_int^mech - f_th
         f_th = self.compute_thermal_load_vector()
+        self._energy_terms = {"groups": energy_groups, "thermal": None if f_th is None
+                              else (np.array(u_vec, dtype=np.float64), np.array(f_th, dtype=np.float64))}
         if f_th is not None:
             if self.has_nodal_transforms and self.node_transforms is not None:
                 from dispsolver.model.nodal_transform import transform_u_to_local
@@ -1685,33 +1693,17 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         return {"Fx": float(Fx_tot), "Fy": float(Fy_tot), "Mz": float(Mz_tot)}
 
     def compute_strain_energy(self) -> float:
-        """Compute total strain energy of the 2D mesh.
-        Calculates 0.5 * sum_e (u_e^T * f_e) in local element frames.
-        """
-        if not hasattr(self, "f_int") or self.f_int is None:
+        """Strain energy of the elements at the last assembly: 1/2 sum_e u_e . f_e with the
+        ELEMENT forces, each in its co-rotated frame (solver/element_energy.py)."""
+        terms = getattr(self, "_energy_terms", None)
+        if not terms:
             return 0.0
-        total_energy = 0.0
-        node_coords = self.mesh.nodes_array()
-
-        transl = self.dof_map.transl_dofs
-        for k, elem_indices in self.elem_kernel_groups.items():
-            sub_conn = self.elem_conn_groups[k]
-            for local_idx, e_idx in enumerate(elem_indices):
-                conn = sub_conn[local_idx]
-                n_en = len(conn)
-                u_e = np.zeros(2 * n_en, dtype=np.float64)
-                f_e = np.zeros(2 * n_en, dtype=np.float64)
-                for a in range(n_en):
-                    nid_idx = conn[a]
-                    dx_dof = int(transl[nid_idx, 0])
-                    dy_dof = int(transl[nid_idx, 1])
-                    u_e[2 * a] = self.u[dx_dof] if dx_dof >= 0 else 0.0
-                    u_e[2 * a + 1] = self.u[dy_dof] if dy_dof >= 0 else 0.0
-                    f_e[2 * a] = self.f_int[dx_dof] if dx_dof >= 0 else 0.0
-                    f_e[2 * a + 1] = self.f_int[dy_dof] if dy_dof >= 0 else 0.0
-                total_energy += 0.5 * float(np.dot(u_e, f_e))
-
-        return max(0.0, total_energy)
+        from dispsolver.solver.element_energy import group_strain_energy
+        total = sum(group_strain_energy(*t) for t in terms["groups"])
+        if terms["thermal"] is not None:
+            u_th, f_th = terms["thermal"]
+            total -= 0.5 * float(np.dot(u_th, f_th))
+        return float(total)
 
     def compute_total_energy(self) -> Tuple[float, float, float]:
         """Compute Total Mechanical Energy (E_total, E_kin, E_strain) for 2D mesh."""
