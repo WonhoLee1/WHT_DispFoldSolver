@@ -117,6 +117,9 @@ def _contact_run(mu, n=10, dt=1e-3):
                                              penalty_stiffness=1e4, friction_coefficient=mu,
                                              master_interior={(5, 6, 7, 8): np.array([0.5, 0.5, -0.5])})
     s.add_constraint(c)
+    # *CONTROLS, PARAMETERS=LINE SEARCH: a saturating friction law has no tangent stiffness along the slip
+    # direction, so the full Newton step (the default) cycles between slip states around the stick solution
+    s.line_search_iters = 4
     commits = []
     orig = c.commit_friction_state
     c.commit_friction_state = lambda u: (commits.append(1), orig(u))[1]

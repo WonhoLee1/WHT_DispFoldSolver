@@ -32,6 +32,8 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple, Set
 import numpy as np
 
+from dispsolver.constraint3d.augmentation import (
+    augmentation_violation, mean_face_edge_length, resolve_augmentation_tolerance)
 from dispsolver.contact.nodal_output import NodalContactOutput, from_nodal_force
 
 
@@ -80,6 +82,9 @@ class DualMortarContactConstraint2D:
         Maximum separation distance between segment midpoints for pairing.
     augmented_lagrange : bool
         Whether to enable PDASS Uzawa augmented Lagrangian multipliers.
+    augmentation_tolerance : Optional[float]
+        Penetration (a length) above which the solver augments the multipliers again. Default: the Abaqus one,
+        see constraint3d.augmentation (relative to the mean master segment length).
     formulation : str
         "dual_mortar" (default) or "nitsche".
     gamma : Optional[float]
@@ -104,6 +109,7 @@ class DualMortarContactConstraint2D:
         opposing_normal_threshold: float = -0.3,
         thickness: float = 1.0,
         name: str = "DUAL_MORTAR_CONTACT_2D",
+        augmentation_tolerance: Optional[float] = None,
     ):
         t_val = float(thickness)
         if not np.isfinite(t_val) or t_val <= 0.0:
@@ -124,6 +130,11 @@ class DualMortarContactConstraint2D:
         self.finite_sliding = bool(finite_sliding)
         self.opposing_normal_threshold = float(opposing_normal_threshold)
         self.name = name
+        if self.augmented_lagrange and augmentation_tolerance is None:
+            augmentation_tolerance = resolve_augmentation_tolerance(
+                mean_face_edge_length(self.master_segments, coords, nid_to_idx),
+                surface_to_surface=True, finite_sliding=self.finite_sliding)
+        self.augmentation_tolerance = augmentation_tolerance
 
         # Global diagonal condensation factor per slave node D_global[nid]
         self.D_global: Dict[int, float] = {}
@@ -637,6 +648,14 @@ class DualMortarContactConstraint2D:
             ),
             stats,
         )
+
+    def augmentation_residual(self, u: np.ndarray) -> float:
+        """Largest multiplier violation as a length (see constraint3d.augmentation)."""
+        if not self.augmented_lagrange or self.formulation != "dual_mortar":
+            return 0.0
+        self.reproject_deformed(u)
+        return max((augmentation_violation(self._lam[nid], g, self.k_contact)
+                    for nid, g in self._compute_g_tilde(u).items()), default=0.0)
 
     def update_augmented_multipliers(self, u: np.ndarray, omega: float = 1.0) -> Dict[str, float]:
         """PDASS single-loop Uzawa augmented Lagrangian multiplier update.

@@ -12,16 +12,16 @@ from typing import Any, Optional
 import numpy as np
 
 
-def _line_search_from_env() -> Optional[int]:
-    """DISPFOLD_LINE_SEARCH=0|<n> (or the older 2D name) pins N^ls for comparison runs; unset or "legacy": None."""
-    value = os.environ.get("DISPFOLD_LINE_SEARCH", os.environ.get("DISPFOLD_2D_LINE_SEARCH", "legacy"))
-    return None if value.lower() == "legacy" else int(value)
+# DISPFOLD_LINE_SEARCH (or the older 2D name), for comparison runs: <n> pins N^ls; "legacy" restores the former
+# always-on backtracking where no N^ls is given; unset: the Abaqus default for Newton, N^ls = 0.
+_LINE_SEARCH_ENV = os.environ.get("DISPFOLD_LINE_SEARCH", os.environ.get("DISPFOLD_2D_LINE_SEARCH", "")).strip().lower()
 
 
 class StepControlsMixin:
     _extrapolation_set: Optional[str] = None      # set from Python
     _extrapolation_step: Optional[str] = None     # *STEP, EXTRAPOLATION= of the current step
-    _line_search_iters_set: Optional[int] = _line_search_from_env()     # or set from Python
+    _line_search_iters_set: Optional[int] = None if _LINE_SEARCH_ENV in ("", "legacy") else int(_LINE_SEARCH_ENV)
+    _line_search_default: Optional[int] = None if _LINE_SEARCH_ENV == "legacy" else 0
     _step_controls: Optional[Any] = None          # the controls taken from a step (None: set by the user)
 
     @property
@@ -34,15 +34,23 @@ class StepControlsMixin:
 
     @property
     def line_search_iters(self) -> Optional[int]:
-        """N^ls: the value set from Python, else that of *CONTROLS, PARAMETERS=LINE SEARCH, else None."""
+        """N^ls as given: set from Python, else by *CONTROLS, PARAMETERS=LINE SEARCH, else None (not given)."""
         if self._line_search_iters_set is not None:
             return self._line_search_iters_set
         record = getattr(getattr(self, "solution_controls", None), "line_search", None)
-        return int(record.N_ls) if getattr(record, "_deck_specified", False) else None
+        if record is not None and (getattr(record, "_deck_specified", False) or record.N_ls > 0):
+            return int(record.N_ls)
+        return None
 
     @line_search_iters.setter
     def line_search_iters(self, value: Optional[int]) -> None:
         self._line_search_iters_set = value
+
+    def _line_search_count(self) -> Optional[int]:
+        """N^ls the Newton loops run with: not given means 0, the full Newton step (shortened only against element
+        inversion). None only under DISPFOLD_LINE_SEARCH=legacy: the former backtracking."""
+        n = self.line_search_iters
+        return self._line_search_default if n is None else n
 
     _increment_base: Optional[np.ndarray] = None
 

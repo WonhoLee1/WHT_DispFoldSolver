@@ -149,7 +149,8 @@ class LineSearchControl:
     Parameters
     ----------
     N_ls : int
-        Maximum number of line search iterations. Default = 4.
+        Maximum number of line search iterations. Default = 0: no line search, the Abaqus default for the Newton
+        method (5 for quasi-Newton, which is not implemented).
     s_ls : float
         Line search scale factor / tolerance. Default = 0.001.
     f_ls : float
@@ -157,7 +158,7 @@ class LineSearchControl:
     eta_ls : float
         Line search residual tolerance. Default = 0.25.
     """
-    N_ls: int = 4
+    N_ls: int = 0
     s_ls: float = 0.001
     f_ls: float = 1.01
     eta_ls: float = 0.25
@@ -169,7 +170,7 @@ class LineSearchControl:
     def from_tuple(cls, values: Tuple[Any, ...]) -> LineSearchControl:
         args = list(values) + [None] * (4 - len(values))
         return cls(
-            N_ls=int(args[0]) if args[0] is not None else 4,
+            N_ls=int(args[0]) if args[0] is not None else 0,
             s_ls=float(args[1]) if args[1] is not None else 0.001,
             f_ls=float(args[2]) if args[2] is not None else 1.01,
             eta_ls=float(args[3]) if args[3] is not None else 0.25,

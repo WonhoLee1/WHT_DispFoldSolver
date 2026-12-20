@@ -44,6 +44,7 @@ def _penetration(solver, contact):
 @pytest.mark.parametrize("tol", [1e-3, 1e-5, 1e-8])
 def test_absolute_tolerance_bounds_the_accepted_penetration(tol):
     solver, contact = _pressed(_control(absolutePenetrationTolerance=tol))
+    solver._max_augmentations = 100      # I_A^c: 1e-8 takes 66 updates with this soft penalty, the default is 50
     converged, _ = solver.solve_step(dt=1.0, max_iters=120)
     assert converged
     assert 0.0 < _penetration(solver, contact) <= tol

@@ -361,7 +361,7 @@ def test_s7_deck_step_extrapolation_reaches_solver(tmp_path):
 
 def test_s7_deck_line_search_nls_reaches_solver(tmp_path):
     """*CONTROLS, PARAMETERS=LINE SEARCH N^ls wires into line_search_iters;
-    a deck without the record keeps the legacy behaviour. (The env-pinned
+    a deck without the record leaves N^ls not given (0). (The env-pinned
     A/B default is overridden explicitly here so the test is env-independent.)"""
     import contextlib, io
     path = tmp_path / "deck_ls.inp"
@@ -369,7 +369,7 @@ def test_s7_deck_line_search_nls_reaches_solver(tmp_path):
     _, model = _parse_source(str(path), dim=2, strict=True)
     step = model.steps["S1"]
     solver, sys2 = model.create_solver2d(step_name="S1")
-    solver.line_search_iters = None  # simulate the legacy default whatever the env pinned
+    solver.line_search_iters = None  # not given, whatever the env pinned
     with contextlib.redirect_stdout(io.StringIO()):
         solver.solve(step=step, sys=sys2)
     assert solver.line_search_iters == 0, "deck N^ls=0 did not reach the solver"
@@ -381,7 +381,7 @@ def test_s7_deck_line_search_nls_reaches_solver(tmp_path):
     solver2.line_search_iters = None
     with contextlib.redirect_stdout(io.StringIO()):
         solver2.solve(step=model2.steps["S1"], sys=sys2b)
-    assert solver2.line_search_iters is None, "a deck without the record must stay legacy"
+    assert solver2.line_search_iters is None, "a deck without the record must leave N^ls not given"
 
 
 # ---------------------------------------------------------------------------

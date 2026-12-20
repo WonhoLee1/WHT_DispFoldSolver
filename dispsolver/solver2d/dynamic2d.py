@@ -934,10 +934,9 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             check_local_nodal=(self._dyn_ctx is None),
         )
 
-    # Deck (.inp) steps run augmented-Lagrange contact in the Abaqus order: converge with the multipliers
-    # held, update them if the penetration tolerance is violated, iterate the SAME increment again, and
-    # commit history once. solve() switches this on; solve_step() called directly updates at every iterate.
-    _augment_at_convergence = False
+    # Augmented-Lagrange contact runs in the Abaqus order (Interaction Guide, "Augmented Lagrange Method"):
+    # converge with the multipliers held, update them if the penetration tolerance is violated, iterate the
+    # SAME increment again, and commit history once.
     _max_augmentations = 50          # Abaqus I_A^c
     _augment_due_at: Optional[np.ndarray] = None
     _newton_guess: Optional[np.ndarray] = None
@@ -950,6 +949,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
     def _solve_step_augmented(self, *args, **kwargs) -> Tuple[bool, int]:
         """_solve_step_newton, repeated on the same increment after each multiplier update."""
         total, ok = 0, False
+        omega = kwargs.get("augment_relaxation", 1.0)
         base = self._increment_base             # every repeat is the same increment, from the same converged state
         try:
             for n_aug in range(self._max_augmentations + 1):
@@ -962,19 +962,11 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 if n_aug == self._max_augmentations:
                     ok = False              # still violating: cut the increment back
                 else:
-                    self._augment(self._augment_due_at)
+                    self._augment(self._augment_due_at, omega)
                     self._newton_guess = self._augment_due_at
         finally:
             self._newton_guess = self._augment_due_at = None
         return ok, total
-
-    def _update_multipliers(self, u: np.ndarray, omega: float) -> np.ndarray:
-        """Uzawa update at an iterate the Newton loop moved to. Returns the iterate with eliminated DOFs
-        (*RIGID BODY) at their exact values: contact reads positions from it directly."""
-        u = self._enforce_elimination(u)
-        if not self._augment_at_convergence:
-            self._augment(u, omega)
-        return u
 
     def _freeze_lift_ok(
         self,
@@ -986,10 +978,6 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         r_tol: float,
     ) -> bool:
         u = self._enforce_elimination(u)
-        # multipliers not settled: equilibrium is not the solution yet (deck path: _accept_increment augments)
-        if not self._augment_at_convergence and max_violation(
-                self.constraints, self.dof_map.gather_translational(u)) > 1.0:
-            return False
         if not any(getattr(c, "frozen_active_nodes", None) is not None for c in self.constraints):
             return True
         self._clear_contact_freeze()
@@ -1011,8 +999,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         self, u_acc: np.ndarray, branch: str, f_ext: np.ndarray, iters: int, dt: float
     ) -> None:
         u_acc = self._enforce_elimination(u_acc)
-        if self._augment_at_convergence and max_violation(
-                self.constraints, self.dof_map.gather_translational(u_acc)) > 1.0:
+        if max_violation(self.constraints, self.dof_map.gather_translational(u_acc)) > 1.0:
             self._augment_due_at = u_acc        # converged, but not yet the increment: commit nothing
             self._clear_contact_freeze()
             return
@@ -1109,8 +1096,8 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         # diverging trajectory is detected the Abaqus way — after I_0
         # iterations, a residual that increased in two consecutive iterations
         # fails the increment (the solve() driver then cuts back).
-        full_step = (getattr(self, "line_search_iters", None) is not None
-                     and self.line_search_iters <= 0)
+        n_ls = self._line_search_count()
+        full_step = n_ls is not None and n_ls <= 0
         r_hist1: Optional[float] = None
         r_hist2: Optional[float] = None
 
@@ -1253,7 +1240,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                     if accelerator is not None:
                         accelerator.record(u_k, du)
                     u_k = u_trial
-                    u_k = self._update_multipliers(u_k, augment_relaxation)
+                    u_k = self._enforce_elimination(u_k)
                     continue
 
             # If Anderson Acceleration is active, attempt accelerated trial step first
@@ -1270,16 +1257,14 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                     if r_aa_norm < r_norm or r_aa_norm <= max(1.2 * r_norm, 1e-4 * r_0_norm, 1e-5):
                         u_k = u_aa
                         aa_accepted = True
-                        u_k = self._update_multipliers(u_k, augment_relaxation)
+                        u_k = self._enforce_elimination(u_k)
                         continue
 
                 accelerator.pop_last()
 
-            # Line search (R7): N^ls wiring. line_search_iters None = the legacy
-            # always-Armijo behaviour (unchanged); 0 = full Newton step
-            # (Abaqus N^ls=0 for Newton) with the element-inversion halving
-            # protection; n > 0 = the Armijo search with n trials.
-            n_ls = getattr(self, "line_search_iters", None)
+            # Line search: N^ls = 0 (the Abaqus default for Newton) takes the full
+            # step, halved only against element inversion; n > 0 = the Armijo search
+            # with n trials; None (legacy) = the former always-on search.
             if n_ls is None:
                 n_trials, accept_first_valid = 6, False
             elif n_ls <= 0:
@@ -1321,7 +1306,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             if accelerator is not None and not aa_accepted:
                 accelerator.record(u_k - s * du, s * du)
 
-            u_k = self._update_multipliers(u_k, augment_relaxation)
+            u_k = self._enforce_elimination(u_k)
 
         self._last_n_sdi = int(sdi["sdi_iters"])
         self.u = u_k
@@ -1367,6 +1352,8 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
 
             if max_pen < augment_tol:
                 return True, augment_iter, inner_iters
+            # solve_step stops augmenting at the constraint's penetration tolerance; augment_tol is tighter
+            self._augment(self.u, augment_relaxation)
 
         return False, max_augment_iters, inner_iters
 
@@ -1520,11 +1507,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 for c in self.constraints
             ]
 
-            self._augment_at_convergence = True
-            try:
-                converged, iters = self.solve_step(dt=dt, f_ext=f_ext, max_iters=50, f_ext_n=f_ext_n)
-            finally:
-                self._augment_at_convergence = False
+            converged, iters = self.solve_step(dt=dt, f_ext=f_ext, max_iters=50, f_ext_n=f_ext_n)
             total_iters += iters
             if converged:
                 self.last_solve_stats["increments"] += 1

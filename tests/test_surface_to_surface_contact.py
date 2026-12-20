@@ -195,25 +195,18 @@ def test_full_solve_two_block_augmented_lagrangian_converges():
         _build_two_block_s2s_fixture(k_scale=0.1, augmented_lagrange=True)
     )
     penetrations = []
-    for _ in range(8):
+    for _ in range(10):
         converged, _iters = solver.solve_step(dt=1.0, max_iters=80)
         assert converged
         _, _, stats = contact.assemble(solver.u)
         penetrations.append(stats["max_penetration"])
         contact.update_augmented_multipliers(solver.u, omega=1.0)
 
-    # This class's PDASS is ALSO active inside solve_step() itself (any
-    # constraint with augmented_lagrange=True gets update_augmented_
-    # multipliers() called automatically at solve_step()'s own commit
-    # points, dev_log/contact_pdass_precise_design_20260915.md) -- so the
-    # outer loop's own explicit call on top of that converges penetration
-    # to numerical noise (~1e-9 and below) within just a few cycles, far
-    # faster than the point-collocation sibling test's ~0.77/cycle rate
-    # (that test's constraint predates PDASS-in-solve_step). A plain
-    # ratio check breaks once penetration is already at the floating-
-    # point floor (0/tiny or tiny/0) -- check the CONTRACTION property
-    # only while penetration is still resolvably above that floor, and
-    # separately require the run to have reached the floor at all.
+    # solve_step() augments by itself only down to the penetration tolerance
+    # (0.1% of the face size); the outer loop's explicit update carries the
+    # contraction on, k_s/(k_s + k) per cycle. Check the CONTRACTION property
+    # only while penetration is still resolvably above the floating-point
+    # floor, and separately require the run to have reached that floor.
     floor = 1e-9
     resolvable = [p for p in penetrations if p > floor]
     ratios = [resolvable[i + 1] / resolvable[i] for i in range(len(resolvable) - 1)]

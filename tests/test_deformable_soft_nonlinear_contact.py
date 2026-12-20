@@ -207,6 +207,7 @@ def test_augmented_lagrangian_now_wired_for_deformable_hard():
         contact_controls=ContactControl(name="CC", stabilize=None, absolutePenetrationTolerance=1e-8))
     assert contact.augmented_lagrange is True
 
+    solver._max_augmentations = 100      # I_A^c: the tight tolerance takes more than the default 50 updates
     top_top_nodes_dof = _top_face_z_dofs(solver)
     for dof in top_top_nodes_dof:
         solver.fixed_dofs[dof] = -0.55
