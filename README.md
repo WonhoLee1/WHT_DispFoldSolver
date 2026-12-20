@@ -351,3 +351,42 @@ WHT_DispFoldSolver/
 ├── AGENTS.md                     # LLM 에이전트 표준 작업 지침서
 └── pyproject.toml                # 프로젝트 패키지 메타데이터 및 빌드 설정
 ```
+
+---
+
+## 파일 지도
+
+어디에 무엇이 있는지 찾는 안내입니다. 폴더 이름을 누르면 그 폴더의 파일별 설명이 나옵니다.
+
+| 폴더 | 내용 |
+|---|---|
+| [`dispsolver`](dispsolver/README.md) | 해석기 본체. 하위 폴더 안내 포함 |
+| [`example_disp_fold`](example_disp_fold/README.md) | 폴딩 통합 해석 틀, FrontISTR 비교 |
+| [`examples`](examples/README.md) | 폴딩 예제와 시연. 모델 설명은 [`README_folding_model.md`](examples/README_folding_model.md) |
+| [`tests`](tests/README.md) | pytest 시험(주제별) |
+| [`verification`](verification/README.md) | 기존 2D 해석기 검증 묶음 |
+| [`benchmark_element`](benchmark_element/README.md) | 요소 정확도와 속도 비교 |
+| [`benchmark_NAFEMS`](benchmark_NAFEMS/README.md) | NAFEMS 표준 문제 |
+| [`benchmark_abaqus_compatibility`](benchmark_abaqus_compatibility/README.md) | Abaqus 호환 비교 |
+| [`benchmark_inp`](benchmark_inp/README.md) | Abaqus `.inp` 파일 모음 |
+| [`docs`](docs/README.md) | 키워드 지원표, 요소 안내, 요구사항 문서 |
+| [`dev_log`](dev_log/README.md) | 작업 기록(주제, 날짜별) |
+| [`tools`](tools) | 키워드 목록 생성과 입력 파일 회귀 도구 |
+| `scratch`, `run_*.txt`, `*.log` | 임시 실험과 실행 기록. 기준 자료가 아님 |
+
+### 이런 질문이면 이 파일
+
+| 찾는 것 | 파일 |
+|---|---|
+| 현재 계획과 남은 일 | [`MASTER_PLAN.md`](MASTER_PLAN.md) |
+| 작업 규칙과 이미 해결한 문제 | [`AGENTS.md`](AGENTS.md), [`LESSONS_LEARNED.md`](LESSONS_LEARNED.md) |
+| 어떤 Abaqus 키워드를 지원하나 | [`docs/abaqus_keyword_support.md`](docs/abaqus_keyword_support.md) |
+| 어떤 요소를 써야 하나 | [`docs/element_suitability_guide_kr.md`](docs/element_suitability_guide_kr.md) |
+| 요소 이름이 어떤 계산 코드로 가나 | [`dispsolver/model/element_catalog.py`](dispsolver/model/element_catalog.py) |
+| 재료 번호와 물성 순서 | [`dispsolver/material/catalog.py`](dispsolver/material/catalog.py) |
+| 재료 응력 계산 | [`dispsolver/material3d/numba_materials.py`](dispsolver/material3d/numba_materials.py) |
+| 접촉 설정이 어떤 클래스로 가나 | [`dispsolver/model/contact_catalog.py`](dispsolver/model/contact_catalog.py) |
+| 수렴 판정과 증분 | [`dispsolver/solver/convergence.py`](dispsolver/solver/convergence.py), [`dispsolver/solver/step_controls.py`](dispsolver/solver/step_controls.py) |
+| `.inp` 파일 실행 | [`dispsolver/cli/run_inp.py`](dispsolver/cli/run_inp.py) |
+| 폴딩 모델의 치수와 재료값 | [`dispsolver/fold_model_config.py`](dispsolver/fold_model_config.py), [`example_disp_fold/model_spec.py`](example_disp_fold/model_spec.py) |
+| 저장된 결과 다시 보기 | [`dispsolver/postprocess/result_io.py`](dispsolver/postprocess/result_io.py) |
