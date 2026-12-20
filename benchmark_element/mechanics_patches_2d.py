@@ -3,7 +3,7 @@ mechanics_patches_2d.py
 =======================
 Parametric Mesh Generators for 2D Solid Mechanics Benchmarks & Patch Tests.
 Generates canonical 2D meshes for all 10 Abaqus-compatible 2D plane-strain elements:
-  - Quadrilaterals: CPE4, CPE4I, CPE4R, CPE4H, CPE4_FBAR, CPE4_CR, CPE8
+  - Quadrilaterals: CPE4, CPE4I, CPE4R, CPE4H, CPE8
   - Triangles: CPE3, CPE6, CPE6M
 """
 
@@ -62,7 +62,7 @@ def make_distorted_patch_mesh_2d(
             nid += 1
 
     eid = 1
-    if elem_type in ["CPE4", "CPE4I", "CPE4R", "CPE4H", "CPE4_FBAR", "CPE4_CR"]:
+    if elem_type in ["CPE4", "CPE4I", "CPE4R", "CPE4H"]:
         # 4 Quad elements
         for j in range(2):
             for i in range(2):
@@ -212,7 +212,7 @@ def make_cantilever_beam_mesh_2d(
             nid += 1
 
     eid = 1
-    if elem_type in ["CPE4", "CPE4I", "CPE4R", "CPE4H", "CPE4_FBAR", "CPE4_CR"]:
+    if elem_type in ["CPE4", "CPE4I", "CPE4R", "CPE4H"]:
         for j in range(ny):
             for i in range(nx):
                 n1 = node_grid[(i, j)]
@@ -355,7 +355,7 @@ def make_cooks_membrane_mesh_2d(
             nid += 1
 
     eid = 1
-    if elem_type in ["CPE4", "CPE4I", "CPE4R", "CPE4H", "CPE4_FBAR", "CPE4_CR"]:
+    if elem_type in ["CPE4", "CPE4I", "CPE4R", "CPE4H"]:
         for j in range(ny):
             for i in range(nx):
                 n1 = node_grid[(i, j)]
@@ -493,7 +493,7 @@ def make_near_incompressible_block_mesh_2d(
             nid += 1
 
     eid = 1
-    if elem_type in ["CPE4", "CPE4I", "CPE4R", "CPE4H", "CPE4_FBAR", "CPE4_CR"]:
+    if elem_type in ["CPE4", "CPE4I", "CPE4R", "CPE4H"]:
         for j in range(n):
             for i in range(n):
                 n1 = node_grid[(i, j)]
@@ -612,7 +612,7 @@ def make_multilayer_two_point_bending_mesh_2d(
     Domain: [-L/2, L/2] x [-t_total/2, t_total/2]
     
     Parameters:
-        elem_type: Element formulation (CPE4, CPE4I, CPE4R, CPE4H, CPE4_FBAR, CPE4_CR, CPE8, etc.)
+        elem_type: Element formulation (CPE4, CPE4I, CPE4R, CPE4H, CPE8, etc.)
         layers: List of LayerSpec or dicts with 'thickness' and 'pid'
         L: Total beam length in mm (default: 80 mm)
         nx: Element subdivisions along length
@@ -703,7 +703,7 @@ def make_multilayer_two_point_bending_mesh_2d(
                 return p
         return 1
 
-    if elem_type in ["CPE4", "CPE4I", "CPE4R", "CPE4H", "CPE4_FBAR", "CPE4_CR"]:
+    if elem_type in ["CPE4", "CPE4I", "CPE4R", "CPE4H"]:
         for j in range(ny_total):
             row_pid = get_pid_for_row(j)
             for i in range(nx):

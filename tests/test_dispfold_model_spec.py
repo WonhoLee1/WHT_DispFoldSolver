@@ -34,7 +34,7 @@ def test_layer_spec_creation():
         thickness=0.030,
         material_name="PSA",
         is_void_in_hinge=True,
-        elem_type_2d="CPE4H_CR",
+        elem_type_2d="CPE4H",
         elem_type_3d="C3D8H_CR",
         ny_elements=2,
         color="#e67e22",
@@ -43,7 +43,7 @@ def test_layer_spec_creation():
     assert layer.thickness == 0.030
     assert layer.material_name == "PSA"
     assert layer.is_void_in_hinge is True
-    assert layer.elem_type_2d == "CPE4H_CR"
+    assert layer.elem_type_2d == "CPE4H"
     assert layer.elem_type_3d == "C3D8H_CR"
     assert layer.ny_elements == 2
     assert layer.color == "#e67e22"

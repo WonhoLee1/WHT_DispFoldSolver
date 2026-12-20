@@ -142,7 +142,7 @@ def test_c3d8ih_rbm_and_spurious_modes(nu: float):
 
 
 def test_cpe4ih_and_cr_fd_tangent_consistency():
-    """Verify analytic/condensed tangent K matches central FD of f_int for CPE4IH and CPE4IH_CR."""
+    """Verify analytic/condensed tangent K matches central FD of f_int for CPE4IH and CPE4IH."""
     coords = np.array([
         [0.0, 0.0],
         [1.5, 0.2],
@@ -169,7 +169,7 @@ def test_cpe4ih_and_cr_fd_tangent_consistency():
     rel_err = np.linalg.norm(K0 - K_fd) / np.linalg.norm(K_fd)
     assert rel_err < 1e-6
 
-    # 2. Co-rotational CPE4IH_CR evaluated at pure rigid rotation (f_loc = 0 -> spin geometric term vanishes)
+    # 2. Co-rotational CPE4IH evaluated at pure rigid rotation (f_loc = 0 -> spin geometric term vanishes)
     theta = 0.65
     R = _rot2(np.rad2deg(theta))
     u_rot = ((coords @ (R.T - np.eye(2)))).ravel()

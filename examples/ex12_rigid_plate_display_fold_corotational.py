@@ -344,7 +344,7 @@ def run_rigid_plate_display_fold_corotational():
         nodes=coords,
         elements=mesh.elements_array(),
         u=solver.u,
-        element_type="CPE4_CR",
+        element_type="Q4_COROTATIONAL",
         stresses=getattr(solver, "elem_stresses", None),
         time_value=solver.time,
     )
@@ -356,7 +356,7 @@ def run_rigid_plate_display_fold_corotational():
         nodes=coords,
         elements=mesh.elements_array(),
         u=solver.u,
-        element_type="CPE4_CR",
+        element_type="Q4_COROTATIONAL",
         stresses=getattr(solver, "elem_stresses", None),
         time_value=solver.time,
     )

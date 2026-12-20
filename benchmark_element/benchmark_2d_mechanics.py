@@ -10,7 +10,7 @@ Evaluates all 10 Abaqus-compatible 2D plane-strain solid elements across:
   5. Flexible Display Multilayer Composite 2-Point Bending Benchmark
 
 Elements benchmarked:
-  - Quadrilaterals: CPE4, CPE4I, CPE4R, CPE4H, CPE4_FBAR, CPE4_CR, CPE8
+  - Quadrilaterals: CPE4, CPE4I, CPE4R, CPE4H, CPE8
   - Triangles: CPE3, CPE6, CPE6M
 """
 
@@ -49,8 +49,6 @@ ALL_2D_ELEMENTS = [
     "CPE4I",
     "CPE4R",
     "CPE4H",
-    "CPE4_FBAR",
-    "CPE4_CR",
     "CPE3",
     "CPE6",
     "CPE6M",
@@ -504,7 +502,7 @@ def main():
         "",
         f"![Multilayer 2-Point Bending Benchmark](figures/{Path(fig_path).name})",
         "",
-        "- **Elastica Loop Accuracy**: Enhanced strain (`CPE4I`) and co-rotational (`CPE4_CR`, `CPE8`) formulations accurately predict the theoretical apex loop curvature within 1% discrepancy without artificial pinching.",
+        "- **Elastica Loop Accuracy**: Enhanced strain (`CPE4I`) and co-rotational (`CPE4`, `CPE8`) formulations accurately predict the theoretical apex loop curvature within 1% discrepancy without artificial pinching.",
         "- **Interlayer Shear Resolution**: High compliance adhesive (PSA) layer reproduces distinct book-page shear slippage at the free ends, avoiding parasitic shear locking through the thickness.",
     ])
 

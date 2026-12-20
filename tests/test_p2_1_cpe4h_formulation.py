@@ -1,11 +1,11 @@
-"""P2-1 Stage A verification tests: 2D CPE4H / CPE4H_CR hyperelastic TL Q1P0.
+"""P2-1 Stage A verification tests: 2D CPE4H / CPE4H hyperelastic TL Q1P0.
 
 Verifies:
 1. Variational Total Lagrangian Q1P0 core tangent symmetry (||K-K.T||/||K|| < 1e-12)
    and central finite-difference consistency (< 1e-8) under finite simple shear.
 2. Exact 6-significant-digit agreement with incompressible Neo-Hookean analytical
    simple shear force Fx = mu_0 * gamma at gamma = 1.37.
-3. CPE4H_CR hyperelastic bypass preserves exact frame invariance, symmetry (< 1e-12),
+3. CPE4H hyperelastic bypass preserves exact frame invariance, symmetry (< 1e-12),
    and FD tangent consistency (< 1e-8) under 38.5 deg rotation + 137% shear.
 4. No ZeroDivisionError under extreme Newton trial displacement (u_top_x = 42.6).
 5. MAT_HYPER_VISCOELASTIC SDV-copy isolation & tangent consistency (< 1e-8) with
@@ -116,7 +116,7 @@ def test_cpe4h_simple_shear_matches_exact_neohookean():
 
 
 def test_cpe4h_cr_wrapper_tangent_matches_fd_under_rotation_and_shear():
-    """CPE4H_CR tangent must match central-FD Jacobian (<1e-8) and be symmetric (<1e-12) under 38.5 deg rotation + 137% shear."""
+    """CPE4H tangent must match central-FD Jacobian (<1e-8) and be symmetric (<1e-12) under 38.5 deg rotation + 137% shear."""
     mat_id, props, _ = _psa_neohookean()
     coords = np.array([[0.0, 0.0], [0.5, 0.0], [0.5, 0.03], [0.0, 0.03]], dtype=np.float64)
     gamma = 1.37
@@ -137,8 +137,8 @@ def test_cpe4h_cr_wrapper_tangent_matches_fd_under_rotation_and_shear():
     Kfd_cr = _fd_jacobian(compute_cpe4h_cr_element_numba, coords, u_rot, mat_id, props)
     fd_rel = float(np.linalg.norm(Ke_cr - Kfd_cr) / np.linalg.norm(Kfd_cr))
     asym_rel = float(np.linalg.norm(Ke_cr - Ke_cr.T) / np.linalg.norm(Ke_cr))
-    assert fd_rel < 1e-8, f"CPE4H_CR FD tangent mismatch: {fd_rel:.3e}"
-    assert asym_rel < 1e-12, f"CPE4H_CR asymmetry: {asym_rel:.3e}"
+    assert fd_rel < 1e-8, f"CPE4H FD tangent mismatch: {fd_rel:.3e}"
+    assert asym_rel < 1e-12, f"CPE4H asymmetry: {asym_rel:.3e}"
 
     fe_tl, Ke_tl, _ = compute_cpe4h_element_numba(
         coords, u_rot, mat_id, props, np.zeros((4, 8), dtype=np.float64), 1.0, None
@@ -229,7 +229,7 @@ def test_cpe4h_hyper_viscoelastic_sdv_copy_and_tangent():
     ],
 )
 def test_cpe4h_all_hyperelastic_models_fd_and_symmetry(label: str, mat_type: int, p_init: list[float]):
-    """All 8 hyperelastic material branches routed through CPE4H/CPE4H_CR must give exact symmetric tangents."""
+    """All 8 hyperelastic material branches routed through CPE4H/CPE4H must give exact symmetric tangents."""
     props = np.zeros(64, dtype=np.float64)
     props[:len(p_init)] = p_init
     coords = np.array([[0.0, 0.0], [0.5, 0.0], [0.52, 0.032], [0.01, 0.03]], dtype=np.float64)

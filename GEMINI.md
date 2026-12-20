@@ -95,8 +95,8 @@ Element JIT Strategy: Use `--elem_jit jax` for R&D/prototyping (AutoDiff), and s
 ## 4. 10개 후보군 벤치마크 결과 및 최우수 권장 요소
 | 차원 | 추천 요소 조합 (PET + PSA) | 반력 모멘트 $M_{\text{root}}$ | 모멘트 오차 | 중립면 슬립 | 비고 |
 |:---:|:---|:---:|:---:|:---:|:---|
-| **2D 최우수** | **`2D-Opt1` (`CPE4I_CR + CPE4H_CR`)** | **$-0.2307\,\text{N}\cdot\text{mm}$** | **-0.4%** | **$209.9\,\mu\text{m}$** | 9-모드 EAS + Herrmann u-P 완전 적합 |
-| **2D 대안** | **`2D-Opt2` (`CPE4R_CR + CPE4H_CR`)** | $-0.2224\,\text{N}\cdot\text{mm}$ | -4.0% | $209.7\,\mu\text{m}$ | 1점 감차적분 아워글래스 제어 (가장 빠름) |
+| **2D 최우수** | **`2D-Opt1` (`CPE4I + CPE4H`)** | **$-0.2307\,\text{N}\cdot\text{mm}$** | **-0.4%** | **$209.9\,\mu\text{m}$** | 9-모드 EAS + Herrmann u-P 완전 적합 |
+| **2D 대안** | **`2D-Opt2` (`CPE4R + CPE4H`)** | $-0.2224\,\text{N}\cdot\text{mm}$ | -4.0% | $209.7\,\mu\text{m}$ | 1점 감차적분 아워글래스 제어 (가장 빠름) |
 | **3D 최우수** | **`3D-Opt1` (`C3D8I_CR + C3D8H_CR`)** | **$+0.2307\,\text{N}\cdot\text{mm}$** | **-0.4%** | **$209.9\,\mu\text{m}$** | 2D-Opt1과 소수점 6자리 일치, 3D 최고 정밀도 |
 | **3D 고속** | **`3D-Opt2-H` (`C3D8R_CR + C3D8H_CR`)** | **$+0.2544\,\text{N}\cdot\text{mm}$** | **+9.8%** | **$209.9\,\mu\text{m}$** | 1점 감차적분 + u-P, 계산 안정성 최우수 |
 | *(체적잠김)* | `2D-CR` / `3D-CR` (`_CR + _CR`) | $\pm 1.736 \sim 1.738\,\text{N}\cdot\text{mm}$ | +650% (7.5배 폭등) | $209.9\,\mu\text{m}$ | 비압축성 PSA에 u-P 결합 누락 시 체적 잠김 |

@@ -5,7 +5,7 @@ Abaqus Official Benchmark SIMACAEBMKRefMap/simabmk-c-nlgeocantilever:
   "Geometrically nonlinear analysis of a cantilever beam"
 Executes large-deflection geometrically nonlinear benchmarks across ALL
 10 2D elements and 11 3D elements (Total 21 Elements):
-  - 2D: CPE4, CPE4I, CPE4R, CPE4H, CPE4_FBAR, CPE4_CR, CPE3, CPE6, CPE6M, CPE8
+  - 2D: CPE4, CPE4I, CPE4R, CPE4H, CPE3, CPE6, CPE6M, CPE8
   - 3D: C3D8, C3D8I, C3D8R, C3D8H, C3D8_FBAR, C3D8_CR, C3D4, C3D4_ANP, C3D10, C3D10M, C3D6
 
 Generates Figure 1 to Figure 6:
@@ -467,7 +467,7 @@ def main():
         "ux_curve": exact_curves["ux_curve"],
     }
 
-    elements_2d = ["CPE4", "CPE4I", "CPE4R", "CPE4H", "CPE4_FBAR", "CPE4_CR", "CPE3", "CPE6", "CPE6M", "CPE8"]
+    elements_2d = ["CPE4", "CPE4I", "CPE4R", "CPE4H", "CPE3", "CPE6", "CPE6M", "CPE8"]
     elements_3d = ["C3D8", "C3D8I", "C3D8R", "C3D8H", "C3D8_FBAR", "C3D8_CR", "C3D4", "C3D4_ANP", "C3D10", "C3D10M", "C3D6"]
 
     results_coarse: Dict[str, Any] = {}
@@ -522,7 +522,7 @@ def main():
     print("\n" + "-" * 80)
     print("  [3/4] Running Pure Moment 2-Turn Roll-up Test (theta = 4*pi)...")
     print("-" * 80)
-    moment_test_elems = ["CPE4I", "CPE8", "CPE4R", "CPE4_CR", "C3D8I", "C3D8R", "C3D10M", "C3D8_CR"]
+    moment_test_elems = ["CPE4I", "CPE8", "CPE4R", "CPE4", "C3D8I", "C3D8R", "C3D10M", "C3D8_CR"]
 
     for elem in moment_test_elems:
         print(f"  -> Rolling up {elem}...", end=" ", flush=True)

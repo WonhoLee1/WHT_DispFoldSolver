@@ -77,7 +77,7 @@ def _resolve_face_indices(face: str | int, elem_type: str) -> List[int]:
         if isinstance(face, str):
             return _face_lookup(_Q8_FACE_NODES_STR, face, elem_type)
         return [0, 1, 4]
-    elif et_upper in ("QUAD4", "CPE4", "CPS4", "CAX4", "CPE4R", "CPS4R", "CAX4R", "CPE4I", "CPS4I", "CPE4H", "CPS4H", "S4R", "S4", "CPE4_CR", "CPE4I_CR", "CPE4R_CR", "CPE4H_CR", "Q4", "Q4_EAS", "Q4_REDUCED"):
+    elif et_upper in ("QUAD4", "CPE4", "CPS4", "CAX4", "CPE4R", "CPS4R", "CAX4R", "CPE4I", "CPS4I", "CPE4H", "CPS4H", "S4R", "S4", "Q4", "Q4_EAS", "Q4_REDUCED"):
         if isinstance(face, str):
             return _face_lookup(_Q4_FACE_NODES_STR, face, elem_type)
         return _Q4_FACE_NODES.get(face, [0, 1])

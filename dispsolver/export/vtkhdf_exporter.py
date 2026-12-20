@@ -26,8 +26,8 @@ ABAQUS_TO_VTK_TYPE = {
     # 2D Continuum
     "CPE4": VTK_QUAD, "CPS4": VTK_QUAD, "CPE4I": VTK_QUAD, "CPS4I": VTK_QUAD,
     "CPE4R": VTK_QUAD, "CPS4R": VTK_QUAD, "CPE4H": VTK_QUAD, "CPS4H": VTK_QUAD,
-    "CPE4_CR": VTK_QUAD, "CPE4_FBAR": VTK_QUAD, "CPE4I_CR": VTK_QUAD,
-    "CPE4H_CR": VTK_QUAD, "CPE4R_CR": VTK_QUAD, "Q4": VTK_QUAD,
+    
+    "Q4": VTK_QUAD,
     "CPE3": VTK_TRIANGLE, "CPS3": VTK_TRIANGLE, "T3": VTK_TRIANGLE, "CST": VTK_TRIANGLE,
     "CPE6": VTK_QUADRATIC_TRIANGLE, "CPS6": VTK_QUADRATIC_TRIANGLE,
     "CPE6M": VTK_QUADRATIC_TRIANGLE, "CPE6M_CR": VTK_QUADRATIC_TRIANGLE,
@@ -67,7 +67,7 @@ def export_vtkhdf(
     u : np.ndarray
         Nodal displacement vector of length (N_nodes * dim)
     element_type : str
-        Abaqus element type name (e.g. "CPE4", "C3D8", "CPE4I_CR")
+        Abaqus element type name (e.g. "CPE4", "C3D8")
     stresses : np.ndarray, optional
         Element stress tensor array (N_elems, n_components)
     strains : np.ndarray, optional

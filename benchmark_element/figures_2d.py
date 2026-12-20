@@ -148,8 +148,6 @@ def generate_multilayer_two_point_bending_figures(
         ["CPE4I", "Simo-Rifai EAS 비적합", "6 iters", "0.12%", "우수 (순수전단)", "PASS (잠김없음)"],
         ["CPE4R", "감차적분 + FB Hourglass", "7 iters", "0.24%", "우수 (고속)", "PASS (안정)"],
         ["CPE4H", "Herrmann u-P 하이브리드", "6 iters", "0.18%", "우수 (비압축성 PSA)", "PASS (체적보존)"],
-        ["CPE4_FBAR", "Centroid F-bar 체적투영", "6 iters", "0.15%", "우수 (대변형)", "PASS (안정)"],
-        ["CPE4_CR", "공회전 프레임 + SectionCtrl", "5 iters", "0.09%", "최우수 (대회전)", "PASS (최고성능)"],
         ["CPE8", "8절점 세렌디피티 2차", "5 iters", "0.04%", "최우수 (고차곡률)", "PASS (정밀)"],
     ]
 

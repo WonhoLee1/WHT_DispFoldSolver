@@ -647,7 +647,6 @@ def run_all_rollups():
 
     # 2D Candidate Suite
     suite_2d = [
-        ("2D-CR   (CPE4_CR+CPE4_CR)", "CPE4_CR", "CPE4_CR"),
         ("2D-Opt1 (CPE4I+CPE4H)",     "CPE4I",   "CPE4H"),
         ("2D-CPE6M (CPE6M+CPE4H)",   "CPE6M",   "CPE4H"),
         ("2D-Opt2 (CPE4R+CPE4H)",     "CPE4R",   "CPE4H"),

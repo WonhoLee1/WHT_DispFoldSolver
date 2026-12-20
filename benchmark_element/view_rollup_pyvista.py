@@ -41,10 +41,9 @@ MESHES_DIR = RESULTS_DIR / "meshes"
 FIGURES_DIR = repo_root / "dev_log" / "figures"
 FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
-# 10 Benchmark Candidates in Display Order
+# 9 Benchmark Candidates in Display Order
 CANDIDATE_CASES = [
     # 2D Suite
-    ("2D_CR",     "2D-CR",     "CPE4_CR + CPE4_CR",  "2D Polar Co-Rotational (Shear/Vol Locked)"),
     ("2D_Opt1",   "2D-Opt1",   "CPE4I + CPE4H",      "2D Recommended (EAS Incompatible + u-P Hybrid)"),
     ("2D_CPE6M",  "2D-CPE6M",  "CPE6M + CPE4H",      "2D Mixed Conformal (Quadratic Tri + Linear Quad)"),
     ("2D_Opt2",   "2D-Opt2",   "CPE4R + CPE4H",      "2D Reduced Integration (Hourglass + u-P Hybrid)"),
@@ -570,7 +569,7 @@ def capture_all_screenshots() -> List[Path]:
 def build_montage(case_images: Dict[str, Path], output_path: Path):
     """
     Combines 10 screenshots into a clean 2x5 grid montage with clear metadata cards.
-    Row 1: 2D Candidates (2D-CR, 2D-Opt1, 2D-CPE6M, 2D-Opt2, 2D-Base)
+    Row 1: 2D Candidates (2D-Opt1, 2D-CPE6M, 2D-Opt2, 2D-Base)
     Row 2: 3D Candidates (3D-CR, 3D-Opt1, 3D-Opt2-H, 3D-Opt2, 3D-Base)
     """
     cols = 5
@@ -601,7 +600,7 @@ def build_montage(case_images: Dict[str, Path], output_path: Path):
         fill=(170, 185, 205)
     )
 
-    row1_keys = ["2D_CR", "2D_Opt1", "2D_CPE6M", "2D_Opt2", "2D_Base"]
+    row1_keys = ["2D_Opt1", "2D_CPE6M", "2D_Opt2", "2D_Base"]
     row2_keys = ["3D_CR", "3D_Opt1", "3D_Opt2_H", "3D_Opt2", "3D_Base"]
 
     for r_idx, row_keys in enumerate([row1_keys, row2_keys]):

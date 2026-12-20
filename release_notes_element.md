@@ -49,7 +49,7 @@ python -m tests.element_contract.test_contract
 | CPE4I/C3D8I | EAS incompatible | 동일 + CR 외피 | 롤업 동점 |
 | CPE4H/C3D8H | u-p hybrid | 동일 + CR 외피 | PSA 필수 |
 | CPE4IH/C3D8IH | EAS + linear hybrid p | 동일(2단계 Schur 응축) + CR 외피 | 전단+체적 잠김 동시 소거 |
-| F-bar | C3D8 volumetrics | C3D8_FBAR + CPE4_FBAR | nu 0.499 한계 공유 |
+| F-bar | C3D8 volumetrics | C3D8_FBAR (`CPE4_FBAR` 는 2026-12-19 삭제, `CPE4` 로 통합) | nu 0.499 한계 공유 |
 | MITC4 | S4 | MITC4+ (자작) | Scordelis 0.28% |
 | CPE6M | 접촉용 삼각형 | CR 래핑済 | 굽힘행은 오수락 — 제외 |
 
@@ -82,7 +82,7 @@ python -m tests.element_contract.test_contract
 - `tests/test_coh2d4.py` — COH2D4 11종 무결성 검증 테스트 스위트 (11/11 All Green)
 - `dispsolver/element_shell/mitc4_plus_numba.py` — 전단 관례 혼합 수정 (2026-09-19, untracked)
 - `dispsolver/solver_shell/dynamic_shell.py` — 6-DOF 쉘 솔버 (untracked)
-- `dispsolver/element2d/cr_wrapper_2d.py` — CR 래퍼 (`CPE4I_CR`, `CPE4H_CR`, `CPE4IH_CR`, `CPE4R_CR`, `CPE6M_CR`)
+- `dispsolver/element2d/cr_wrapper_2d.py` — CR 래퍼 (`CPE4I`, `CPE4H`, `CPE4IH`, `CPE4R`, `CPE6M` 의 NLGEOM=YES 경로)
 - `dispsolver/element3d/cr_wrapper_3d.py` — 3D CR 래퍼 (`C3D8I_CR`, `C3D8IH_CR`, `C3D8R_CR`, `SOLID_SHELL_CR`)
 - `tests/element_contract/` — C1–C11 게이트 + `_XFAIL` 특성화 베이스라인 (`CPE4IH` C6/C7/C8 xfail 해소 완료)
 - `benchmark_element/benchmark_shell_mitc.py` — Scordelis-Lo 러너 (untracked)

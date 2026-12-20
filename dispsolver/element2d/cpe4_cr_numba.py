@@ -1,7 +1,7 @@
 """
 cpe4_cr_numba.py
 ================
-Numba JIT accelerated 4-node Co-rotational Quadrilateral (CPE4_CR).
+Numba JIT accelerated 4-node Co-rotational Quadrilateral (CPE4).
 Felippa & Haugen (2005) unified small-strain corotational frame + Hughes B-bar.
 SectionControls distortion control and anti-inversion support.
 Equivalents: Abaqus CPE4 with *SECTION CONTROLS.
@@ -53,7 +53,7 @@ def compute_cpe4_cr_element_numba(
     elem_stress_init: np.ndarray = None
 ):
     """
-    Computes 8x8 Ke and 8-element fe for 1 CPE4_CR element with corotational kinematics.
+    Computes 8x8 Ke and 8-element fe for 1 CPE4 element with corotational kinematics.
     elem_stress_init: (4,) Abaqus plane order xx yy zz xy -- *INITIAL CONDITIONS,
     TYPE=STRESS carried with the element (force added in the element frame
     before the co-rotational transform, A13-1).

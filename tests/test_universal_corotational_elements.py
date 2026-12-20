@@ -150,7 +150,7 @@ def test_c3d8_corotational_rigid_rotation_invariance(kernel):
 # ==============================================================================
 
 def test_dynamic2d_nlgeom_auto_promotion():
-    """Verify that CPE4I is automatically mapped to CPE4I_CR (kernel group 11) when nlgeom=True."""
+    """Verify that CPE4I is automatically mapped to CPE4I (kernel group 11) when nlgeom=True."""
     mesh = Mesh2D()
     mesh.add_node(1, 0.0, 0.0)
     mesh.add_node(2, 1.0, 0.0)
@@ -159,7 +159,7 @@ def test_dynamic2d_nlgeom_auto_promotion():
     mesh.add_element(1, [1, 2, 3, 4], elem_type="CPE4I")
 
     solver_nlgeom = DynamicSolver2D(mesh, nlgeom=True)
-    # k=11 corresponds to CPE4I_CR
+    # k=11 corresponds to CPE4I
     ks_nlgeom = [k[0] if isinstance(k, tuple) else k for k in solver_nlgeom.elem_kernel_groups.keys()]
     assert 11 in ks_nlgeom
 

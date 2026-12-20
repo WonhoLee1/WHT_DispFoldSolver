@@ -188,7 +188,7 @@ def main():
     print("==========================================================================")
 
     results_2d = {}
-    elements_2d = ["CPE4_CR", "CPE4I_CR", "CPE4R_CR", "CPE4H_CR"]
+    elements_2d = ["CPE4", "CPE4I", "CPE4R", "CPE4H"]
     for et in elements_2d:
         res = run_simple_shear_2d(et)
         results_2d[et] = res

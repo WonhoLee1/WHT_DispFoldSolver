@@ -57,8 +57,6 @@ def generate_nlgeo_cantilever_figures(
         "CPE4I": "#1f77b4",
         "CPE4R": "#aec7e8",
         "CPE4H": "#17becf",
-        "CPE4_FBAR": "#9edae5",
-        "CPE4_CR": "#393b79",
         "CPE3": "#d62728",
         "CPE6": "#2ca02c",
         "CPE6M": "#98df8a",

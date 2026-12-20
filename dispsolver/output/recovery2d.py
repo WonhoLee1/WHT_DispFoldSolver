@@ -11,7 +11,7 @@ converged SDV row (copied, never written back, dt=0 so viscoelastic history
 and plastic state do not advance):
 
 - CPE4 (k=0/5): per-GP compatible strain B_q u (+ the kernel's B-bar
-  volumetric correction when nu > 0.45, and the centroid-volume B-bar of the
+  volumetric correction (CPE4: always), and the centroid-volume B-bar of the
   k=5 elastic-only kernel). k=5 is linear-elastic-only by construction.
 - CPE4I (k=1/11): per-GP strain B_q u + M_q alpha with alpha from the same
   element-internal equilibrium solve as the kernel (fa(alpha) = 0, up to 30
@@ -451,12 +451,12 @@ def _recover_element_cauchy(el: Any, et: str, e_idx: int,
     if kernel in (1, 11):
         return _recover_cpe4i(el, et, e_idx, u_nodes, mesh, nid_to_idx,
                               elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom)
-    if kernel in (0, 5, 4):
+    if kernel in (0, 5):
         return _recover_cpe4(el, et, e_idx, u_nodes, mesh, nid_to_idx,
                              elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom)
     if kernel is None:
         # No dispatch map (e.g. hand-built solvers): pick by element type.
-        if et in ("CPE4", "CPS4", "CPE4_CR", "CPE4_FBAR", "Q4_EAS", "Q4_HYBRID",
+        if et in ("CPE4", "CPS4", "Q4_EAS", "Q4_HYBRID",
                   "Q4_REDUCED", "Q4_COROTATIONAL"):
             return _recover_cpe4(el, et, e_idx, u_nodes, mesh, nid_to_idx,
                                  elem_mat_types, elem_props, elem_sdvs, 0, nlgeom)
@@ -593,27 +593,25 @@ def _recover_cpe4(el, et, e_idx, u_nodes, mesh, nid_to_idx,
         nu = float(props[1]) if len(props) > 1 else 0.3
         if nu > 0.499999:
             nu = 0.499999
-        if nu > 0.45:
-            # kernel B-bar: element-averaged (B0+B1) volumetric part
-            Bvb = np.zeros(8)
-            tot = 0.0
-            for q in range(4):
-                for m in range(8):
-                    Bvb[m] += (Bq[q, 0, m] + Bq[q, 1, m]) * dVq[q]
-                tot += dVq[q]
-            if tot <= 0.0:
-                return None
-            Bvb /= tot
-            strains = []
-            for q in range(4):
-                B = Bq[q].copy()
-                for m in range(8):
-                    d = (Bvb[m] - B[0, m] - B[1, m]) / 2.0
-                    B[0, m] += d
-                    B[1, m] += d
-                strains.append(B @ u_elem)
-        else:
-            strains = [Bq[q] @ u_elem for q in range(4)]
+        # kernel B-bar: element-averaged (B0+B1) volumetric part (kernel 0 keeps CPS4 fully integrated)
+        Bvb = np.zeros(8)
+        tot = 0.0
+        for q in range(4):
+            for m in range(8):
+                Bvb[m] += (Bq[q, 0, m] + Bq[q, 1, m]) * dVq[q]
+            tot += dVq[q]
+        if tot <= 0.0:
+            return None
+        Bvb /= tot
+        bbar = not (kernel == 0 and et in _CPS_TYPES)
+        strains = []
+        for q in range(4):
+            B = Bq[q].copy()
+            for m in range(8):
+                d = (Bvb[m] - B[0, m] - B[1, m]) / 2.0 if bbar else 0.0
+                B[0, m] += d
+                B[1, m] += d
+            strains.append(B @ u_elem)
     stresses: List[np.ndarray] = []
     weights: List[float] = []
     for q in range(4):
@@ -1043,110 +1041,85 @@ def _small_strain_cauchy(eps3: np.ndarray, mat_type: int, props: np.ndarray,
 
 def _recover_centroid_fallback(el, et, e_idx, u_nodes, mesh, nid_to_idx,
                                elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom):
-    """Centroid small-strain path for non-quad families (and k=4 F-bar Green path)."""
+    """Centroid small-strain path for non-quad families."""
     mp = _mat_props_sdv(elem_mat_types, elem_props, elem_sdvs, e_idx, 1)
     if mp is None:
         return None
     mat_type, props, sdv1 = mp
-    if kernel == 4:
-        F2d = _compute_2d_centroid_F(el, u_nodes, mesh, nid_to_idx)
-        if F2d is None:
-            return None
-        F3d = np.eye(3)
-        F3d[:2, :2] = F2d
-        detF = float(np.linalg.det(F3d))
-        if not np.isfinite(detF) or detF <= 0.0:
-            return None
-        C = F3d.T @ F3d
-        E3d = 0.5 * (C - np.eye(3))
-        E_voigt = np.array([E3d[0, 0], E3d[1, 1], E3d[2, 2],
-                            2.0 * E3d[0, 1], 2.0 * E3d[0, 2], 2.0 * E3d[1, 2]])
-        try:
-            S_voigt, _, _, err = material_dispatch_3d(
-                int(mat_type), np.ascontiguousarray(props),
-                np.ascontiguousarray(np.array(sdv1[0], copy=True)),
-                np.ascontiguousarray(E_voigt), np.ascontiguousarray(F3d), float(detF), 0.0)
-        except Exception:
-            return None
-        if int(err) != 0:
-            return None
-        out = _push_cauchy(
-            np.array([S_voigt[0], S_voigt[1], S_voigt[2], S_voigt[3]]), F2d)
-    else:
-        eps3 = _centroid_small_strain_eps(el, u_nodes, mesh, nid_to_idx)
+    eps3 = _centroid_small_strain_eps(el, u_nodes, mesh, nid_to_idx)
+    if eps3 is None:
+        return None
+    node_ids = list(getattr(el, "node_ids", []))
+    nn = len(node_ids)
+    R = None
+    if nlgeom and kernel in _LS_CR_KERNELS and nn in (3, 6, 8):
+        coords = np.array([[mesh.nodes[nid].x, mesh.nodes[nid].y]
+                           for nid in node_ids])
+        u_elem = np.zeros(2 * nn)
+        for a, nid in enumerate(node_ids):
+            u_elem[2 * a:2 * a + 2] = u_nodes[nid_to_idx[nid]]
+        R, u_loc = _ls_frame_numpy(coords, u_elem)
+        tmp = np.zeros_like(u_nodes)
+        tmp[:] = u_nodes
+        loc = u_loc.reshape(-1, 2)
+        for a, nid in enumerate(node_ids):
+            tmp[nid_to_idx[nid]] = loc[a]
+        eps3 = _centroid_small_strain_eps(el, tmp, mesh, nid_to_idx)
         if eps3 is None:
             return None
-        node_ids = list(getattr(el, "node_ids", []))
-        nn = len(node_ids)
-        R = None
-        if nlgeom and kernel in _LS_CR_KERNELS and nn in (3, 6, 8):
-            coords = np.array([[mesh.nodes[nid].x, mesh.nodes[nid].y]
-                               for nid in node_ids])
-            u_elem = np.zeros(2 * nn)
-            for a, nid in enumerate(node_ids):
-                u_elem[2 * a:2 * a + 2] = u_nodes[nid_to_idx[nid]]
-            R, u_loc = _ls_frame_numpy(coords, u_elem)
-            tmp = np.zeros_like(u_nodes)
-            tmp[:] = u_nodes
-            loc = u_loc.reshape(-1, 2)
-            for a, nid in enumerate(node_ids):
-                tmp[nid_to_idx[nid]] = loc[a]
-            eps3 = _centroid_small_strain_eps(el, tmp, mesh, nid_to_idx)
-            if eps3 is None:
-                return None
-        elif nlgeom and kernel in (5, 11, 12, 13, 21) and nn == 4:
-            # Edge-frame CR kernels reaching the fallback (k=21 CPE4IH; the
-            # dedicated _recover_* functions handle 5/11/12/13).  Mirror of
-            # _extract_corotational_variational_quad2d -- the kernel runs its
-            # small-strain law in this frame.
-            coords = np.array([[mesh.nodes[nid].x, mesh.nodes[nid].y]
-                               for nid in node_ids])
-            u_elem = np.zeros(2 * nn)
-            for a, nid in enumerate(node_ids):
-                u_elem[2 * a:2 * a + 2] = u_nodes[nid_to_idx[nid]]
-            R, u_loc = _edge_frame_quad_numpy(coords, u_elem)
-            tmp = np.zeros_like(u_nodes)
-            tmp[:] = u_nodes
-            loc = u_loc.reshape(-1, 2)
-            for a, nid in enumerate(node_ids):
-                tmp[nid_to_idx[nid]] = loc[a]
-            eps3 = _centroid_small_strain_eps(el, tmp, mesh, nid_to_idx)
-            if eps3 is None:
-                return None
-        elif nlgeom and kernel == 14 and nn == 6:
-            # CPE6M co-rotational: base-side frame (mirror of
-            # _extract_corotational_frame_tri6_2d) -- the kernel runs its
-            # small-strain law in this frame, so the recovery must too.
-            coords = np.array([[mesh.nodes[nid].x, mesh.nodes[nid].y]
-                               for nid in node_ids])
-            u_elem = np.zeros(2 * nn)
-            for a, nid in enumerate(node_ids):
-                u_elem[2 * a:2 * a + 2] = u_nodes[nid_to_idx[nid]]
-            x_curr = coords + u_elem.reshape(-1, 2)
-            v_ref = coords[1] - coords[0]
-            v_cur = x_curr[1] - x_curr[0]
-            lr = float(np.hypot(v_ref[0], v_ref[1])) or 1e-14
-            lc = float(np.hypot(v_cur[0], v_cur[1])) or 1e-14
-            er, ec = v_ref / lr, v_cur / lc
-            c = float(ec[0] * er[0] + ec[1] * er[1])
-            s = float(ec[1] * er[0] - ec[0] * er[1])
-            R = np.array([[c, s], [-s, c]], dtype=np.float64)
-            xc_ref, xc_cur = coords.mean(axis=0), x_curr.mean(axis=0)
-            loc = np.zeros_like(u_elem.reshape(-1, 2))
-            for a in range(6):
-                loc[a] = R @ (x_curr[a] - xc_cur) - (coords[a] - xc_ref)
-            tmp = np.zeros_like(u_nodes)
-            tmp[:] = u_nodes
-            for a, nid in enumerate(node_ids):
-                tmp[nid_to_idx[nid]] = loc[a]
-            eps3 = _centroid_small_strain_eps(el, tmp, mesh, nid_to_idx)
-            if eps3 is None:
-                return None
-        out = _small_strain_cauchy(eps3, mat_type, props, sdv1[0])
-        if out is None:
+    elif nlgeom and kernel in (5, 11, 12, 13, 21) and nn == 4:
+        # Edge-frame CR kernels reaching the fallback (k=21 CPE4IH; the
+        # dedicated _recover_* functions handle 5/11/12/13).  Mirror of
+        # _extract_corotational_variational_quad2d -- the kernel runs its
+        # small-strain law in this frame.
+        coords = np.array([[mesh.nodes[nid].x, mesh.nodes[nid].y]
+                           for nid in node_ids])
+        u_elem = np.zeros(2 * nn)
+        for a, nid in enumerate(node_ids):
+            u_elem[2 * a:2 * a + 2] = u_nodes[nid_to_idx[nid]]
+        R, u_loc = _edge_frame_quad_numpy(coords, u_elem)
+        tmp = np.zeros_like(u_nodes)
+        tmp[:] = u_nodes
+        loc = u_loc.reshape(-1, 2)
+        for a, nid in enumerate(node_ids):
+            tmp[nid_to_idx[nid]] = loc[a]
+        eps3 = _centroid_small_strain_eps(el, tmp, mesh, nid_to_idx)
+        if eps3 is None:
             return None
-        if R is not None:
-            out = _rotate_stress_to_global(out, R)
+    elif nlgeom and kernel == 14 and nn == 6:
+        # CPE6M co-rotational: base-side frame (mirror of
+        # _extract_corotational_frame_tri6_2d) -- the kernel runs its
+        # small-strain law in this frame, so the recovery must too.
+        coords = np.array([[mesh.nodes[nid].x, mesh.nodes[nid].y]
+                           for nid in node_ids])
+        u_elem = np.zeros(2 * nn)
+        for a, nid in enumerate(node_ids):
+            u_elem[2 * a:2 * a + 2] = u_nodes[nid_to_idx[nid]]
+        x_curr = coords + u_elem.reshape(-1, 2)
+        v_ref = coords[1] - coords[0]
+        v_cur = x_curr[1] - x_curr[0]
+        lr = float(np.hypot(v_ref[0], v_ref[1])) or 1e-14
+        lc = float(np.hypot(v_cur[0], v_cur[1])) or 1e-14
+        er, ec = v_ref / lr, v_cur / lc
+        c = float(ec[0] * er[0] + ec[1] * er[1])
+        s = float(ec[1] * er[0] - ec[0] * er[1])
+        R = np.array([[c, s], [-s, c]], dtype=np.float64)
+        xc_ref, xc_cur = coords.mean(axis=0), x_curr.mean(axis=0)
+        loc = np.zeros_like(u_elem.reshape(-1, 2))
+        for a in range(6):
+            loc[a] = R @ (x_curr[a] - xc_cur) - (coords[a] - xc_ref)
+        tmp = np.zeros_like(u_nodes)
+        tmp[:] = u_nodes
+        for a, nid in enumerate(node_ids):
+            tmp[nid_to_idx[nid]] = loc[a]
+        eps3 = _centroid_small_strain_eps(el, tmp, mesh, nid_to_idx)
+        if eps3 is None:
+            return None
+    out = _small_strain_cauchy(eps3, mat_type, props, sdv1[0])
+    if out is None:
+        return None
+    if R is not None:
+        out = _rotate_stress_to_global(out, R)
     if et in _CPS_TYPES:
         out[2] = 0.0
     return out

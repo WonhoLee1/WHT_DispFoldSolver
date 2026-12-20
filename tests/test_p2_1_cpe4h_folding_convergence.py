@@ -1,6 +1,6 @@
-"""P2-1 Stage 1 RED test: ex12/teardrop PSA CPE4H_CR folding convergence past Step 31.
+"""P2-1 Stage 1 RED test: ex12/teardrop PSA CPE4H folding convergence past Step 31.
 
-Uses the exact 2D-Opt1 teardrop model (`CPE4I_CR` + `CPE4H_CR` + `CPE4_CR`) at
+Uses the exact 2D-Opt1 teardrop model (`CPE4I` + `CPE4H` + `CPE4`) at
 1.0 deg/step (`max_iters=25`, `tol=1e-4`). On base `9bbd103`, Step 30 converges
 with `min_J_PSA=0.7231 > 0` and Step 31 (`31.0 deg`) fails solely due to slow
 linear convergence (`0.71x`/iter) exhausting `max_iters=25` while `min_J_PSA=0.7061 > 0`.

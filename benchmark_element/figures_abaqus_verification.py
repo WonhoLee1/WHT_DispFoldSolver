@@ -50,10 +50,10 @@ def plot_shear_300():
     ax2d.plot(gamma_arr, s11_dienes, "k:", linewidth=1.5, label="Dienes (1979) 이론해 S11 (정규응력)")
 
     styles = {
-        "CPE4_CR": ("#1f77b4", "-"),
-        "CPE4I_CR": ("#2ca02c", "--"),
-        "CPE4R_CR": ("#ff7f0e", "-."),
-        "CPE4H_CR": ("#d62728", ":"),
+        "CPE4": ("#1f77b4", "-"),
+        "CPE4I": ("#2ca02c", "--"),
+        "CPE4R": ("#ff7f0e", "-."),
+        "CPE4H": ("#d62728", ":"),
     }
 
     for et, (color, ls) in styles.items():

@@ -4,9 +4,9 @@ cr_wrapper_2d.py
 Universal Co-Rotational (CR) Kinematic Wrapper for 2D Solid Elements.
 Enables large-rotation, geometrically non-linear (NLGEOM) capability
 for arbitrary 2D core element formulations:
-- CPE4I_CR: 4-node Incompatible EAS Quad + Corotational
-- CPE4H_CR: 4-node Mixed u-P Hybrid Quad + Corotational
-- CPE4R_CR: 4-node Reduced-Integration Hourglass Quad + Corotational
+- CPE4I: 4-node Incompatible EAS Quad + Corotational
+- CPE4H: 4-node Mixed u-P Hybrid Quad + Corotational
+- CPE4R: 4-node Reduced-Integration Hourglass Quad + Corotational
 - CPE6M_CR: 6-node Modified Quadratic Triangle + Corotational
 
 Theory:
@@ -286,7 +286,7 @@ def _transform_corotational_system_tri6_2d(R: np.ndarray, f_loc: np.ndarray, K_l
 
 
 # ==============================================================================
-# Specific Element Compute Kernels (CPE4I_CR, CPE4H_CR, CPE4R_CR, CPE6M_CR)
+# Specific Element Compute Kernels (CPE4I, CPE4H, CPE4R, CPE6M_CR)
 # ==============================================================================
 # A13-1: every compute_*_cr takes an optional elem_stress_init row (Abaqus
 # plane order xx yy zz xy) and adds its force IN THE ELEMENT FRAME (reference

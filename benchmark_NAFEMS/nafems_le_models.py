@@ -387,7 +387,7 @@ def build_nafems_le4_2d_mesh(
             nid += 1
 
     elem_id = 1
-    if elem_type in ("CPE4", "CPE4I", "CPE4R", "CPE4H", "CPE4_FBAR", "CPE4_CR"):
+    if elem_type in ("CPE4", "CPE4I", "CPE4R", "CPE4H"):
         for j in range(ntheta):
             for i in range(nr):
                 n1 = int(node_grid[i, j])

@@ -56,7 +56,7 @@
 - `C3D6` : 6절점 선형 쐐기(Wedge/Prism) 요소
 
 ### 2D Plane-Strain Elements (10개)
-- `CPE4`, `CPE4I`, `CPE4R`, `CPE4H`, `CPE4_FBAR`, `CPE4_CR`, `CPE3`, `CPE6`, `CPE6M`, `CPE8`
+- `CPE4`, `CPE4I`, `CPE4R`, `CPE4H`, `CPE3`, `CPE6`, `CPE6M`, `CPE8`
 
 ---
 

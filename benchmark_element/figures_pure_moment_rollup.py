@@ -39,7 +39,6 @@ def plot_pure_moment_rollup_figures(json_path: Path, output_path: Path):
     y_exact = Z_MID + R_THEORY * (1.0 - np.cos(s_vals / R_THEORY))
 
     colors_2d = {
-        "2D-CR   (CPE4_CR+CPE4_CR)": "#008080",
         "2D-Opt1 (CPE4I+CPE4H)": "#1f77b4",
         "2D-CPE6M (CPE6M+CPE4H)": "#9467bd",
         "2D-Opt2 (CPE4R+CPE4H)": "#2ca02c",

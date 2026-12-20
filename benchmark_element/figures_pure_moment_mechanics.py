@@ -45,7 +45,6 @@ def plot_rollup_mechanics():
 
     # Color Palette
     colors = {
-        "2D-CR   (CPE4_CR+CPE4_CR)": "#008080",  # Teal
         "2D-Opt1 (CPE4I+CPE4H)":     "#1f77b4",  # Blue
         "2D-CPE6M (CPE6M+CPE4H)":   "#2ca02c",  # Green
         "2D-Opt2 (CPE4R+CPE4H)":     "#ff7f0e",  # Orange

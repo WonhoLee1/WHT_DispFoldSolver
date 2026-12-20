@@ -527,22 +527,14 @@ _ELEMENT_TYPE_ALIASES = {
     # J2-plasticity co-rotational (this block, PET/GLASS) and finite-
     # strain viscoelastic UL (CPE4I/CPE4H/CPE4IH/CPE4RH already ARE their
     # own canonical names, see _VISCO_*_TYPES above, PSA) -- so the same
-    # bare Abaqus name can't alias to both. This family gets a `_COR`
+    # bare Abaqus name can't alias to both. This family used to carry `CPE4*_COR/_CR` aliases; they were removed 2026-12-19
+    # (not Abaqus names): use the `Q4_COROTATIONAL*` names. Former note: a `_COR`
     # suffix to disambiguate (matches real Abaqus practice where the
     # element name is formulation-only and any material can be assigned
     # to it -- this codebase instead picks the material-appropriate
     # kernel by a literal string dispatch, so the two must stay distinct
     # strings even though "CPE4I" is the honest Abaqus name for both).
     "CPE4": "Q4",
-    "CPE4_COR": "Q4_COROTATIONAL",
-    "CPE4_CR": "Q4_COROTATIONAL",
-    "CPE4_COROTATIONAL": "Q4_COROTATIONAL",
-    "CPE4I_COR": "Q4_COROTATIONAL_EAS",
-    "CPE4I_CR": "Q4_COROTATIONAL_EAS",
-    "CPE4H_COR": "Q4_COROTATIONAL_HYBRID",
-    "CPE4H_CR": "Q4_COROTATIONAL_HYBRID",
-    "CPE4IH_COR": "Q4_COROTATIONAL_HYBRID_EAS",
-    "CPE4IH_CR": "Q4_COROTATIONAL_HYBRID_EAS",
     # Deliberately NOT aliasing "CPE4S"/"CPE4SH"/"CPE4S_COR"/"CPE4SH_COR"
     # (removed 2026-09-11): those names assert an Abaqus element that does
     # not exist. No Abaqus element applies selective reduced integration to

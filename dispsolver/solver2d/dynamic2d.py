@@ -3,7 +3,7 @@ dynamic2d.py
 ============
 Production 2D Non-linear Implicit Dynamic & Quasi-static FE Solver.
 Mirrors DynamicSolver3D architecture for 100% parity across dimensions:
-  - Heterogeneous element kernel grouping (CPE4, CPE4I, CPE4R, CPE4H, CPE4_FBAR, CPE4_CR, CPE3, CPE6, CPE6M, CPE8)
+  - Heterogeneous element kernel grouping (CPE4, CPE4I, CPE4R, CPE4H, CPE3, CPE6, CPE6M, CPE8)
   - Data-Oriented Design (DOD) with Numba OpenMP parallel element kernels
   - Exact Dirichlet penalty enforcement and Abaqus 0.5% residual convergence criteria
   - Kinematic BC full-step handling on iter 1 & robust Armijo line search
@@ -293,6 +293,8 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         self._elem_thickness = np.ones(len(elements_list), dtype=np.float64)
         failures: Dict[str, str] = {}
         subst: Dict[str, str] = {}
+        # CPS* elements keep full integration in the kernels CPE4 shares with them
+        self.elem_plane_stress = np.zeros(len(elements_list), dtype=bool)
         for idx, elem in enumerate(elements_list):
             et = elem.elem_type.upper()
             pid = getattr(elem, "pid", 0)
@@ -332,6 +334,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 failures.setdefault(et, f"element type {et}: plane stress is not implemented in the 2D solver "
                                         f"(it would run as plane strain); only linear elastic nu=0 material is equivalent")
                 continue
+            self.elem_plane_stress[idx] = desc is not None and desc.plane_stress
             if notes:
                 subst[et] = "; ".join(notes)
             t_e = 1.0 if k in _NO_THICK_KERNELS else float(_tmap.get(pid, 1.0))
@@ -599,7 +602,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                     u_eval, sub_mat, sub_props, sub_sdvs, dt)
             elif k == 0:
                 from dispsolver.element2d.cpe4_numba import assemble_mesh_cpe4_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
+                f_sub, K_sub, err = assemble_mesh_cpe4_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_plane_stress=self.elem_plane_stress[elem_indices])
             elif k == 1:
                 from dispsolver.element2d.cpe4i_numba import assemble_mesh_cpe4i_numba
                 f_sub, K_sub, err = assemble_mesh_cpe4i_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
@@ -614,9 +617,6 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             elif k == 3:
                 from dispsolver.element2d.cpe4h_numba import assemble_mesh_cpe4h_numba
                 f_sub, K_sub, err = assemble_mesh_cpe4h_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
-            elif k == 4:
-                from dispsolver.element2d.cpe4_fbar_numba import assemble_mesh_cpe4_fbar_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4_fbar_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 5:
                 from dispsolver.element2d.cpe4_cr_numba import assemble_mesh_cpe4_cr_numba
                 f_sub, K_sub, err = assemble_mesh_cpe4_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])

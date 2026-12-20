@@ -70,3 +70,29 @@ def test_multilayer_mesh_generation(elem_type):
     assert len(groups["right"]) > 0
     assert len(groups["apex_nodes"]) > 0
     assert set(pids.values()) == {1, 2, 3}
+
+
+def test_cpe4_is_selectively_reduced_at_every_nu_and_cps4_is_not():
+    """Abaqus CPE4: volumetric strain sampled by its element average whatever nu is (CPS4: full integration).
+
+    Hourglass field ux = xy on the [-1, 1] square (exx = y, gxy = x). Full plane-strain integration stores
+    u.K.u = 4 (lambda + 3 mu) / 3; with the averaged volumetric strain lambda drops out and it is 8 mu / 3.
+    """
+    from dispsolver.element2d.cpe4_numba import assemble_mesh_cpe4_numba
+    from dispsolver.material3d.numba_materials import MAT_LINEAR_ELASTIC
+
+    coords = np.array([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]])
+    conn = np.array([[0, 1, 2, 3]], dtype=np.int64)
+    u = np.array([1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0, 0.0])
+    E, nu = 1000.0, 0.3
+    mu, lam = E / (2 * (1 + nu)), E * nu / ((1 + nu) * (1 - 2 * nu))
+
+    def energy(plane_stress):
+        _, k, err = assemble_mesh_cpe4_numba(
+            coords, conn, np.zeros(8), np.array([MAT_LINEAR_ELASTIC]), np.array([[E, nu]]), np.zeros((1, 4, 7)), 1.0,
+            elem_plane_stress=np.array([plane_stress]))
+        assert err == 0
+        return u @ k[0] @ u
+
+    assert energy(False) == pytest.approx(8 * mu / 3, rel=1e-12)
+    assert energy(True) == pytest.approx(4 * (lam + 3 * mu) / 3, rel=1e-12)

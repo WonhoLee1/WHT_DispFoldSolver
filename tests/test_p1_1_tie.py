@@ -350,8 +350,17 @@ def test_adjust_moves_the_secondary_nodes_onto_the_main_surface_without_strain()
 # ---------------------------------------------------------------------------------------------------
 
 _DRIVE = {2: (0.15, 0.2), 3: (0.1, -0.08, 0.2)}
-# elements whose own tangent is exact: CPE4 and C3D8 are 5-10 % off at these strains with or without a tie
-_EXACT_TANGENT = {2: "CPE4_FBAR", 3: "C3D8_FBAR"}
+# elements whose own tangent is exact: CPE4 and C3D8 are 5-10 % off at these strains with a linear elastic
+# material, with or without a tie. With a hyperelastic law CPE4 runs its finite-strain F-bar kernel.
+_EXACT_TANGENT = {2: "CPE4", 3: "C3D8_FBAR"}
+
+
+def _exact_material(m):
+    """Give a 2D model of _EXACT_TANGENT the neo-Hookean law of its (E, nu)."""
+    if m.dim == 2:
+        for mat in m.materials.values():
+            mu, K = mat.E / (2 * (1 + mat.nu)), mat.E / (3 * (1 - 2 * mat.nu))
+            mat.Hyperelastic("NEO_HOOKEAN", n=1, table=[[mu / 2, 2 / K]])
 
 
 @pytest.mark.parametrize("dim", [2, 3])
@@ -359,12 +368,14 @@ def test_plain_and_hooks_newton_loops_agree_and_reactions_balance(dim):
     drive = {f"u{d + 1}": v for d, v in enumerate(_DRIVE[dim])}
     fixed = {f"u{d + 1}": 0.0 for d in range(dim)}
     m, st = _stack(dim, nlgeom=True, n_inc=4, etype=_EXACT_TANGENT[dim])
+    _exact_material(m)
     m.DisplacementBC(name="Base", createStepName="S", region="LO.BOT", **fixed)
     m.DisplacementBC(name="Drive", createStepName="S", region="UP.TOP", **drive)
     st.extrapolation = "NO"                                        # solve_step has no initial estimate either
     ref, sys = _run(m, st)                                         # solver.solve
 
     m2, _ = _stack(dim, nlgeom=True, n_inc=4, etype=_EXACT_TANGENT[dim])
+    _exact_material(m2)
     solver, sys2 = m2.create_solver(dim=dim)
     for k in range(1, 5):
         for i in sys2.global_nsets["LO.BOT"]:
@@ -391,6 +402,7 @@ def test_plain_and_hooks_newton_loops_agree_and_reactions_balance(dim):
 @pytest.mark.parametrize("dim", [2, 3])
 def test_condensed_tangent_is_the_jacobian_of_the_condensed_residual(dim):
     m, _ = _stack(dim, nlgeom=True, etype=_EXACT_TANGENT[dim])
+    _exact_material(m)
     solver, sys = m.create_solver(dim=dim)
     rng = np.random.default_rng(5)
     slave = sys.dof_map.transl_dofs[sys.global_nsets["UP.BOT"]].ravel()
@@ -500,6 +512,7 @@ def test_emcs_integrator_refuses_a_tie():
 @pytest.mark.parametrize("dim", [2, 3])
 def test_condensed_tangent_through_tie_and_rigid_body_at_a_rotated_state(dim):
     m, _ = _on_rigid_base(dim, nlgeom=True, etype=_EXACT_TANGENT[dim])
+    _exact_material(m)
     solver, sys = m.create_solver(dim=dim)
     dm = sys.dof_map
     eliminated = np.union1d(dm.transl_dofs[sys.global_nsets["UP.BOT"]], dm.transl_dofs[sys.global_nsets["LO.ALLN"]])

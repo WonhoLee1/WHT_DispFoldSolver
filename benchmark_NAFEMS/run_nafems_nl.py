@@ -52,7 +52,6 @@ SELECTED_3D_ELEMENTS = [
 SELECTED_2D_ELEMENTS = [
     "CPE4I",
     "CPE4H",
-    "CPE4_CR",
     "CPE4R",
     "CPE6M",
 ]

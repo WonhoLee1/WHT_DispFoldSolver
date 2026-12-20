@@ -24,7 +24,7 @@ class Element2D:
     """2D Solid Element representation."""
     id: int
     node_ids: List[int]
-    elem_type: str  # e.g. "CPE4", "CPE4I", "CPE4R", "CPE4H", "CPE4_FBAR", "CPE3", "CPE6", "CPE6M", "CPE8"
+    elem_type: str  # e.g. "CPE4", "CPE4I", "CPE4R", "CPE4H", "CPE3", "CPE6", "CPE6M", "CPE8"
     pid: int = 0    # Property ID / Part ID / Section ID
 
 

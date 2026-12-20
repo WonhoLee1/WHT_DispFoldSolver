@@ -67,7 +67,8 @@ def compute_cpe4_element_numba(
     sdvs: np.ndarray,        # (4, 7)
     dt: float,
     elem_controls: np.ndarray = None,
-    axisymmetric: bool = False
+    axisymmetric: bool = False,
+    plane_stress: bool = False
 ):
     """
     Computes 8x8 tangent stiffness Ke and 8-element internal force vector fe for 1 CPE4/CAX4 element with B-bar volumetric projection.
@@ -77,7 +78,9 @@ def compute_cpe4_element_numba(
     if nu > 0.499999:
         nu = 0.499999
 
-    use_bbar = (nu > 0.45)
+    # Abaqus CPE4 uses selectively reduced integration (B-bar) for every material; CPS4 is fully integrated.
+    # CAX4 keeps its old rule.
+    use_bbar = (nu > 0.45) if axisymmetric else not plane_stress
     Ke = np.zeros((8, 8), dtype=np.float64)
     fe = np.zeros(8, dtype=np.float64)
     has_error = 0
@@ -291,7 +294,8 @@ def assemble_mesh_cpe4_numba(
     elem_sdvs: np.ndarray,
     dt: float,
     elem_controls: np.ndarray = None,
-    elem_stress_init: np.ndarray = None
+    elem_stress_init: np.ndarray = None,
+    elem_plane_stress: np.ndarray = None
 ):
     """Parallel assembly of all CPE4 elements in the mesh."""
     n_elems = elem_conn.shape[0]
@@ -315,7 +319,9 @@ def assemble_mesh_cpe4_numba(
         sdvs_e = elem_sdvs[e]
         ctrl_e = elem_controls[e] if elem_controls is not None else None
 
-        fe, Ke, err = compute_cpe4_element_numba(coords_e, u_e, m_type, props_e, sdvs_e, dt, ctrl_e, axisymmetric=False)
+        ps_e = elem_plane_stress[e] if elem_plane_stress is not None else False
+        fe, Ke, err = compute_cpe4_element_numba(coords_e, u_e, m_type, props_e, sdvs_e, dt, ctrl_e, axisymmetric=False,
+                                                 plane_stress=ps_e)
         f_elems[e] = fe
         k_elems[e] = Ke
         errors[e] = err

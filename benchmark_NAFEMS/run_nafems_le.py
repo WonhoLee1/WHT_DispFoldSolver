@@ -61,8 +61,6 @@ ALL_2D_ELEMENTS = [
     "CPE4I",
     "CPE4R",
     "CPE4H",
-    "CPE4_FBAR",
-    "CPE4_CR",
     "CPE3",
     "CPE6",
     "CPE6M",
