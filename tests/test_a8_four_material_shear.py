@@ -56,6 +56,7 @@ from dispsolver.material3d.numba_materials import (
     MAT_J2_DUCTILE_DAMAGE,
     MAT_J2_PLASTICITY,
     MAT_J2_PLASTICITY_NONLINEAR,
+    MAT_J2_PLASTICITY_TABULAR,
     material_dispatch_2d,
     material_dispatch_3d,
 )
@@ -399,11 +400,9 @@ def test_dp_flow_direction_engineering_convention():
         dlam * tanpsi, rel=1e-9)
 
 
-def test_cax8_plastic_is_refused_by_catalog():
-    """A8 task2 item 3: the axisymmetric kernels (15 CAX8, 16 CAX8R, 17 CAX4)
-    are elastic_only in the catalog -- a plastic material must be refused by
-    create_solver2d (NotImplementedError), NOT silently run through the
-    stateless in-kernel J2 of cpe8_numba's axisymmetric branch."""
+def test_cax8_plastic_runs_with_a_material_history():
+    """A plastic CAX8 gets the plastic material type and state variables (A21; the values are checked against a
+    thick cylinder in test_a21_tet_cax_materials.py), never the stateless J2 of cpe8_numba's old branch."""
     from dispsolver.model import Model
 
     m = Model("CAX8", dim=2)
@@ -423,10 +422,11 @@ def test_cax8_plastic_is_refused_by_catalog():
     m.root_assembly.Instance("I", pt)
     st = m.Step("s", time_period=1.0, dt_init=0.2, dt_max=0.2, nlgeom=False)
     for i in range(1, 9):
-        m.DisplacementBC(f"b{i}", createStepName="s", region=f"I.N{i+1}",
+        m.DisplacementBC(f"b{i}", createStepName="s", region=f"I.N{i}",
                          u1=0.0, u2=0.0)
-    with pytest.raises(NotImplementedError):
-        m.create_solver2d("s")
+    solver = m.create_solver2d("s")[0]
+    assert set(int(t) for t in np.unique(solver.elem_mat_types)) <= {MAT_J2_PLASTICITY, MAT_J2_PLASTICITY_NONLINEAR, MAT_J2_PLASTICITY_TABULAR}
+    assert np.asarray(solver.elem_sdvs).size > 0
 
 
 def test_cax8_elastic_still_solves():

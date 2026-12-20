@@ -2063,6 +2063,9 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         prescribed_at_partial_step: "target" puts prescribed DOFs at their
         target value on every trial; "scaled" does so only at s == 1 and
         otherwise moves them by s*du_step like the free DOFs."""
+        n_ls = self.line_search_iters           # None: n_trials of the caller
+        if n_ls is not None and n_ls > 0:
+            n_trials = int(n_ls)
         s = 1.0
         min_r_norm = float("inf")
         min_u = None
@@ -2080,6 +2083,8 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
             r_t_norm = float(np.linalg.norm((f_ext - f_t)[free_dof_mask]))
             if diag is not None:
                 diag.append((s, f"{r_t_norm:.2e}"))
+            if n_ls is not None and n_ls <= 0:  # N^ls = 0: the Newton step, shortened only against inversion
+                return u_trial, s, True
             if r_t_norm < min_r_norm:
                 min_r_norm = r_t_norm
                 min_u = u_trial
@@ -2894,9 +2899,6 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         step_inc = 0
         total_iters = 0
         self._begin_step_controls(step)
-        if self.line_search_iters is not None:
-            warnings.warn("*CONTROLS, PARAMETERS=LINE SEARCH: the 3D solver does not use N^ls; it always halves a "
-                          "step that raises the residual (8 trials)", UserWarning, stacklevel=2)
         # per-solve() counters, read by execute_inp
         self.last_solve_stats = {"iterations": 0, "increments": 0, "max_increment_iterations": 0}
 

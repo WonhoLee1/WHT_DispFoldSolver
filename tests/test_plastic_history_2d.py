@@ -87,15 +87,27 @@ def test_hyperelastic_tangent_comes_from_the_material(tmp_path, etype, nlgeom):
     assert _sigma_xx(res, etype) == pytest.approx((K + 4.0 * mu / 3.0) * eps, rel=0.01)
 
 
-def test_axisymmetric_kernel_still_refuses_a_nonlinear_material(tmp_path):
-    # the axisymmetric kernels integrate over the ring and are not wired to the material model: refuse, never
-    # solve as linear elastic
-    deck = ("*HEADING\naxisymmetric probe\n*NODE\n1, 1.0, 0.0\n2, 2.0, 0.0\n3, 2.0, 1.0\n4, 1.0, 1.0\n"
-            "*ELEMENT, TYPE=CAX4, ELSET=EL\n1, 1, 2, 3, 4\n*MATERIAL, NAME=M\n"
-            + "\n".join(_PLASTIC) + "\n*SOLID SECTION, ELSET=EL, MATERIAL=M\n"
-            "*STEP, NAME=S, NLGEOM=NO\n*STATIC\n1.0, 1.0\n*BOUNDARY\n1, 1, 2, 0.0\n*END STEP\n")
-    with pytest.raises(NotImplementedError, match="linear-elastic-only|axisymmetric kernels"):
-        _run(tmp_path, deck)
+def _axial_force(tmp_path, etype, material, nlgeom="NO"):
+    """Force on the top edge of one element after uy(top) goes to 0.05 and back to 0, ux = 0 everywhere: a
+    uniaxial strain history, the same in plane strain and in a ring."""
+    deck = ["*HEADING", "ring", "*NODE", "1, 1.0, 0.0", "2, 2.0, 0.0", "3, 2.0, 1.0", "4, 1.0, 1.0",
+            "*NSET, NSET=ALL", "1, 2, 3, 4", "*NSET, NSET=BOT", "1, 2", "*NSET, NSET=TOP", "3, 4",
+            f"*ELEMENT, TYPE={etype}, ELSET=EL", "1, 1, 2, 3, 4", "*MATERIAL, NAME=M", *material,
+            "*SOLID SECTION, ELSET=EL, MATERIAL=M", "1.0,"]
+    for name, uy in (("PULL", 0.05), ("RETURN", 0.0)):
+        deck += [f"*STEP, NAME={name}, NLGEOM={nlgeom}", "*STATIC", "0.1, 1.0, 1e-5, 0.1", "*BOUNDARY",
+                 "ALL, 1, 1", "BOT, 2, 2", f"TOP, 2, 2, {uy}", "*END STEP"]
+    res = _run(tmp_path, "\n".join(deck) + "\n")
+    assert res["converged"]
+    return float(np.asarray(res["solver"].f_int).reshape(-1, 2)[2:, 1].sum())
+
+
+def test_axisymmetric_kernel_remembers_plastic_strain(tmp_path):
+    plane = _axial_force(tmp_path, "CPE4", _PLASTIC)                  # unit width and thickness: the stress
+    ring = _axial_force(tmp_path, "CAX4", _PLASTIC)
+    assert plane < -5.0                                               # residual compression
+    ratios = [ring / (plane * area) for area in (np.pi * 3.0, 1.5)]   # full ring or one radian of 1 < r < 2
+    assert min(abs(r - 1.0) for r in ratios) < 1e-9, ratios
 
 
 @pytest.mark.parametrize("etype", ["CPE3", "CPE6", "CPE6M", "CPE8", "CPE8R"])

@@ -91,11 +91,20 @@ def test_3d_solver_extrapolates(tmp_path):
         assert np.abs(u - exact).max() < 0.5 * error and n < iterations
 
 
-def test_3d_solver_says_that_it_ignores_the_line_search_record(tmp_path):
-    model = _model(tmp_path, 3, [("", [LS, "0,"], 0.1)])
-    solver, system = model.create_solver3d(step_name="S1")
-    with contextlib.redirect_stdout(io.StringIO()), pytest.warns(UserWarning, match="LINE SEARCH"):
-        solver.solve(step=model.steps["S1"], sys=system)
+def test_3d_line_search_follows_the_deck(tmp_path):
+    """N^ls = 0 takes the Newton step with one residual evaluation, N^ls = n tries at most n lengths."""
+    trials = {}
+    for n_ls in (0, 3):
+        model = _model(tmp_path, 3, [("", [LS, f"{n_ls},"], 0.1)])
+        solver, run = _solver(model, 3)
+        solver._begin_step_controls(model.steps["S1"])
+        free = np.ones(solver.num_dofs, dtype=bool)
+        diag = []
+        rng = np.random.default_rng(1)
+        solver._line_search(solver.u.copy(), 1e-3 * rng.standard_normal(solver.num_dofs), np.zeros(solver.num_dofs),
+                            free, 0.0, 0.0, 1.0, n_trials=8, prescribed_at_partial_step="target", diag=diag)
+        trials[n_ls] = [s for s, _ in diag]
+    assert trials == {0: [1.0], 3: [1.0, 0.5, 0.25]}
 
 
 @pytest.mark.parametrize("dim", [2, 3])

@@ -50,7 +50,7 @@ def test_every_accepted_increment_balances(tmp_path, monkeypatch, behavior):
     monkeypatch.setattr(DynamicSolver3D, "_correction_state", spy)
     with contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        out = run_capstan(tmp_path, behavior=behavior, n_arc=12, pulls=[0.02, 0.05])
+        out = run_capstan(tmp_path, behavior=behavior, n_arc=16, pulls=[0.02, 0.05])
     assert out["success"]
     assert went_on                     # the correction test passed somewhere, so the branch was exercised
     if behavior == "HARD":

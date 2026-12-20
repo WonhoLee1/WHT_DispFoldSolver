@@ -11,7 +11,6 @@ Mirrors DynamicSolver3D architecture for 100% parity across dimensions:
 """
 
 from __future__ import annotations
-import os
 import time
 from typing import Dict, List, Tuple, Optional, Any
 import numpy as np
@@ -152,11 +151,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         # halving protection; n > 0 = Armijo with n trials. A deck
         # *CONTROLS, PARAMETERS=LINE SEARCH record supplies it (StepControlsMixin).
         # The Abaqus-style default (0) is decided by the user (PRD 9.2); the
-        # env var DISPFOLD_2D_LINE_SEARCH=0|legacy|<n> pins it for A/B runs.
-        self.line_search_iters: Optional[int] = None
-        _env_ls = os.environ.get("DISPFOLD_2D_LINE_SEARCH")
-        if _env_ls is not None:
-            self.line_search_iters = None if _env_ls.lower() == "legacy" else int(_env_ls)
+        # env var DISPFOLD_LINE_SEARCH=0|legacy|<n> pins it for A/B runs.
         self._f_node_mag: Optional[np.ndarray] = None
         self._X_flat: Optional[np.ndarray] = None
         self._last_n_sdi: int = 0

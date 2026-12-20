@@ -6,15 +6,22 @@ changes or resets them (Abaqus Analysis Guide, "Commonly Used Control Parameters
 Python is used where the deck gives none (extrapolation), or always (line_search_iters, solution_controls)."""
 from __future__ import annotations
 
+import os
 from typing import Any, Optional
 
 import numpy as np
 
 
+def _line_search_from_env() -> Optional[int]:
+    """DISPFOLD_LINE_SEARCH=0|<n> (or the older 2D name) pins N^ls for comparison runs; unset or "legacy": None."""
+    value = os.environ.get("DISPFOLD_LINE_SEARCH", os.environ.get("DISPFOLD_2D_LINE_SEARCH", "legacy"))
+    return None if value.lower() == "legacy" else int(value)
+
+
 class StepControlsMixin:
     _extrapolation_set: Optional[str] = None      # set from Python
     _extrapolation_step: Optional[str] = None     # *STEP, EXTRAPOLATION= of the current step
-    _line_search_iters_set: Optional[int] = None  # set from Python
+    _line_search_iters_set: Optional[int] = _line_search_from_env()     # or set from Python
     _step_controls: Optional[Any] = None          # the controls taken from a step (None: set by the user)
 
     @property

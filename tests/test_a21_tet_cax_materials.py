@@ -193,18 +193,11 @@ def test_tet_elastic_bit_identical_to_old_kernel():
     assert np.array_equal(np.asarray(K10.todense()), K10_old[0])
 
 
-def test_tet_hyperelastic_refused(etype="C3D4"):
-    mesh = _tet4_mesh()
+def test_tet_hyperelastic_refused_in_small_strain():
     mat = {"hyperelastic": {"model": "NEOHOOKEAN", "c10": 100.0, "d1": 0.01}}
-    from dispsolver.material.resolve import resolve_material
-    resolve_material(mat, 3, "a21-hyper")
-    solver = DynamicSolver3D(mesh, nlgeom=False, materials={1: mat})
-    X = mesh.nodes_array()
-    for nid, node in mesh.nodes.items():
-        idx = mesh.node_id_to_index()[nid]
-        solver.set_dirichlet_bc(3 * idx + 0, float(node.x * 0.01))
-    conv, _ = solver.solve_step(dt=1.0, tol=1e-11, max_iters=5)
-    assert not conv
+    with pytest.raises(NotImplementedError, match="C3D4.*use NLGEOM=YES"):
+        solver = DynamicSolver3D(_tet4_mesh(), nlgeom=False, materials={1: mat})
+        solver.solve_step(dt=1.0, tol=1e-11, max_iters=5)
 
 
 # ---------------------------------------------------------------------------
