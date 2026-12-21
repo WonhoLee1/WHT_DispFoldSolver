@@ -29,7 +29,12 @@ from dispsolver.contact.nodal_output import (
     node_area_value,
     tangent_frame,
 )
-from dispsolver.constraint3d.augmentation import augment_multipliers, augmentation_violation
+from dispsolver.constraint3d.augmentation import (
+    augment_multipliers,
+    augmentation_violation,
+    mean_face_edge_length,
+    resolve_augmentation_tolerance,
+)
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
 
 
@@ -64,6 +69,9 @@ class DeformableSurfaceContactConstraint2D:
         self.k_contact = float(penalty_stiffness)
         self.law = law if law is not None else HardLaw(self.k_contact)
         self.augmented_lagrange = bool(augmented_lagrange)
+        if self.augmented_lagrange and augmentation_tolerance is None:
+            augmentation_tolerance = resolve_augmentation_tolerance(
+                mean_face_edge_length(self.master_segments, self.coords, self.nid_to_idx))
         self.augmentation_tolerance = augmentation_tolerance
         self.frozen_active_nodes: Optional[Set[int]] = None
         self._master_interior = dict(master_interior or {})

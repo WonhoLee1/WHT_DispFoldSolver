@@ -110,7 +110,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_tie.py`](test_tie.py)
 - [`test_tie_gap_verification.py`](test_tie_gap_verification.py)
 
-## 입력 파일과 키워드 (25개)
+## 입력 파일과 키워드 (27개)
 
 `.inp` 읽기와 키워드 동작
 
@@ -133,6 +133,8 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_material_input_defects.py`](test_material_input_defects.py)
 - [`test_material_keywords.py`](test_material_keywords.py)
 - [`test_p1_reader_keywords.py`](test_p1_reader_keywords.py)
+- [`test_reader_valid_input.py`](test_reader_valid_input.py)
+- [`test_total_time_amplitude.py`](test_total_time_amplitude.py)
 - [`test_controls_field_layout.py`](test_controls_field_layout.py)
 - [`test_controls_global.py`](test_controls_global.py)
 - [`test_schema_parse.py`](test_schema_parse.py)
@@ -226,7 +228,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_implicit_dynamics_review.py`](test_implicit_dynamics_review.py)
 - [`test_rayleigh_damping.py`](test_rayleigh_damping.py)
 
-## 재료 (58개)
+## 재료 (60개)
 
 재료 법칙과 접선
 
@@ -281,6 +283,8 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_rate_form_adapter.py`](test_rate_form_adapter.py)
 - [`test_solver_thermal_expansion_2d.py`](test_solver_thermal_expansion_2d.py)
 - [`test_solver_thermal_expansion_3d.py`](test_solver_thermal_expansion_3d.py)
+- [`test_no_temperature_no_thermal_strain.py`](test_no_temperature_no_thermal_strain.py)
+- [`test_temperature_refusal.py`](test_temperature_refusal.py)
 - [`test_tabular_plasticity_radioss.py`](test_tabular_plasticity_radioss.py)
 - [`test_strain_energy_elementwise.py`](test_strain_energy_elementwise.py)
 - [`test_task4_elastic_moduli.py`](test_task4_elastic_moduli.py)
@@ -289,7 +293,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_visco_hybrid_jax_verify.py`](test_visco_hybrid_jax_verify.py)
 - [`test_viscoelastic.py`](test_viscoelastic.py)
 
-## 요소 (58개)
+## 요소 (59개)
 
 요소 강성, 조각 시험, 잠김, 공회전, 초기 응력
 
@@ -321,6 +325,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_cpe4h_linear_reference.py`](test_cpe4h_linear_reference.py)
 - [`test_cpe4i_ih_repair.py`](test_cpe4i_ih_repair.py)
 - [`test_cpe4ih_c3d8ih.py`](test_cpe4ih_c3d8ih.py)
+- [`test_c3d8_fbar_tangent.py`](test_c3d8_fbar_tangent.py)
 - [`test_incompatible_local_newton.py`](test_incompatible_local_newton.py)
 - [`test_cpe4r_element.py`](test_cpe4r_element.py)
 - [`test_cpe4rh_enhanced.py`](test_cpe4rh_enhanced.py)

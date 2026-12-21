@@ -352,6 +352,7 @@ def _compute_c3d8_fbar_tl_element_umat_numba(
     absolute step is a latent mesh-refinement bug (truncation error scales
     as h/L_elem, doubling on every uniform refinement).
     """
+    sdvs_prev = sdvs_elem.copy()        # the differences below restart from the state this call started with
     f_int, global_err = _c3d8_fbar_tl_residual_only(
         coords_init, u_elem, mat_type, props, sdvs_elem, dt, stress_init, True
     )
@@ -377,10 +378,10 @@ def _compute_c3d8_fbar_tl_element_umat_numba(
         u_m = u_elem.copy()
         u_m[j] -= h
         f_p, _ = _c3d8_fbar_tl_residual_only(
-            coords_init, u_p, mat_type, props, sdvs_elem, dt, stress_init, False
+            coords_init, u_p, mat_type, props, sdvs_prev, dt, stress_init, False
         )
         f_m, _ = _c3d8_fbar_tl_residual_only(
-            coords_init, u_m, mat_type, props, sdvs_elem, dt, stress_init, False
+            coords_init, u_m, mat_type, props, sdvs_prev, dt, stress_init, False
         )
         K_elem[:, j] = (f_p - f_m) / (2.0 * h)
 

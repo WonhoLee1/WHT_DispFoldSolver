@@ -124,3 +124,23 @@ def test_every_augmentation_repeat_starts_from_the_converged_state(tmp_path, mon
     assert ok and updates > 0
     assert len(seen) > len({n for n, _ in seen}), "no increment was repeated after an augmentation"
     assert all(same for _, same in seen), seen
+
+
+def test_node_to_surface_contact_without_a_tolerance_uses_the_abaqus_default():
+    """RELATIVE PENETRATION TOLERANCE defaults to 1e-3 of the characteristic face dimension."""
+    from dispsolver.constraint3d.augmentation import max_violation
+    from dispsolver.constraint.surface_contact2d import SurfaceContactConstraint2D
+    from dispsolver.constraint.surface_contact2d_deformable import DeformableSurfaceContactConstraint2D
+
+    coords = np.array([[0.0, 0.0], [2.0, 0.0], [4.0, 0.0], [0.5, 0.001], [1.0, 0.001], [1.5, 0.001]])
+    index = {n: n for n in range(6)}
+    plane = SurfaceContactConstraint2D([3, 4, 5], np.zeros(2), np.array([0.0, 1.0]), index, coords,
+                                       penalty_stiffness=100.0, augmented_lagrange=True)
+    faces = DeformableSurfaceContactConstraint2D([3, 4, 5], [(0, 1), (1, 2)], index, coords,
+                                                 penalty_stiffness=100.0, augmented_lagrange=True)
+    assert plane.augmentation_tolerance == pytest.approx(0.5e-3)   # slave node spacing 0.5
+    assert faces.augmentation_tolerance == pytest.approx(2.0e-3)   # main segment length 2
+    u = np.zeros(12)
+    u[[7, 9, 11]] = -0.002                                         # every slave node 0.001 deep
+    assert max_violation([plane], u) == pytest.approx(2.0)
+    assert max_violation([faces], u) == pytest.approx(0.5)

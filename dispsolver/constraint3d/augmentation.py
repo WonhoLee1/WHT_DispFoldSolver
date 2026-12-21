@@ -75,6 +75,16 @@ def mean_face_edge_length(faces: Iterable[Sequence[int]], coords: np.ndarray,
     return float(np.mean(lengths))
 
 
+def mean_nearest_spacing(x: np.ndarray, where: str) -> float:
+    """Mean nearest-neighbor distance of the slave nodes: the length scale against a rigid plane, which has no faces."""
+    if len(x) < 2:
+        raise ValueError(f"{where}: augmentation_tolerance is required with a single slave node "
+                         "(no spacing to scale the default with).")
+    d = np.linalg.norm(x[:, None] - x[None], axis=2)
+    np.fill_diagonal(d, np.inf)
+    return float(np.mean(d.min(axis=1)))
+
+
 def augmentation_violation(lam: float, penetration: float, k: float) -> float:
     """|max(0, lam + k*pen) - lam| / k for one contact point."""
     return abs(max(0.0, lam + k * penetration) - lam) / k

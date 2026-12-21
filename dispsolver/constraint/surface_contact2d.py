@@ -19,7 +19,12 @@ from dispsolver.contact.nodal_output import (
     nodal_pressure_areas,
     node_area_value,
 )
-from dispsolver.constraint3d.augmentation import augment_multipliers, augmentation_violation
+from dispsolver.constraint3d.augmentation import (
+    augment_multipliers,
+    augmentation_violation,
+    mean_nearest_spacing,
+    resolve_augmentation_tolerance,
+)
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
 
 
@@ -92,6 +97,10 @@ class SurfaceContactConstraint2D:
         self.penalty_stiffness = float(penalty_stiffness)
         self.strain_free_adjust = bool(strain_free_adjust)
         self.augmented_lagrange = bool(augmented_lagrange)
+        if self.augmented_lagrange and augmentation_tolerance is None:
+            x = np.asarray(coords)[[self.nid_to_idx[n] for n in self.slave_node_ids], :2]
+            augmentation_tolerance = resolve_augmentation_tolerance(
+                mean_nearest_spacing(x, f"SurfaceContactConstraint2D '{name}'"))
         self.augmentation_tolerance = augmentation_tolerance
         self.law = law if law is not None else HardLaw(self.penalty_stiffness)
 

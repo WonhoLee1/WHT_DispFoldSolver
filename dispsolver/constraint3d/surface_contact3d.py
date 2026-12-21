@@ -38,7 +38,7 @@ bonded TIE (see the design doc §0 for the full comparison):
 from typing import Any, List, Tuple, Dict, Optional
 import numpy as np
 
-from dispsolver.constraint3d.augmentation import augmentation_violation, resolve_augmentation_tolerance
+from dispsolver.constraint3d.augmentation import augmentation_violation, mean_nearest_spacing, resolve_augmentation_tolerance
 from dispsolver.constraint3d.pressure_overclosure import HardLaw
 from dispsolver.contact.nodal_output import (
     NodalContactOutput,
@@ -241,12 +241,8 @@ class SurfaceContactConstraint3D:
         if self.augmented_lagrange and augmentation_tolerance is None:
             # A plane has no faces: measure the slave nodes' nearest-neighbor spacing.
             x = self.coords[[self.nid_to_idx[n] for n in self.slave_node_ids]]
-            if len(x) < 2:
-                raise ValueError(f"SurfaceContactConstraint3D '{name}': augmentation_tolerance is required "
-                                 "with a single slave node (no spacing to scale the default with).")
-            d = np.linalg.norm(x[:, None] - x[None], axis=2)
-            np.fill_diagonal(d, np.inf)
-            augmentation_tolerance = resolve_augmentation_tolerance(float(np.mean(d.min(axis=1))))
+            augmentation_tolerance = resolve_augmentation_tolerance(
+                mean_nearest_spacing(x, f"SurfaceContactConstraint3D '{name}'"))
         self.augmentation_tolerance = augmentation_tolerance
 
         # Strain-free initial-overclosure adjustment (design doc §7): a
