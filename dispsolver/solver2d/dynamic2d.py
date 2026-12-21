@@ -165,6 +165,11 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         self.current_temperature: float = 20.0
         self.ref_temperature: float = 20.0
         self._temperature_given: bool = False      # no temperature in the model: no thermal strain
+        # nodal temperatures from the deck (P5-1a): initial conditions, the current values (end of the
+        # last converged increment) and one array per converged increment of the step, beside history_t
+        self.initial_temperature = np.zeros(len(self.mesh.nodes), dtype=np.float64)
+        self.nodal_temperature = self.initial_temperature.copy()
+        self.history_temperature: List[np.ndarray] = []
         self._f_thermal_cached: Optional[np.ndarray] = None
         self._thermal_dirty: bool = True
         self.node_transforms: Optional[np.ndarray] = None
@@ -473,6 +478,15 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
     def add_nodal_force(self, node_id: int, dof_axis: int, force_value: float):
         """Add an external nodal concentrated force (dof_axis: 0 for X, 1 for Y)."""
         self.add_nodal_force_label(node_id, int(dof_axis) + 1, force_value)
+
+    def set_initial_temperature(self, T: np.ndarray) -> None:
+        """Initial nodal temperatures (*INITIAL CONDITIONS, TYPE=TEMPERATURE; 0 where none), rows in mesh order.
+        They are also the current temperatures until a step changes them (StepPlan.temperature)."""
+        T = np.asarray(T, dtype=np.float64)
+        if T.shape != (len(self.mesh.nodes),):
+            raise ValueError(f"initial temperature: {T.shape} values for {len(self.mesh.nodes)} nodes")
+        self.initial_temperature = T.copy()
+        self.nodal_temperature = T.copy()
 
     def set_temperature(self, temp: float, ref_temp: Optional[float] = None) -> None:
         """Prescribe a global predefined temperature field (Abaqus *TEMPERATURE parity)."""
@@ -1463,6 +1477,8 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         self.history_u = [self.u.copy()]
         self.history_t = [0.0]
         self._u_step_start = self.u.copy()
+        self._temperature_step_start = self.nodal_temperature.copy()
+        self.history_temperature = [self.nodal_temperature.copy()]
         self.cutback_count = 0
         self._begin_step_controls(step)
 
@@ -1533,6 +1549,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
 
             t_next = t_curr + dt
             self._apply_plan_bcs(plan, t_next)
+            self._trial_temperature = plan.temperature(t_next, self._temperature_step_start, self.initial_temperature)
             f_ext = plan.f_ext(t_next, self.u)
             f_ext_n = plan.f_ext(t_curr, self.u) if dynamic else None
 
@@ -1566,6 +1583,8 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 t_curr = t_next
                 self.history_u.append(self.u.copy())
                 self.history_t.append(t_curr)
+                self.nodal_temperature = self._trial_temperature
+                self.history_temperature.append(self.nodal_temperature.copy())
 
                 if verbose:
                     print(f"  Inc {inc_count:3d}: t = {t_curr:.4f}s | dt = {dt:.4f}s | Newton Iters = {iters:2d} | STATUS: CONVERGED", flush=True)

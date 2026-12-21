@@ -478,12 +478,19 @@ def _handle_temperature(reader: AbaqusInputReader, block: AbaqusKeywordBlock):
     target_step = reader.current_step if reader.current_step is not None else reader.model.initial_step
     op = block.params.get("op", "MOD").upper()
     if op == "NEW":
-        target_step.predefined_fields.clear()
+        # OP=NEW removes the existing temperatures (not other fields): the nodes left out go back to
+        # their initial value (Keywords Guide *TEMPERATURE); step_plan.StepPlan.temperature applies it
+        for name in [n for n, pf in target_step.predefined_fields.items()
+                     if str(pf.field_type).upper() == "TEMPERATURE"]:
+            del target_step.predefined_fields[name]
+        target_step.temperature_op_new = True
+    amplitude = block.params.get("amplitude")
     for r in rows:
         if len(r) >= 2:
             region = str(r[0])
             temp_val = float(r[1])
-            pf = PredefinedField(name=f"TEMP_{region}", field_type="TEMPERATURE", region=region, values=temp_val)
+            pf = PredefinedField(name=f"TEMP_{region}", field_type="TEMPERATURE", region=region, values=temp_val,
+                                 amplitude=amplitude)
             target_step.add_predefined_field(pf)
 
 

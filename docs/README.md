@@ -14,6 +14,7 @@
 | [`prd/P1-2_finite_sliding_friction.md`](prd/P1-2_finite_sliding_friction.md) | 대미끄럼 마찰과 접촉 출력 |
 | [`prd/P1-3_variable_dof_csr.md`](prd/P1-3_variable_dof_csr.md) | 절점별 자유도 수가 다른 행렬 구조, 2D 기준점 회전 |
 | [`prd/P2-1_cpe4h_hyperelastic_tl.md`](prd/P2-1_cpe4h_hyperelastic_tl.md) | CPE4H 대변형 초탄성과 90도 접힘 |
+| [`prd/P5-1a_prescribed_temperature_thermal_strain.md`](prd/P5-1a_prescribed_temperature_thermal_strain.md) | 덱이 주는 온도장의 전달과 재료점 열변형(시임 합의 2026-12-22, 진행 중) |
 | [`prd/_TEMPLATE_PRD.md`](prd/_TEMPLATE_PRD.md) | 요구사항 문서 양식 |
 
 ## 검색어

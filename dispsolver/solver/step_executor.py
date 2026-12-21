@@ -29,6 +29,7 @@ class StateCheckpoint:
     elem_sdvs: Optional[np.ndarray] = None
     energy_allsd: float = 0.0
     constraint_states: List[Any] = field(default_factory=list)  # capture_state() per constraint, or None
+    temperature: Optional[np.ndarray] = None   # nodal temperatures at the end of the step (P5-1a)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def restore_to_solver(self, solver: Any) -> None:
@@ -41,6 +42,8 @@ class StateCheckpoint:
                 constraint.restore_state(state)
         if self.elem_sdvs is not None and hasattr(solver, "elem_sdvs"):
             solver.elem_sdvs = self.elem_sdvs.copy()
+        if self.temperature is not None:
+            solver.nodal_temperature = self.temperature.copy()
         if hasattr(solver, "energy_allsd"):
             solver.energy_allsd = float(self.energy_allsd)
             solver.allsd = solver.energy_allsd
@@ -100,6 +103,8 @@ class MultiStepExecutor:
             energy_allsd=allsd,
             constraint_states=[c.capture_state() if hasattr(c, "capture_state") else None
                                for c in self.solver.constraints],
+            temperature=(None if getattr(self.solver, "nodal_temperature", None) is None
+                         else self.solver.nodal_temperature.copy()),
         )
         self.checkpoints[step_name] = ckpt
         return ckpt

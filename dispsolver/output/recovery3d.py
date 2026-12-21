@@ -586,7 +586,8 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
                                  kernel, nlgeom, controls)
         if kernel in (1, 16) or et in ("C3D8", "C3D8_COROTATIONAL"):
             return _recover_c3d8(el, e_idx, u, mesh, nid_to_idx,
-                                 elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom)
+                                 elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom,
+                                 eps_th=_converged_thermal_strain(solver, e_idx))
         if kernel in (8, 13) or et in ("C3D8R", "C3D8_REDUCED"):
             return _recover_c3d8r(el, e_idx, u, mesh, nid_to_idx,
                                   elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom)
@@ -755,9 +756,22 @@ def _recover_solid_shell(el, e_idx, u, mesh, nid_to_idx, elem_mat_types, elem_pr
     return _out6(R @ _tensor_std(S_voigt) @ R.T), None, None
 
 
+def _converged_thermal_strain(solver, e_idx) -> float:
+    """Thermal strain of element row e_idx at the converged temperatures (the kernel's eps_th), P5-1a."""
+    if not hasattr(solver, "element_thermal_strain"):
+        return 0.0
+    T = solver.nodal_temperature
+    cached = getattr(solver, "_eps_th_converged", None)
+    if cached is None or cached[0] is not T:
+        cached = (T, solver.element_thermal_strain(T))
+        solver._eps_th_converged = cached
+    return float(cached[1][e_idx])
+
+
 def _recover_c3d8(el, e_idx, u, mesh, nid_to_idx,
-                  elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom):
-    """C3D8 (k=1 co-rotational / k=16 small-strain B-bar): per-GP parity."""
+                  elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom, eps_th=0.0):
+    """C3D8 (k=1 co-rotational / k=16 small-strain B-bar): per-GP parity. The material sees
+    eps - eps_th I, as in the kernel."""
     mp = _mat_props_sdv_3d(elem_mat_types, elem_props, elem_sdvs, e_idx, 8)
     if mp is None:
         return None, None, None
@@ -810,6 +824,7 @@ def _recover_c3d8(el, e_idx, u, mesh, nid_to_idx,
         for row in range(3):
             B_bar[row] = B_std[row] - vol_std + vol_mean
         eps = B_bar @ u_loc
+        eps[:3] -= eps_th
         vol_ratio = 1.0 + float(eps[0] + eps[1] + eps[2])
         try:
             S_voigt, _, _, err = material_dispatch_3d(

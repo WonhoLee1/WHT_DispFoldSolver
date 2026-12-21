@@ -236,9 +236,14 @@ def compute_c3d8_corotational_element_umat_numba(
     dt: float = 1.0,
     controls: np.ndarray = _EMPTY_CONTROLS,
     stress_init: np.ndarray = _EMPTY_2D_CONTROLS,
-    small_strain: bool = False
+    small_strain: bool = False,
+    eps_th: float = 0.0
 ):
-    """Compute 3D Co-rotational C3D8 element with B-bar kinematics and UMAT constitutive dispatch,
+    """eps_th: isotropic thermal strain of the element (constant over a first-order element, Abaqus
+    Elements Guide "Interpolation of Temperature"); the material sees eps - eps_th I (Theory Guide:
+    eps_el = eps - eps_th - eps_pl, P5-1a T2).
+
+    Compute 3D Co-rotational C3D8 element with B-bar kinematics and UMAT constitutive dispatch,
     with Abaqus-compatible distortion control / anti-inversion safeguards.
 
     Parameters:
@@ -394,8 +399,12 @@ def compute_c3d8_corotational_element_umat_numba(
                 if anti_inversion_on and vol_ratio < min_det_f:
                     error_flag = 1
 
+                strain_mech = strain_voigt.copy()
+                for i_th in range(3):
+                    strain_mech[i_th] -= eps_th
                 stress_voigt, C_mat, sdv_new, err = material_dispatch_3d(
-                    mat_type, props, sdv_gp, strain_voigt, I_3x3, vol_ratio, dt
+                    mat_type, props, sdv_gp, strain_mech, I_3x3,
+                    1.0 + (strain_mech[0] + strain_mech[1] + strain_mech[2]), dt
                 )
                 if err != 0:
                     error_flag = err
@@ -462,6 +471,7 @@ def compute_c3d8_corotational_element_umat_numba(
 
 
 _EMPTY_2D_CONTROLS = np.empty((0, 0), dtype=np.float64)
+_EMPTY_EPS_TH = np.empty(0, dtype=np.float64)
 
 
 @njit(parallel=True, fastmath=True, cache=True)
@@ -475,15 +485,17 @@ def _assemble_mesh_c3d8_corotational_umat_numba(
     dt: float = 1.0,
     elem_controls: np.ndarray = _EMPTY_2D_CONTROLS,
     elem_stress_init: np.ndarray = _EMPTY_2D_CONTROLS,
-    small_strain: bool = False
+    small_strain: bool = False,
+    elem_eps_th: np.ndarray = _EMPTY_EPS_TH
 ):
-    """Parallel OpenMP mesh assembly kernel for 3D Co-rotational C3D8 elements."""
+    """Parallel OpenMP mesh assembly kernel for 3D Co-rotational C3D8 elements (elem_eps_th: per element)."""
     n_elems = elem_conn.shape[0]
     f_elems = np.zeros((n_elems, 24), dtype=np.float64)
     K_elems = np.zeros((n_elems, 24, 24), dtype=np.float64)
     err_flags = np.zeros(n_elems, dtype=np.int32)
     use_controls = elem_controls.shape[0] == n_elems
     has_stress_init = elem_stress_init.shape[0] == n_elems
+    has_eps_th = elem_eps_th.shape[0] == n_elems
 
     for e in prange(n_elems):
         conn = elem_conn[e]
@@ -501,7 +513,8 @@ def _assemble_mesh_c3d8_corotational_umat_numba(
         stress_init = elem_stress_init[e] if has_stress_init else np.zeros((8, 6), dtype=np.float64)
 
         f_e, K_e, err_e = compute_c3d8_corotational_element_umat_numba(
-            elem_nodes, u_elem, mat_type, props, sdvs, dt, ctrl, stress_init, small_strain
+            elem_nodes, u_elem, mat_type, props, sdvs, dt, ctrl, stress_init, small_strain,
+            elem_eps_th[e] if has_eps_th else 0.0
         )
         f_elems[e, :] = f_e
         K_elems[e, :, :] = K_e
@@ -524,6 +537,7 @@ def assemble_mesh_c3d8_corotational_numba(
     """Entrypoint wrapper supporting both legacy and modern UMAT signatures."""
     elem_controls = kwargs.get("elem_controls", _EMPTY_2D_CONTROLS)
     small_strain = bool(kwargs.get("small_strain", False))
+    elem_eps_th = np.ascontiguousarray(kwargs.get("elem_eps_th", _EMPTY_EPS_TH), dtype=np.float64)
     n_elems = elem_conn.shape[0]
     elem_stress_init = kwargs.get("elem_stress_init", None)
     if elem_stress_init is None:
@@ -539,7 +553,7 @@ def assemble_mesh_c3d8_corotational_numba(
         elem_sdvs = np.zeros((n_elems, 8, 0), dtype=np.float64)
         return _assemble_mesh_c3d8_corotational_umat_numba(
             node_coords, elem_conn, u_global, elem_mat_types, elem_props, elem_sdvs, 1.0, elem_controls, elem_stress_init,
-            small_strain
+            small_strain, elem_eps_th
         )
     else:
         elem_mat_types = args[0]
@@ -550,5 +564,5 @@ def assemble_mesh_c3d8_corotational_numba(
             elem_controls = args[4]
         return _assemble_mesh_c3d8_corotational_umat_numba(
             node_coords, elem_conn, u_global, elem_mat_types, elem_props, elem_sdvs, dt, elem_controls, elem_stress_init,
-            small_strain
+            small_strain, elem_eps_th
         )

@@ -365,6 +365,11 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         self.current_temperature: float = 20.0
         self.ref_temperature: float = 20.0
         self._temperature_given: bool = False      # no temperature in the model: no thermal strain
+        # nodal temperatures from the deck (P5-1a): initial conditions, the current values (end of the
+        # last converged increment) and one array per converged increment of the step, beside history_t
+        self.initial_temperature = np.zeros(len(self.mesh.nodes), dtype=np.float64)
+        self.nodal_temperature = self.initial_temperature.copy()
+        self.history_temperature: List[np.ndarray] = []
         self.current_field: float = 0.0
         self._f_thermal_cached: Optional[np.ndarray] = None
         self._thermal_dirty: bool = True
@@ -976,6 +981,53 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         self.beta_k_damp = float(beta)
         self.beta_k = self.beta_k_damp
 
+    def set_initial_temperature(self, T: np.ndarray) -> None:
+        """Initial nodal temperatures (*INITIAL CONDITIONS, TYPE=TEMPERATURE; 0 where none), rows in mesh order.
+        They are also the current temperatures until a step changes them (StepPlan.temperature)."""
+        T = np.asarray(T, dtype=np.float64)
+        if T.shape != (len(self.mesh.nodes),):
+            raise ValueError(f"initial temperature: {T.shape} values for {len(self.mesh.nodes)} nodes")
+        self.initial_temperature = T.copy()
+        self.nodal_temperature = T.copy()
+
+    def element_thermal_strain(self, T: Optional[np.ndarray] = None) -> np.ndarray:
+        """Isotropic thermal strain per element row from the deck's nodal temperatures (P5-1a).
+
+        Materials Guide, Thermal Expansion: eps_th = alpha(theta)(theta - theta0) - alpha(theta_I)(theta_I - theta0),
+        i.e. alpha (theta - theta_I) for a constant alpha. theta and theta_I are the element averages of the
+        nodal temperatures: a first-order element uses an average temperature, so the thermal strain is
+        constant in it (Elements Guide, "Interpolation of Temperature"). T defaults to the temperatures of
+        the increment being solved. Rows without *EXPANSION get 0."""
+        if T is None:
+            T = getattr(self, "_trial_temperature", None)
+            if T is None:
+                T = self.nodal_temperature
+        alpha = self._element_expansion()
+        eps = np.zeros(len(alpha), dtype=np.float64)
+        if not alpha.any():
+            return eps
+        T, T_I = np.asarray(T, dtype=np.float64), self.initial_temperature
+        for e, conn in enumerate(self.elem_conn_0based):
+            if alpha[e] != 0.0:
+                eps[e] = alpha[e] * (np.mean(T[conn]) - np.mean(T_I[conn]))
+        return eps
+
+    def _element_expansion(self) -> np.ndarray:
+        """Constant isotropic expansion coefficient per element row (0 without *EXPANSION)."""
+        cached = getattr(self, "_elem_alpha", None)
+        if cached is not None:
+            return cached
+        alpha = np.zeros(len(self.mesh.elements), dtype=np.float64)
+        for e, elem in enumerate(self.mesh.elements.values()):
+            mat = self.materials.get(getattr(elem, "pid", 0)) if isinstance(self.materials, dict) else None
+            if isinstance(mat, dict) and mat.get("expansion") is not None:
+                table = mat["expansion"].get("table") or ()
+                if len({tuple(row[1:]) for row in table}) > 1:
+                    raise NotImplementedError("temperature-dependent *EXPANSION (several rows) is not represented yet")
+                alpha[e] = float(table[0][0]) if table else 0.0
+        self._elem_alpha = alpha
+        return alpha
+
     def set_temperature(self, temp: float, ref_temp: Optional[float] = None) -> None:
         """Prescribe a global predefined temperature field (Abaqus *TEMPERATURE parity)."""
         self.current_temperature = float(temp)
@@ -1190,7 +1242,8 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                     elif k == 1:
                         from dispsolver.element3d.c3d8_corotational_numba import assemble_mesh_c3d8_corotational_numba
                         f_sub, K_sub, err = assemble_mesh_c3d8_corotational_numba(
-                            node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=sub_stress_init
+                            node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=sub_stress_init,
+                            elem_eps_th=self.element_thermal_strain()[elem_indices]
                         )
                     elif k == 2:
                         from dispsolver.element3d.c3d8_hybrid_numba import assemble_mesh_c3d8_hybrid_numba
@@ -1378,7 +1431,8 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                         from dispsolver.element3d.c3d8_corotational_numba import assemble_mesh_c3d8_corotational_numba
                         f_sub, K_sub, err = assemble_mesh_c3d8_corotational_numba(
                             node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt,
-                            elem_controls=sub_controls, elem_stress_init=sub_stress_init, small_strain=True
+                            elem_controls=sub_controls, elem_stress_init=sub_stress_init, small_strain=True,
+                            elem_eps_th=self.element_thermal_strain()[elem_indices]
                         )
                     elif k == 17:
                         from dispsolver.element3d.c3d8_hybrid_numba import assemble_mesh_c3d8_hybrid_numba
@@ -2951,6 +3005,8 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         self.history_t.clear()
         self.history_t.append(0.0)
         self._u_step_start = self.u.copy()
+        self._temperature_step_start = self.nodal_temperature.copy()
+        self.history_temperature = [self.nodal_temperature.copy()]
 
         if verbose:
             print(f"=== Starting Step '{step.name}' Solve (Time Period: {T_total:.3f} s) ===", flush=True)
@@ -3026,6 +3082,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
             ]
 
             self._apply_plan_bcs(plan, t_next)
+            self._trial_temperature = plan.temperature(t_next, self._temperature_step_start, self.initial_temperature)
             f_ext = plan.f_ext(t_next, self.u)
 
             apply_interference(t_next, T_total)
@@ -3070,6 +3127,8 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                 t = t_next
                 self.history_u.append(self.u.copy())
                 self.history_t.append(t)
+                self.nodal_temperature = self._trial_temperature
+                self.history_temperature.append(self.nodal_temperature.copy())
                 if verbose:
                     print(f"  Inc {step_inc:3d}: t = {t:6.4f}s | dt = {dt:6.4f}s | Newton Iters = {iters:2d} | STATUS: CONVERGED", flush=True)
                 dt_ctrl.success(rules, self._last_n_eq, dt)

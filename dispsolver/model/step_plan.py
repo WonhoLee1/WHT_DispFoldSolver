@@ -263,6 +263,46 @@ class _BodyLoad:
 
 
 # ------------------------------------------------------------------- plan
+class _TemperatureTerm:
+    """One *TEMPERATURE data line: node rows, magnitude, amplitude (None: the step's default variation)."""
+
+    def __init__(self, name: str, rows: np.ndarray, magnitude: float, amp: Any):
+        self.name, self.rows, self.magnitude, self.amp = name, rows, float(magnitude), amp
+
+
+def _temperature_terms(step: Any, sys: Any, mesh: Any, model: Any) -> List[_TemperatureTerm]:
+    """The *TEMPERATURE lines of `step`, in input order (a later line wins on a shared node)."""
+    nid_map = mesh.node_id_to_index()
+    terms = []
+    for name, pf in getattr(step, "predefined_fields", {}).items():
+        if str(getattr(pf, "field_type", "")).upper() != "TEMPERATURE":
+            continue
+        label = f"*TEMPERATURE {pf.region}"
+        rows = np.array([nid_map[g] for g in _node_gids(sys, mesh, pf.region, step, label)], dtype=np.int64)
+        amp = getattr(pf, "amplitude", None)
+        if isinstance(amp, str):
+            found = (getattr(model, "amplitudes", None) or {}).get(amp)
+            if found is None:
+                raise ValueError(f"{label}: amplitude {amp!r} is not defined")
+            amp = found
+        terms.append(_TemperatureTerm(name, rows, float(pf.values), amp))
+    return terms
+
+
+def initial_nodal_temperature(sys: Any, mesh: Any, fields: Any) -> np.ndarray:
+    """Nodal initial temperatures (*INITIAL CONDITIONS, TYPE=TEMPERATURE): 0 at a node without one."""
+    nid_map = mesh.node_id_to_index()
+    T = np.zeros(len(nid_map), dtype=np.float64)
+    for pf in fields:
+        if str(getattr(pf, "field_type", "")).upper() != "TEMPERATURE":
+            continue
+        if not np.isscalar(pf.values):
+            raise NotImplementedError(f"initial temperature {pf.name}: only one value per node is represented")
+        gids = _node_gids(sys, mesh, pf.region, None, f"initial temperature {pf.name}")
+        T[[nid_map[g] for g in gids]] = float(pf.values)
+    return T
+
+
 class StepPlan:
     def __init__(self, step: Any, dim: int, num_dofs: int, nlgeom: bool, total_time: float,
                  coords: np.ndarray, dof_map: Optional[DofMap] = None):
@@ -279,6 +319,9 @@ class StepPlan:
         self.pressures: List[_PressureLoad] = []
         self.bodies: List[_BodyLoad] = []
         self.previous: Optional["StepPlan"] = None   # loads of the previous step, when this step ramps from them
+        self.temperatures: List[_TemperatureTerm] = []          # *TEMPERATURE lines of this step
+        self.temperature_op_new = False                          # *TEMPERATURE, OP=NEW in this step
+        self.held_total_time: List[Tuple[int, _TemperatureTerm]] = []   # earlier lines on a total time amplitude
 
     # -------------------------------------------------------------- BCs
     def prescribed(self, t: float, u_step_start: Optional[np.ndarray]) -> Tuple[np.ndarray, np.ndarray]:
@@ -291,6 +334,34 @@ class StepPlan:
             dofs.append(np.asarray(d, dtype=np.int64))
             vals.append(np.asarray(v, dtype=np.float64))
         return np.concatenate(dofs), np.concatenate(vals)
+
+    # ------------------------------------------------------- temperature
+    def temperature(self, t: float, T_start: np.ndarray, T_initial: np.ndarray) -> np.ndarray:
+        """Nodal temperatures at step time t (Keywords Guide *TEMPERATURE; Analysis Guide, Predefined Fields).
+
+        T_start: the temperatures at the start of the step; T_initial: the initial conditions (0 where none).
+        A line without AMPLITUDE follows the step's default variation: RAMP from T_start to its
+        magnitude in a static step, or the magnitude at once (*STEP, AMPLITUDE=STEP). A line with
+        AMPLITUDE is magnitude x amplitude. A node no line of this step names keeps T_start, unless an
+        earlier step gave it a total time amplitude (it keeps following it) or this step has OP=NEW
+        (it goes back to T_initial with the step's default variation)."""
+        T_start = np.asarray(T_start, dtype=np.float64)
+        period = float(getattr(self.step, "time_period", 1.0))
+        ramp = _clamp_ramp(t, period) if _ramps_by_default(self.step) else 1.0
+        total = step_start_total_time(self.step) + t
+        if self.temperature_op_new:
+            T = T_start + ramp * (np.asarray(T_initial, dtype=np.float64) - T_start)
+        else:
+            T = T_start.copy()
+            for row, term in self.held_total_time:
+                T[row] = term.magnitude * term.amp.evaluate(total, step_time=t, total_time=total)
+        for term in self.temperatures:
+            if term.amp is None:
+                T[term.rows] = T_start[term.rows] + ramp * (term.magnitude - T_start[term.rows])
+            else:
+                ta = total if getattr(term.amp, "time_type", "STEP") == "TOTAL" else t
+                T[term.rows] = term.magnitude * term.amp.evaluate(ta, step_time=t, total_time=total)
+        return T
 
     # ------------------------------------------------------------ loads
     def f_ext(self, t: float, u: Optional[np.ndarray]) -> np.ndarray:
@@ -451,6 +522,21 @@ def lower_step(step: Any, sys: Any, mesh: Any, dim: int, nlgeom: bool, *,
 
     _lower_loads(plan, sys, mesh, explicit_density)
     parent = getattr(step, "parent_step", None)
+    plan.temperatures = _temperature_terms(step, sys, mesh, model)
+    plan.temperature_op_new = bool(getattr(step, "temperature_op_new", False))
+    earlier, p = [], parent
+    while p is not None:
+        earlier.append(p)
+        p = getattr(p, "parent_step", None)
+    held = {}                       # node row -> the line of an earlier step that defines it now
+    for s in reversed(earlier):
+        if getattr(s, "temperature_op_new", False):
+            held.clear()
+        for term in _temperature_terms(s, sys, mesh, model):
+            for row in term.rows:
+                held[int(row)] = term
+    plan.held_total_time = [(row, term) for row, term in held.items()
+                            if term.amp is not None and getattr(term.amp, "time_type", "STEP") == "TOTAL"]
     if parent is not None and _ramps_by_default(step) and getattr(parent, "loads", None):
         plan.previous = StepPlan(parent, dim, dof_map.num_dofs, nlgeom, getattr(parent, "time_period", 1.0),
                                  coords, dof_map=dof_map)

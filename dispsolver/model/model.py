@@ -1044,7 +1044,7 @@ class Model:
 
         nlgeom: geometric nonlinearity the solver starts with. None takes it from ``step_name``, or True
         without a step. It selects the element kernels, and with them which materials are refused."""
-        self._refuse_unwired_temperature()
+        self._refuse_unwired_temperature(check_expansion=False)    # create_solver2d/3d check it
         if dim == 3:
             return self.create_solver3d(step_name=step_name, notices=notices, nlgeom=nlgeom)
         elif dim == 2:
@@ -1082,7 +1082,7 @@ class Model:
         """Element indices of a region (dispsolver.model.regions; raises if unresolved)."""
         return resolve_elem_region(sys, name)
 
-    def _refuse_unwired_temperature(self) -> None:
+    def _refuse_unwired_temperature(self, check_expansion: bool = True) -> None:
         """*TEMPERATURE / *INITIAL CONDITIONS, TYPE=TEMPERATURE reach the model
         as predefined fields, but nothing passes them to the solver
         (DynamicSolver3D.set_temperature exists and is never called from a
@@ -1116,11 +1116,30 @@ class Model:
                 f"material(s) {thermal[:4]}: the Johnson-Cook damage temperature term (d5) is set, but no "
                 f"temperature is passed to the solver from the model")
         expanding = [n for n, m in self.materials.items() if getattr(m, "expansion", None)]
-        if expanding:
+        if expanding and check_expansion:
             raise NotImplementedError(
                 f"temperature field(s) {[pf.name for pf in temps][:4]} with *EXPANSION in material(s) "
                 f"{expanding[:4]}: deck temperatures are not passed to the solver, so the thermal strain "
                 f"would be silently dropped")
+
+    # kernels that subtract the thermal strain at the material point (P5-1a): C3D8 co-rotational / small-strain
+    THERMAL_STRAIN_KERNELS_3D = (1, 16)
+
+    def _refuse_unrepresented_thermal_strain(self, solver: Any) -> None:
+        """A temperature field with *EXPANSION on an element whose kernel does not subtract the thermal
+        strain would drop it silently: refuse (P5-1a, R5)."""
+        temps = [pf for st in self.steps.values() for pf in getattr(st, "predefined_fields", {}).values()
+                 if str(getattr(pf, "field_type", "")).upper() == "TEMPERATURE"]
+        if not temps:
+            return
+        alpha = solver._element_expansion()
+        rows = [int(r) for r in np.flatnonzero(alpha)
+                if solver._row_kernel.get(int(r)) not in self.THERMAL_STRAIN_KERNELS_3D]
+        if rows:
+            labels = list(solver.mesh.elements)
+            raise NotImplementedError(
+                f"element(s) {[labels[r] for r in rows[:4]]}: *EXPANSION with a temperature field, but the element's "
+                f"kernel {solver._row_kernel.get(rows[0])} does not take a thermal strain (only C3D8 does so far)")
 
     def _apply_step_bcs(self, solver: Any, sys: FlattenedSolverSystem, step_name: Optional[str]) -> None:
         """Apply step boundary conditions onto solver via ``sys.dof_map`` (raises on inactive explicit DOF)."""
@@ -1157,7 +1176,7 @@ class Model:
     def create_solver3d(self, step_name: Optional[str] = None, notices: Optional[list] = None,
                         nlgeom: Optional[bool] = None):
         """Create and configure a production DynamicSolver3D instance from this Model."""
-        self._refuse_unwired_temperature()
+        self._refuse_unwired_temperature(check_expansion=False)    # per kernel, once the solver exists
         self._validate_step_procedures(step_name)
         from dispsolver.solver3d.dynamic3d import DynamicSolver3D
         sys = self.build_solver_system(solver_dim=3)
@@ -1211,7 +1230,11 @@ class Model:
                             )
                             solver.add_constraint(rc)
 
-        # 3. Predefined fields: initial stress goes to the per-element Gauss-point array the kernels read
+        # 3. Predefined fields: initial temperatures (*INITIAL CONDITIONS, TYPE=TEMPERATURE) as a nodal array
+        from dispsolver.model.step_plan import initial_nodal_temperature
+        solver.set_initial_temperature(initial_nodal_temperature(sys, solver.mesh, sys.predefined_fields))
+        self._refuse_unrepresented_thermal_strain(solver)
+        # initial stress goes to the per-element Gauss-point array the kernels read
         # element_catalog.KERNELS says which kernels apply the field ("native" or "added"); a kernel that
         # does not is refused rather than assumed.
         from dispsolver.model.element_catalog import KERNELS
@@ -1322,6 +1345,9 @@ class Model:
                             )
                             solver.add_constraint(rc)
 
+        # Predefined fields: initial temperatures as a nodal array (*INITIAL CONDITIONS, TYPE=TEMPERATURE)
+        from dispsolver.model.step_plan import initial_nodal_temperature
+        solver.set_initial_temperature(initial_nodal_temperature(sys, solver.mesh, sys.predefined_fields))
         # Predefined fields: initial stress (plane strain, Abaqus order S11 S22 S33 S12), added by the assembly
         from dispsolver.model.element_catalog import KERNELS
         row_kernel = {}

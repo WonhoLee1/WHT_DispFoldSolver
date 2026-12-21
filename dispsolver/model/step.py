@@ -32,6 +32,7 @@ class PredefinedField:
     field_type: str  # "STRESS", "STRAIN", "VELOCITY", "TEMPERATURE", "SDV"
     region: str       # Set name or "ALL"
     values: Any       # Scalar, vector, or tensor values
+    amplitude: Any = None   # *TEMPERATURE, AMPLITUDE= (a name or an Amplitude); None: the step's default variation
 
 
 @dataclass
