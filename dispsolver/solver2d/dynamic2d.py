@@ -96,7 +96,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
     ):
         self.mesh = mesh
         self.materials = materials or {}
-        self._materials_by_pid_given = materials is not None
+        self._materials_by_pid_given = True     # every element that takes a material needs one (no default)
         self.nlgeom = bool(nlgeom)
         self.density = float(density) if density is not None else 7.85e-9
         self.alpha_m_damp = float(alpha_m_damp)
@@ -236,7 +236,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 if self._materials_by_pid_given:
                     from dispsolver.material.required import require_material_for
                     require_material_for(list(self.mesh.elements)[e], elem, pid, self.materials)
-                continue  # no materials argument at all: the E=4000/nu=0.3 defaults above stay
+                continue  # an element without a material (rigid, connector)
             rho_e = material_density(mat_obj)
             if rho_e > 0.0:
                 self.elem_density[e] = rho_e

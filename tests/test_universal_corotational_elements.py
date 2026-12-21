@@ -158,12 +158,12 @@ def test_dynamic2d_nlgeom_auto_promotion():
     mesh.add_node(4, 0.0, 1.0)
     mesh.add_element(1, [1, 2, 3, 4], elem_type="CPE4I")
 
-    solver_nlgeom = DynamicSolver2D(mesh, nlgeom=True)
+    solver_nlgeom = DynamicSolver2D(mesh, materials={"E": 4000.0, "nu": 0.3}, nlgeom=True)
     # k=11 corresponds to CPE4I
     ks_nlgeom = [k[0] if isinstance(k, tuple) else k for k in solver_nlgeom.elem_kernel_groups.keys()]
     assert 11 in ks_nlgeom
 
-    solver_linear = DynamicSolver2D(mesh, nlgeom=False)
+    solver_linear = DynamicSolver2D(mesh, materials={"E": 4000.0, "nu": 0.3}, nlgeom=False)
     # k=1 corresponds to small-strain CPE4I
     ks_linear = [k[0] if isinstance(k, tuple) else k for k in solver_linear.elem_kernel_groups.keys()]
     assert 1 in ks_linear
@@ -182,11 +182,11 @@ def test_dynamic3d_nlgeom_auto_promotion():
     mesh.add_node(8, 0.0, 1.0, 1.0)
     mesh.add_element(1, [1, 2, 3, 4, 5, 6, 7, 8], elem_type="C3D8I")
 
-    solver_nlgeom = DynamicSolver3D(mesh, nlgeom=True)
+    solver_nlgeom = DynamicSolver3D(mesh, material_params={"E": 200000.0, "nu": 0.3}, nlgeom=True)
     ks_nlgeom = [k[0] if isinstance(k, tuple) else k for k in solver_nlgeom.elem_kernel_groups.keys()]
     assert 11 in ks_nlgeom
 
-    solver_linear = DynamicSolver3D(mesh, nlgeom=False)
+    solver_linear = DynamicSolver3D(mesh, material_params={"E": 200000.0, "nu": 0.3}, nlgeom=False)
     ks_linear = [k[0] if isinstance(k, tuple) else k for k in solver_linear.elem_kernel_groups.keys()]
     # an elastic C3D8I under NLGEOM=NO runs the small-strain EAS kernel 18
     # (element_catalog); kernel 0 (TL EAS) is used only for inelastic materials

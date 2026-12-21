@@ -15,6 +15,12 @@ from dispsolver.solver2d.dynamic2d import DynamicSolver2D
 from dispsolver.solver3d.dynamic3d import DynamicSolver3D
 
 
+# Linear elastic material given explicitly: the solvers no longer assume one (2026-12-22).
+# The values are the ones the solvers used to fall back to.
+MAT_2D = {"E": 4000.0, "nu": 0.3}
+MAT_3D = {"E": 200000.0, "nu": 0.3}
+
+
 def test_preset_resolution_defaults():
     """Verify standard preset defaults in resolve_time_integrator."""
     # Quasi-static
@@ -81,6 +87,7 @@ def test_dynamic_solver_2d_unified_presets():
     # Test initialization with moderate-2 preset + manual beta override
     solver2d = DynamicSolver2D(
         mesh,
+        materials=MAT_2D,
         time_integrator="moderate-2",
         beta=0.31,
         gamma=0.62,
@@ -118,6 +125,7 @@ def test_dynamic_solver_3d_unified_presets():
     # Test initialization with optistruct_galpha preset + manual alpha_hht override
     solver3d = DynamicSolver3D(
         mesh,
+        material_params=MAT_3D,
         time_integrator="optistruct_galpha",
         alpha_hht=-0.12,
         density=7.85e-9,
@@ -145,7 +153,7 @@ def test_2d_3d_api_parity():
     mesh2d.add_node(2, 1.0, 1.0)
     mesh2d.add_node(3, 0.0, 1.0)
     mesh2d.add_element(0, [0, 1, 2, 3], "CPE4")
-    s2d = DynamicSolver2D(mesh2d, time_integrator="moderate-3", beta=0.33, gamma=0.65)
+    s2d = DynamicSolver2D(mesh2d, materials=MAT_2D, time_integrator="moderate-3", beta=0.33, gamma=0.65)
 
     mesh3d = Mesh3D()
     mesh3d.add_node(0, 0.0, 0.0, 0.0)
@@ -157,7 +165,7 @@ def test_2d_3d_api_parity():
     mesh3d.add_node(6, 1.0, 1.0, 1.0)
     mesh3d.add_node(7, 0.0, 1.0, 1.0)
     mesh3d.add_element(0, [0, 1, 2, 3, 4, 5, 6, 7], "C3D8")
-    s3d = DynamicSolver3D(mesh3d, time_integrator="moderate-3", beta=0.33, gamma=0.65)
+    s3d = DynamicSolver3D(mesh3d, material_params=MAT_3D, time_integrator="moderate-3", beta=0.33, gamma=0.65)
 
     # Check shared API methods exist on both classes
     methods = [

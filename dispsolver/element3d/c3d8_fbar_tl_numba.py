@@ -9,6 +9,7 @@ Completely eliminates Volumetric Locking (nu -> 0.5) under finite strain deforma
 - F-bar deformation gradient F_bar = (J0 / J)^(1/3) * F
 - Green-Lagrange strain E_bar = 1/2 (F_bar^T F_bar - I)
 - Second Piola-Kirchhoff Stress S = C_mat : E_bar
+- Internal force f = int B_L(F)^T S (J/J0)^(1/3) dV (Cauchy stress of F_bar on the real volume)
 - Tangent Stiffness K_elem = K_mat + K_geo
 """
 
@@ -294,7 +295,13 @@ def _c3d8_fbar_tl_residual_only(
                     B_L[5, 3*a + 1] = F[1, 2] * dX + F[1, 0] * dZ
                     B_L[5, 3*a + 2] = F[2, 2] * dX + F[2, 0] * dZ
 
-                dV = detJ
+                # S_voigt is the PK2 stress of F_bar. The Cauchy stress is
+                # sigma = F_bar S F_bar^T / det(F_bar) with det(F_bar) = detF0,
+                # and the residual is int grad(N) : sigma dv (dv = detF dV).
+                # Pulled back with the REAL F: P = detF sigma F^-T
+                # = (detF / detF0)^(1/3) F S (de Souza Neto et al. 1996).
+                fbar_scale = (detF / detF0) ** (1.0 / 3.0)
+                dV = detJ * fbar_scale
 
                 f_int += (B_L.T @ S_voigt) * dV
 
@@ -302,7 +309,7 @@ def _c3d8_fbar_tl_residual_only(
                     S_t = np.array([[S_voigt[0], S_voigt[3], S_voigt[5]],
                                     [S_voigt[3], S_voigt[1], S_voigt[4]],
                                     [S_voigt[5], S_voigt[4], S_voigt[2]]])
-                    cauchy = F @ S_t @ F.T / detF
+                    cauchy = fbar_scale * (F @ S_t @ F.T) / detF      # = F_bar S F_bar^T / detF0
                     for i in range(3):
                         gp_out[gp, i] = cauchy[i, i]
                     gp_out[gp, 3] = cauchy[0, 1]

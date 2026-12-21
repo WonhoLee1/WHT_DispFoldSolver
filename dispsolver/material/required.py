@@ -126,6 +126,6 @@ def require_material_for(eid: int, elem: Any, pid: Any, materials: Mapping[Any, 
     from dispsolver.model.assembly import _SECTIONLESS_ELEMENT_PREFIXES
     if str(elem.elem_type).upper().startswith(_SECTIONLESS_ELEMENT_PREFIXES):
         return
+    given = f"the materials given define pid(s) {list(materials)}" if materials else "no material was given"
     raise NotImplementedError(
-        f"element {eid} (pid {pid}, {elem.elem_type}) has no material: the materials given define pid(s) "
-        f"{list(materials)}; no default is assumed")
+        f"element {eid} (pid {pid}, {elem.elem_type}) has no material: {given}; no default is assumed")

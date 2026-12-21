@@ -276,9 +276,9 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                 self.materials = materials
         else:
             self.materials = {}
-        # a per-pid dict (even an empty one) must cover every element; material_params= is a deliberate fallback
-        self._materials_by_pid_given = (isinstance(materials, dict) and not ("E" in materials or "nu" in materials)
-                                        and not (material_params and "E" in material_params))
+        # a per-pid dict (even an empty one) must cover every element, and so must no material at
+        # all; material_params= is a deliberate material for every element
+        self._materials_by_pid_given = not (material_params and "E" in material_params)
 
         if material_params is None:
             material_params = {"E": 200000.0, "nu": 0.3}

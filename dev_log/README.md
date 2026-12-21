@@ -378,3 +378,7 @@
 - [`../docs/README.md`](../docs/README.md)
 - [`../LESSONS_LEARNED.md`](../LESSONS_LEARNED.md)
 - 그림 파일(`.png`)은 이 폴더와 하위 폴더에 있고, 쓰는 문서에서 연결합니다.
+
+## scratch_20261218
+
+- [`scratch_20261218/`](scratch_20261218/): 12-18 실험 기록(CPE4R·C3D10M 실험 로그 8개, C3D10M 역산·유한차분 진단 스크립트 2개). 루트에서 옮김.

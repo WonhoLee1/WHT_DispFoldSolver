@@ -199,9 +199,14 @@ def test_an_element_without_a_material_in_the_given_dict_is_refused(dim, cls, et
         cls(_mesh(dim, etype), materials=given)
 
 
-def test_no_materials_argument_and_an_explicit_fallback_still_build():
-    assert DynamicSolver2D(_mesh(2, "CPE4")).elem_props[0, 0] == 4000.0
-    DynamicSolver3D(_mesh(3, "C3D8"))
+@pytest.mark.parametrize("dim, cls, etype", [(2, DynamicSolver2D, "CPE4"), (3, DynamicSolver3D, "C3D8")])
+def test_no_materials_argument_is_refused(dim, cls, etype):
+    """Abaqus has no default material: E=4000 (2D) / 200000 (3D) used to be assumed."""
+    with pytest.raises(NotImplementedError, match=r"has no material: no material was given"):
+        cls(_mesh(dim, etype))
+
+
+def test_an_explicit_fallback_still_builds():
     DynamicSolver3D(_mesh(3, "C3D8"), materials={0: _elastic_material()}, material_params={"E": E, "nu": NU})
 
 
