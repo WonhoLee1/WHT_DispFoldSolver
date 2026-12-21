@@ -12,7 +12,7 @@ from dispsolver.io.keyword_registry import (
 )
 from dispsolver.io.keyword_base import _AbortParse, _parse_data_rows
 from dispsolver.model.bind import AmbiguousRef, BindError, SymbolTable, UnresolvedRef
-from dispsolver.io.schema import Flat, Keyword, Param, Record, Schema, applies, keyword
+from dispsolver.io.schema import Flat, InputError, Keyword, Param, Record, Schema, Unsupported, applies, keyword
 
 if TYPE_CHECKING:
     from dispsolver.io.abaqus_reader import AbaqusInputReader
@@ -25,19 +25,19 @@ class AmplitudeRecord(Record):
     name: str
     definition: str                       # TABULAR or SMOOTH STEP
     points: Tuple[Tuple[float, float], ...]
+    time: str = "STEP TIME"
 
 
 @keyword("AMPLITUDE", support="PARTIAL")
 class Amplitude(Keyword):
-    """Time-dependent amplitude curve. TABULAR and SMOOTH STEP, step time only."""
+    """Time-dependent amplitude curve. TABULAR, SMOOTH STEP and DECAY, in step or total time."""
 
     class Params(Schema):
         name: str
         definition: Literal["TABULAR", "EQUALLY SPACED", "PERIODIC", "MODULATED", "DECAY",
                             "SMOOTH STEP", "SOLUTION DEPENDENT", "BUBBLE", "USER", "ACTUATOR"] = Param(
-            "TABULAR", supported=("TABULAR", "SMOOTH STEP"))
-        # evaluated against step time; TOTAL TIME would be silently shifted
-        time: Literal["STEP TIME", "TOTAL TIME"] = Param("STEP TIME", supported=("STEP TIME",))
+            "TABULAR", supported=("TABULAR", "SMOOTH STEP", "DECAY"))
+        time: Literal["STEP TIME", "TOTAL TIME"] = Param("STEP TIME")
         value: Literal["RELATIVE", "ABSOLUTE"] = Param("RELATIVE", supported=("RELATIVE",))
 
     # up to four (time, value) pairs per data line; the old handler read only
@@ -45,16 +45,22 @@ class Amplitude(Keyword):
     Data = Flat(float, group=2)
 
     def to_records(self, p, rows, ctx):
-        yield AmplitudeRecord(p.name, p.definition, tuple(rows), loc=ctx.loc)
+        if p.definition == "DECAY" and (len(rows) != 2 or rows[1][1] == 0.0):     # td < 0 (growth) is valid
+            raise InputError(f"*AMPLITUDE {p.name}: DEFINITION=DECAY needs one data line A0, A, t0, td (td != 0)")
+        yield AmplitudeRecord(p.name, p.definition, tuple(rows), p.time, loc=ctx.loc)
 
 
 @applies(AmplitudeRecord)
 def _apply_amplitude(reader: AbaqusInputReader, rec: AmplitudeRecord):
     data = list(rec.points)
-    if rec.definition == "SMOOTH STEP":
-        reader.model.SmoothStepAmplitude(rec.name, data)
+    if rec.definition == "DECAY":
+        amp = reader.model.DecayAmplitude(rec.name, *data[0], *data[1])
+    elif rec.definition == "SMOOTH STEP":
+        amp = reader.model.SmoothStepAmplitude(rec.name, data)
     else:
-        reader.model.TabularAmplitude(rec.name, data)
+        amp = reader.model.TabularAmplitude(rec.name, data)
+    if rec.time == "TOTAL TIME":
+        amp.time_type = "TOTAL"
 
 
 @GLOBAL_KEYWORD_REGISTRY.register(
@@ -101,6 +107,8 @@ def _handle_initial_conditions(reader: AbaqusInputReader, block: AbaqusKeywordBl
     ictype = block.params.get("type", "TEMPERATURE").upper()
     if ictype == "TEMP":
         ictype = "TEMPERATURE"
+    if "rebar" in block.params:       # its data lines name an element set and a rebar, not values
+        raise Unsupported("*INITIAL CONDITIONS, REBAR is not represented")
     rows = _parse_data_rows(block.data_lines, dtype=str)
     if ictype == "TEMPERATURE":
         for r in rows:

@@ -57,6 +57,11 @@ class Material:
             self.elastic = (float(E), float(nu))
             return
 
+        if "ENGINEER" in type_upper and flat_tokens is not None and len(flat_tokens) < 9:
+            raise NotImplementedError(
+                f"material {self.name!r}: *ELASTIC, TYPE=ENGINEERING CONSTANTS needs 9 values (E1, E2, E3, nu12, nu13, "
+                f"nu23, G12, G13, G23), got {len(flat_tokens)}")
+
         if flat_tokens is not None and len(flat_tokens) >= 6 and any(k in type_upper for k in ("ENGINEER", "LAMINA", "ORTHO", "ANISO")):
             # Engineering constants / Orthotropic / Lamina / Anisotropic
             E1 = float(flat_tokens[0])
@@ -88,7 +93,7 @@ class Material:
         if isinstance(table, (list, tuple)) and len(table) > 0:
             if isinstance(table[0], (list, tuple)):
                 E_val = float(table[0][0])
-                nu_val = float(table[0][1]) if len(table[0]) > 1 else 0.3
+                nu_val = float(table[0][1]) if len(table[0]) > 1 else 0.0
                 self.elastic = (E_val, nu_val)
                 if all(isinstance(row, (list, tuple)) and len(row) >= 3 for row in table):
                     self.extra_params["temp_elastic_table"] = [
@@ -96,7 +101,7 @@ class Material:
                     ]
             else:
                 E_val = float(table[0])
-                nu_val = float(table[1]) if len(table) > 1 else 0.3
+                nu_val = float(table[1]) if len(table) > 1 else 0.0
                 self.elastic = (E_val, nu_val)
 
     def Plastic(self, table: Any, hardening: str = "ISOTROPIC", field_table: Any = None, **kwargs) -> None:
@@ -196,6 +201,10 @@ class Material:
         if t == "DUCTILE":
             rows = [tuple(float(v) for v in r) if isinstance(r, (list, tuple)) else (float(r),)
                     for r in table]
+            if len(rows[0]) != 1 and len(rows) < 2:
+                raise NotImplementedError(
+                    f"material {self.name!r}: DUCTILE damage initiation takes table=((eps_D,),) or two "
+                    f"(eta, eps_D) rows; a single row of {len(rows[0])} values is not implemented")
             if len(rows[0]) == 1:
                 self.extra_params["damage_init"] = {"type": 0, "p": [rows[0][0], 0, 0, 0, 0]}
             else:
@@ -251,8 +260,8 @@ class Material:
 
     def Cohesive(
         self,
-        Knn: float = 1.0e5,
-        Kss: float = 1.0e5,
+        Knn: Optional[float] = None,
+        Kss: Optional[float] = None,
         Nmax: float = 0.0,
         Smax: float = 0.0,
         Gc: float = 0.0,
@@ -263,6 +272,10 @@ class Material:
     ) -> None:
         """Helper to define Cohesive Traction-Separation constitutive law."""
         self.mat_type = "COHESIVE"
+        if Knn is None or Kss is None:
+            raise NotImplementedError(
+                f"material {self.name!r}: cohesive stiffness Knn, Kss (*ELASTIC, TYPE=TRACTION) missing; "
+                f"no default is assumed")
         self.extra_params["cohesive"] = {
             "Knn": float(Knn),
             "Kss": float(Kss),
@@ -275,16 +288,15 @@ class Material:
             "thickness": float(thickness),
         }
 
-    def DruckerPrager(self, beta: float = 20.0, psi: float = 20.0,
-                      d0: float = 100.0, H: float = 0.0) -> None:
+    def DruckerPrager(self, beta: Optional[float] = None, psi: float = 0.0,
+                      d0: Optional[float] = None, H: float = 0.0) -> None:
         """Linear Drucker-Prager plasticity (Abaqus *DRUCKER PRAGER, shear criterion).
 
         beta: friction angle (deg). psi: dilation angle (deg).
         d0: cohesion, H: linear hardening. beta=0 reduces to J2.
         """
         self.extra_params["drucker_prager"] = {
-            "beta": float(beta), "psi": float(psi),
-            "d0": float(d0), "H": float(H)}
+            k: float(v) for k, v in (("beta", beta), ("psi", psi), ("d0", d0), ("H", H)) if v is not None}
         self.mat_type = "DRUCKER_PRAGER"
 
     def ConcreteDP(self, beta: float = 20.0, psi: float = 15.0,
@@ -378,6 +390,11 @@ class Material:
         h_dict: Dict[str, Any] = {"model": model_upper, "n": n, **kwargs}
 
         if table is not None and len(table) > 0:
+            # every model but Ogden reads one data line; further lines are temperature sets
+            if model_upper != "OGDEN" and len(table) > 1 and isinstance(table[0], (list, tuple)):
+                raise NotImplementedError(
+                    f"material {self.name!r}: *HYPERELASTIC with several data lines (temperature dependence) is not "
+                    f"represented, only the first would be used")
             h_dict["table"] = table
             # Parse table into explicit parameters based on model type
             if model_upper in ["MOONEY_RIVLIN", "MOONEY-RIVLIN"]:
@@ -723,6 +740,10 @@ class Material:
             props["hardening_modulus"] = Hm
             props["damage_init_type"] = int(di["type"])
             props["damage_init_p"] = [float(v) for v in di["p"]]
+            if "Gf" not in de:
+                raise NotImplementedError(
+                    f"material {self.name!r}: *DAMAGE EVOLUTION, TYPE=DISPLACEMENT is not implemented for ductile / "
+                    f"Johnson-Cook damage (only TYPE=ENERGY)")
             props["damage_Gf"] = float(de["Gf"])
             props["damage_L"] = float(de["L"])
             props["damage_evol"] = int(de["type"])
@@ -732,6 +753,9 @@ class Material:
             props["damage_eps0"] = float(di.get("eps0", 1.0))
             return props
         
+        from dispsolver.material.required import check_material
+        check_material(self, upper_type)
+
         if upper_type in ["ELASTIC", "LINEAR_ELASTIC"]:
             props["E"] = float(E_val)
             props["nu"] = float(nu_val)
@@ -815,14 +839,15 @@ class Material:
 
         elif upper_type in ["DRUCKER_PRAGER", "DRUCKER-PRAGER", "DP"]:
             from dispsolver.material3d.numba_materials import MAT_DRUCKER_PRAGER
-            dp = self.extra_params.get("drucker_prager", {})
+            dp = {k: self.extra_params[k] for k in ("d0", "H", "beta", "psi") if k in self.extra_params}
+            dp.update(self.extra_params.get("drucker_prager") or {})
             props["mat_type"] = MAT_DRUCKER_PRAGER
             props["E"] = float(E_val)
             props["nu"] = float(nu_val)
-            props["d0"] = float(dp.get("d0", 100.0))
+            props["d0"] = float(dp["d0"])
             props["H"] = float(dp.get("H", 0.0))
-            props["beta"] = float(dp.get("beta", 20.0))
-            props["psi"] = float(dp.get("psi", 20.0))
+            props["beta"] = float(dp["beta"])
+            props["psi"] = float(dp.get("psi", 0.0))
 
         elif upper_type in ["CONCRETE_DP", "CONCRETE", "CDP"]:
             from dispsolver.material3d.numba_materials import MAT_CONCRETE_DP
@@ -838,7 +863,7 @@ class Material:
         elif upper_type in ["MOONEY_RIVLIN", "MOONEY-RIVLIN"]:
             props["mat_type"] = MAT_HYPERELASTIC_MOONEY_RIVLIN
             c10 = float(self.extra_params.get("c10", 0.1))
-            c01 = float(self.extra_params.get("c01", 0.05))
+            c01 = float(self.extra_params.get("c01", 0.0))
             d1 = float(self.extra_params.get("d1", 0.01))
             if self.hyperelastic:
                 c10 = float(self.hyperelastic.get("c10", c10))
@@ -932,7 +957,7 @@ class Material:
             if "MOONEY" in h_model:
                 props["mat_type"] = MAT_HYPERELASTIC_MOONEY_RIVLIN
                 c10 = float(self.hyperelastic.get("c10", 0.1))
-                c01 = float(self.hyperelastic.get("c01", 0.05))
+                c01 = float(self.hyperelastic.get("c01", 0.0))
                 d1 = float(self.hyperelastic.get("d1", 0.01))
                 props["c10"] = c10
                 props["c01"] = c01
@@ -1093,8 +1118,8 @@ class Material:
                     props["g1"] = float(prony[0][0])
                     props["tau1"] = float(prony[0][2] if len(prony[0]) > 2 else prony[0][1])
                 else:
-                    props["g1"] = float(self.extra_params.get("g1", 0.2))
-                    props["tau1"] = float(self.extra_params.get("tau1", 1.0))
+                    props["g1"] = float(self.extra_params["g1"])
+                    props["tau1"] = float(self.extra_params["tau1"])
         else:
             props["mat_type"] = MAT_CUSTOM_ELASTIC
             

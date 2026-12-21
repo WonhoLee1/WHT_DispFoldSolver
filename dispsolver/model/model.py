@@ -13,7 +13,7 @@ from dispsolver.model.control import SolutionControl
 from dispsolver.model.section import Section, SolidSection, ShellSection, CohesiveSection, SectionControls, MaterialOrientation
 from dispsolver.model.assembly import Assembly, FlattenedSolverSystem
 from dispsolver.model.step import Step, InitialStep, PredefinedField, validate_step_procedure
-from dispsolver.model.amplitude import Amplitude, TabularAmplitude, SmoothStepAmplitude, UserFunctionAmplitude
+from dispsolver.model.amplitude import Amplitude, DecayAmplitude, TabularAmplitude, SmoothStepAmplitude, UserFunctionAmplitude
 from dispsolver.model.bc import BoundaryCondition, DisplacementBC, VelocityBC, UserFunctionBC
 from dispsolver.model.constraint import (
     Constraint,
@@ -379,6 +379,12 @@ class Model:
     def TabularAmplitude(self, name: str, data: List[Tuple[float, float]]) -> TabularAmplitude:
         """Create and register a TabularAmplitude (*AMPLITUDE, TYPE=TABULAR)."""
         amp = TabularAmplitude(name=str(name), data=data)
+        self.amplitudes[str(name)] = amp
+        return amp
+
+    def DecayAmplitude(self, name: str, a0: float, a: float, t0: float, td: float) -> DecayAmplitude:
+        """Create and register a DecayAmplitude (*AMPLITUDE, DEFINITION=DECAY)."""
+        amp = DecayAmplitude(name=str(name), a0=float(a0), a=float(a), t0=float(t0), td=float(td))
         self.amplitudes[str(name)] = amp
         return amp
 
@@ -1084,8 +1090,31 @@ class Model:
         strain, so refuse it until the wiring exists (keyword audit 2026-10-04)."""
         temps = [pf for st in self.steps.values() for pf in getattr(st, "predefined_fields", {}).values()
                  if str(getattr(pf, "field_type", "")).upper() == "TEMPERATURE"]
+        def table(m, key):          # temperature-dependent rows (value, value, T), () when constant in T
+            rows = (getattr(m, "extra_params", None) or {}).get(key) or ()
+            return rows if len({row[2] for row in rows}) > 1 else ()
+        hardening = [n for n, m in self.materials.items() if table(m, "temp_plastic_table")]
+        if hardening:               # wrong at any temperature: the rows are read as one curve
+            raise NotImplementedError(
+                f"material(s) {hardening[:4]}: temperature-dependent *PLASTIC is not represented, rows of "
+                f"different temperatures would form one hardening curve")
+        elastic = {n: table(m, "temp_elastic_table") for n, m in self.materials.items()}
+        # without a temperature field Abaqus reads the table at 0, the first row unless it starts below 0
+        ignored = [n for n, rows in elastic.items() if rows and (temps or rows[0][2] < 0.0)]
+        if ignored:
+            raise NotImplementedError(
+                f"material(s) {ignored[:4]}: temperature-dependent elasticity, but no temperature is passed "
+                f"to the solver from the model, so the first table row would be used")
         if not temps:
             return
+        def johnson_cook_thermal(m):        # *DAMAGE INITIATION, CRITERION=JOHNSON COOK with d5 != 0
+            di = (getattr(m, "extra_params", None) or {}).get("damage_init") or {}
+            return di.get("type") == 2 and len(di.get("p", ())) > 4 and di["p"][4] != 0.0
+        thermal = [n for n, m in self.materials.items() if johnson_cook_thermal(m)]
+        if thermal:
+            raise NotImplementedError(
+                f"material(s) {thermal[:4]}: the Johnson-Cook damage temperature term (d5) is set, but no "
+                f"temperature is passed to the solver from the model")
         expanding = [n for n, m in self.materials.items() if getattr(m, "expansion", None)]
         if expanding:
             raise NotImplementedError(
@@ -1128,6 +1157,7 @@ class Model:
     def create_solver3d(self, step_name: Optional[str] = None, notices: Optional[list] = None,
                         nlgeom: Optional[bool] = None):
         """Create and configure a production DynamicSolver3D instance from this Model."""
+        self._refuse_unwired_temperature()
         self._validate_step_procedures(step_name)
         from dispsolver.solver3d.dynamic3d import DynamicSolver3D
         sys = self.build_solver_system(solver_dim=3)
@@ -1242,6 +1272,7 @@ class Model:
     def create_solver2d(self, step_name: Optional[str] = None, notices: Optional[list] = None,
                         nlgeom: Optional[bool] = None):
         """Create and configure a production DynamicSolver2D instance from this Model."""
+        self._refuse_unwired_temperature()
         self._validate_step_procedures(step_name)
         from dispsolver.solver2d.dynamic2d import DynamicSolver2D
         sys = self.build_solver_system(solver_dim=2)

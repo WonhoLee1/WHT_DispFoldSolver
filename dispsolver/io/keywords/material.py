@@ -180,6 +180,8 @@ class Elastic(Keyword):
             # line 1: E1 E2 E3 nu12 nu13 nu23 G12 G13; line 2: G23, temperature, fields
             if p.dependencies:
                 raise Unsupported("*ELASTIC, TYPE=ENGINEERING CONSTANTS: DEPENDENCIES not represented")
+            if len(rows) > 2 and len(rows) % 2 == 0:
+                raise Unsupported("*ELASTIC, TYPE=ENGINEERING CONSTANTS: temperature dependence not represented")
             if len(rows) not in (1, 2):
                 raise InputError("*ELASTIC, TYPE=ENGINEERING CONSTANTS needs two data lines (a single temperature set)")
             # an all-blank second line carries no cells, so the parser drops it: G23 == 0

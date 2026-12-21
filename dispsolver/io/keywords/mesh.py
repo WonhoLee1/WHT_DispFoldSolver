@@ -746,7 +746,8 @@ def _handle_nfill(reader: AbaqusInputReader, block: AbaqusKeywordBlock):
     bounding_nids = []
 
     for line in block.data_lines:
-        parts = [p.strip() for p in line.replace(",", " ").split() if p.strip()]
+        parts = re.findall(r'"[^"]*"|[^,\s]+', line)        # quoted labels hold blanks
+        parts = [p if p in part.node_sets or p in part.sets else p.strip('"') for p in parts]
         if len(parts) >= 3:
             s1_name = parts[0]
             s2_name = parts[1]

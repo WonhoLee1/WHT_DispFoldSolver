@@ -409,6 +409,9 @@ class AbaqusSolverConfig:
         with the Abaqus defaults, while this class's I_0 / I_C are the iteration and cutback limits of the
         older solver."""
         lines = []
+        if self.section_controls.distortion_control:
+            lines.append(f"*SECTION CONTROLS, NAME=PSA_DISTORTION_CTRL, DISTORTION CONTROL=YES, LENGTH RATIO={self.section_controls.distortion_j_crit:.2f}")
+            lines.append("**")
         nlgeom_str = ", NLGEOM=YES" if self.step.nlgeom else ""
         lines.append(f"*STEP{nlgeom_str}")
 
@@ -433,10 +436,6 @@ class AbaqusSolverConfig:
             lines.append("**")
         lines.append("*CONTROLS, PARAMETERS=FIELD")
         lines.append(f"  {self.field_controls.R_n}, {self.field_controls.C_n}")
-
-        if self.section_controls.distortion_control:
-            lines.append("**")
-            lines.append(f"*SECTION CONTROLS, NAME=PSA_DISTORTION_CTRL, DISTORTION CONTROL=YES, LENGTH RATIO={self.section_controls.distortion_j_crit:.2f}")
 
         if self.stabilize.enabled:
             lines.append("**")

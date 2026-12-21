@@ -11,7 +11,8 @@ from dispsolver.io.keyword_registry import (
     RowSpec,
 )
 from dispsolver.io.keyword_base import _parse_data_rows
-from dispsolver.io.schema import InputError, Keyword, Lines, Param, Record, RowSchema, Schema, applies, keyword
+from dispsolver.io.schema import (InputError, Keyword, Lines, Param, Record, RowSchema, Schema, Unsupported,
+                                  applies, keyword)
 from dispsolver.model.step import PredefinedField
 
 if TYPE_CHECKING:
@@ -420,6 +421,9 @@ class Boundary(Keyword):
                 try:
                     first = int(r.first)
                 except ValueError:
+                    if r.first.strip().upper() in ("NOWARP", "NOOVAL", "NODEFORM"):
+                        raise Unsupported(f"*BOUNDARY {r.region}: type {r.first.strip().upper()} "
+                                          f"(pipe cross-section) is not represented") from None
                     raise InputError(f"*BOUNDARY {r.region}: {r.first!r} is neither a degree of freedom "
                                      f"nor a named type ({', '.join(_NAMED_BC)})") from None
                 last = first if r.last is None else r.last

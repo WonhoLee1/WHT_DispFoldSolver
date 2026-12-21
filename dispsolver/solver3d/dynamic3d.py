@@ -276,6 +276,9 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                 self.materials = materials
         else:
             self.materials = {}
+        # a per-pid dict (even an empty one) must cover every element; material_params= is a deliberate fallback
+        self._materials_by_pid_given = (isinstance(materials, dict) and not ("E" in materials or "nu" in materials)
+                                        and not (material_params and "E" in material_params))
 
         if material_params is None:
             material_params = {"E": 200000.0, "nu": 0.3}
@@ -361,6 +364,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         self.allsd: float = 0.0
         self.current_temperature: float = 20.0
         self.ref_temperature: float = 20.0
+        self._temperature_given: bool = False      # no temperature in the model: no thermal strain
         self.current_field: float = 0.0
         self._f_thermal_cached: Optional[np.ndarray] = None
         self._thermal_dirty: bool = True
@@ -643,6 +647,9 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         for e, elem in enumerate(elements_list):
             pid = getattr(elem, "pid", 0)
             mat_obj = self.materials.get(pid, None) if hasattr(self, "materials") and isinstance(self.materials, dict) else None
+            if mat_obj is None and getattr(self, "_materials_by_pid_given", False):
+                from dispsolver.material.required import require_material_for
+                require_material_for(list(self.mesh.elements)[e], elem, pid, self.materials)
             rho_val = default_rho
             if mat_obj is not None:
                 if pid not in resolved:
@@ -972,6 +979,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
     def set_temperature(self, temp: float, ref_temp: Optional[float] = None) -> None:
         """Prescribe a global predefined temperature field (Abaqus *TEMPERATURE parity)."""
         self.current_temperature = float(temp)
+        self._temperature_given = True
         if ref_temp is not None:
             self.ref_temperature = float(ref_temp)
         self._thermal_dirty = True
@@ -1054,7 +1062,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
             return self._f_thermal_cached
 
         f_th = np.zeros(self.num_dofs, dtype=np.float64)
-        if not self.mesh.elements or self.elem_conn_0based is None:
+        if not self._temperature_given or not self.mesh.elements or self.elem_conn_0based is None:
             self._f_thermal_cached = f_th
             self._thermal_dirty = False
             return f_th

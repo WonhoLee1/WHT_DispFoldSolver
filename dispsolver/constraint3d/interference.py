@@ -16,6 +16,8 @@ from typing import Any, Callable, List, Optional, Tuple
 
 import numpy as np
 
+from dispsolver.model.step_plan import step_start_total_time
+
 
 @dataclass(frozen=True)
 class ContactInterference:
@@ -64,7 +66,9 @@ def interference_schedule(step: Any, model: Any, constraints: List[Any],
 
     def apply(step_time: float, period: float) -> None:
         for c, v, amplitude in entries:
-            factor = 1.0 - step_time / period if amplitude is None else amplitude.evaluate(step_time)
+            total = getattr(amplitude, "time_type", "STEP") == "TOTAL"
+            when = step_time + (step_start_total_time(step) if total else 0.0)
+            factor = 1.0 - step_time / period if amplitude is None else amplitude.evaluate(when)
             c.set_allowed_penetration({n: factor * vn for n, vn in v.items()})
 
     if getattr(step, "removes_contact_interferences", False):  # OP=NEW

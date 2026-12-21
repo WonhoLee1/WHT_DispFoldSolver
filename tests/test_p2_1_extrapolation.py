@@ -41,7 +41,7 @@ def _linear_block_mesh() -> Tuple[DynamicSolver2D, object]:
     config.geometry.width_z = 1.0
     config.mesh.nz_elements = 1
     mesh, meta = GmshMeshGenerator(config).build()
-    materials = {1: {"E": 4000.0, "nu": 0.30}, 3: {"E": 70000.0, "nu": 0.22}}
+    materials = {1: {"E": 4000.0, "nu": 0.30}, 2: {"E": 4000.0, "nu": 0.30}, 4: {"E": 4000.0, "nu": 0.30}, 3: {"E": 70000.0, "nu": 0.22}}
     solver = DynamicSolver2D(mesh, materials=materials, nlgeom=False)
     solver.max_du_limit = 1.0
     solver._t7_half_gap = float(config.geometry.hinge_half_gap)

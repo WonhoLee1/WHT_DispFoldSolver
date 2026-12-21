@@ -320,7 +320,7 @@ def _compute_element_centroid_F(el: Any, u: np.ndarray, mesh: Any, nid_to_idx: D
     n_nodes = len(el.node_ids)
     coords = np.array([[mesh.nodes[nid].x, mesh.nodes[nid].y, mesh.nodes[nid].z] for nid in el.node_ids], dtype=np.float64)
 
-    if et in _HEX8_TYPES or et in _HEX8_FBAR_TYPES or (n_nodes == 8 and et.startswith("C3D")):
+    if et in _HEX8_TYPES or et in _HEX8_FBAR_TYPES or (n_nodes == 8 and et.startswith(("C3D", "SOLID_SHELL"))):
         dN_dxi = _HEX8_DN_DXI_CENTROID
     elif et in _TET4_TYPES or (n_nodes == 4 and et.startswith("C3D")):
         dN_dxi = _TET4_DN_DXI
@@ -574,6 +574,8 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
         if kernel in (0, 3, 11, 18):
             return _recover_c3d8i(el, e_idx, u, mesh, nid_to_idx,
                                   elem_mat_types, elem_props, elem_sdvs, kernel, solver)
+        if kernel in (12, 14):
+            return _recover_solid_shell(el, e_idx, u, mesh, nid_to_idx, elem_mat_types, elem_props, elem_sdvs, kernel)
         if kernel in (2, 17) or et in ("C3D8H", "CPS4H"):
             return _recover_hybrid3d(el, e_idx, u, mesh, nid_to_idx,
                                      elem_mat_types, elem_props, elem_sdvs,
@@ -728,6 +730,29 @@ def _E_LE_from_Flist(Fs: List[np.ndarray], weights: List[float]):
     def _vec(T):
         return np.array([T[0, 0], T[1, 1], T[2, 2], 2 * T[0, 1], 2 * T[0, 2], 2 * T[1, 2]])
     return _vec(E_avg), _vec(LE_avg)
+
+
+def _recover_solid_shell(el, e_idx, u, mesh, nid_to_idx, elem_mat_types, elem_props, elem_sdvs, kernel):
+    """SOLID_SHELL (k=12; k=14 is the same in the co-rotated frame): linear elasticity of the centroid small strain."""
+    mp = _mat_props_sdv_3d(elem_mat_types, elem_props, elem_sdvs, e_idx, 1)
+    if mp is None:
+        return None, None, None
+    mat_type, props, sdv1 = mp
+    coords, u_elem = _elem_coords_u_3d(el, mesh, nid_to_idx, u)
+    R = np.eye(3)
+    if kernel == 14:
+        from dispsolver.element3d.cr_wrapper_3d import _extract_corotational_frame_hex3d
+        R, u_elem, _ = _extract_corotational_frame_hex3d(coords, u_elem)
+    dNdx = np.linalg.solve(_HEX8_DN_DXI_CENTROID @ coords, _HEX8_DN_DXI_CENTROID)
+    H = u_elem.reshape(-1, 3).T @ dNdx.T
+    e = 0.5 * (H + H.T)
+    strain = np.array([e[0, 0], e[1, 1], e[2, 2], 2.0 * e[0, 1], 2.0 * e[1, 2], 2.0 * e[2, 0]])
+    S_voigt, _, _, err = material_dispatch_3d(
+        int(mat_type), np.ascontiguousarray(props), np.ascontiguousarray(np.array(sdv1[0], copy=True)),
+        strain, np.eye(3), 1.0 + float(np.trace(e)), 0.0)
+    if int(err) != 0:
+        return None, None, None
+    return _out6(R @ _tensor_std(S_voigt) @ R.T), None, None
 
 
 def _recover_c3d8(el, e_idx, u, mesh, nid_to_idx,

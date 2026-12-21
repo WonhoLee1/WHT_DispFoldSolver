@@ -10,6 +10,7 @@ import numpy as np
 class Amplitude:
     """Base class for time-dependent amplitude curves (*AMPLITUDE in Abaqus)."""
     name: str
+    time_type = "STEP"      # "TOTAL": *AMPLITUDE, TIME=TOTAL TIME (class attribute, not a field)
 
     def evaluate(self, t: float, step_time: float = 0.0, total_time: float = 0.0) -> float:
         """Evaluate amplitude scale factor at time t."""
@@ -27,6 +28,20 @@ class TabularAmplitude(Amplitude):
         times = [pt[0] for pt in self.data]
         values = [pt[1] for pt in self.data]
         return float(np.interp(t, times, values))
+
+
+@dataclass
+class DecayAmplitude(Amplitude):
+    """*AMPLITUDE, DEFINITION=DECAY: a = a0 for t < t0, a0 + a exp(-(t - t0)/td) for t >= t0."""
+    a0: float = 0.0
+    a: float = 0.0
+    t0: float = 0.0
+    td: float = 1.0
+
+    def evaluate(self, t: float, step_time: float = 0.0, total_time: float = 0.0) -> float:
+        if t < self.t0:
+            return float(self.a0)
+        return float(self.a0 + self.a * np.exp(-(t - self.t0) / self.td))
 
 
 @dataclass

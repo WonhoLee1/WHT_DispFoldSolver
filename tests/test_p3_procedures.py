@@ -181,7 +181,7 @@ def test_2d_stabilization_on_vs_off():
     mat = {"E": 1000.0, "nu": 0.3, "density": 1.0}
 
     # Case A: Stabilize OFF
-    solver_off = DynamicSolver2D(mesh=mesh, materials={1: mat}, nlgeom=False)
+    solver_off = DynamicSolver2D(mesh=mesh, materials={0: mat}, nlgeom=False)
     # Fix left edge (nodes 1 and 4)
     solver_off.set_dirichlet_bc(0, 0.0)  # node 1 ux
     solver_off.set_dirichlet_bc(1, 0.0)  # node 1 uy
@@ -198,7 +198,7 @@ def test_2d_stabilization_on_vs_off():
 
     # Case B: Stabilize ON
     mesh_on = _make_2d_mesh()
-    solver_on = DynamicSolver2D(mesh=mesh_on, materials={1: mat}, nlgeom=False)
+    solver_on = DynamicSolver2D(mesh=mesh_on, materials={0: mat}, nlgeom=False)
     solver_on.set_dirichlet_bc(0, 0.0)
     solver_on.set_dirichlet_bc(1, 0.0)
     solver_on.set_dirichlet_bc(6, 0.0)
@@ -217,7 +217,7 @@ def test_2d_stabilization_on_vs_off():
 
     # Case C: Stabilize OFF must be bit-identical to another solve with no stab set
     mesh_c = _make_2d_mesh()
-    solver_c = DynamicSolver2D(mesh=mesh_c, materials={1: mat}, nlgeom=False)
+    solver_c = DynamicSolver2D(mesh=mesh_c, materials={0: mat}, nlgeom=False)
     solver_c.set_dirichlet_bc(0, 0.0)
     solver_c.set_dirichlet_bc(1, 0.0)
     solver_c.set_dirichlet_bc(6, 0.0)
@@ -252,7 +252,7 @@ def test_3d_stabilization_solve_step_and_hooks():
     mat = {"E": 1000.0, "nu": 0.3, "density": 1.0}
 
     # Case A: solve_step path with stabilize ON
-    solver = DynamicSolver3D(mesh=mesh, materials={1: mat}, nlgeom=False)
+    solver = DynamicSolver3D(mesh=mesh, materials={0: mat}, nlgeom=False)
     # Fix x=0 face: nodes 1, 4, 5, 8
     for nid in [1, 4, 5, 8]:
         d = 3 * (nid - 1)
@@ -280,7 +280,7 @@ def test_3d_stabilization_solve_step_and_hooks():
 
     # Case B: _solve_step_with_hooks path with stabilize ON
     mesh_b = _make_3d_mesh()
-    solver_b = DynamicSolver3D(mesh=mesh_b, materials={1: mat}, nlgeom=False)
+    solver_b = DynamicSolver3D(mesh=mesh_b, materials={0: mat}, nlgeom=False)
     for nid in [1, 4, 5, 8]:
         d = 3 * (nid - 1)
         solver_b.set_dirichlet_bc(d, 0.0)

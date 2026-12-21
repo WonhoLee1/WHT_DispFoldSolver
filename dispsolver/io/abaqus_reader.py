@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 import warnings
 from typing import Dict, List, Optional, Tuple, Any, Union
 
 from dispsolver.io.abaqus_lexer import AbaqusKeywordBlock, tokenize, tokenize_string
 from dispsolver.io.diagnostics import Diagnostics, Loc
-from dispsolver.io.keyword_index import AmbiguousName, abaqus_index, resolve_name
+from dispsolver.io.keyword_index import AmbiguousName, abaqus_index, norm, resolve_name
 from dispsolver.io.keyword_registry import (
     KeywordContext,
     GLOBAL_KEYWORD_REGISTRY,
@@ -421,13 +422,15 @@ class AbaqusInputReader:
                 except _AbortParse:
                     raise
                 except Exception as e:
-                    if (self.collect_row_errors and not isinstance(e, NotImplementedError)
+                    # *PARAMETER substitution (<name> in the data) is valid input we do not evaluate
+                    unbuilt = isinstance(e, NotImplementedError) or _parameterized(block)
+                    if (self.collect_row_errors and not unbuilt
                             and kw in INDEPENDENT_ROW_KEYWORDS and self._report_row_errors(spec, block, kw)):
                         continue
                     # NotImplementedError: valid input this solver does not
                     # represent (gap); anything else: the deck is wrong (error).
-                    self.report("gap" if isinstance(e, NotImplementedError) else "error",
-                                "unsupported-feature" if isinstance(e, NotImplementedError) else "bad-input",
+                    self.report("gap" if unbuilt else "error",
+                                "unsupported-feature" if unbuilt else "bad-input",
                                 f"Error processing keyword *{kw} at {block.location}: {e}", block)
 
         if self._skipping is not None:
@@ -463,6 +466,7 @@ class AbaqusInputReader:
 
         from dispsolver.io.keywords.solution import report_unapplied_controls
         report_unapplied_controls(self)
+        _reclassify_unbuilt(self.diagnostics, blocks)
         return self.model
 
 
@@ -487,6 +491,51 @@ def detect_dim(source: Union[str, os.PathLike], default: int = 3) -> int:
     if two:
         return 2
     return 3 if three else default
+
+
+# (keyword, parameter) pairs that declare a name; every other use of the parameter is a reference
+_DECLARATIONS = (
+    ("ELEMENT", "elset"), ("ELSET", "elset"), ("ELGEN", "elset"), ("ELCOPY", "new set"),
+    ("NODE", "nset"), ("NSET", "nset"), ("NGEN", "nset"), ("NCOPY", "new set"), ("NFILL", "nset"),
+    ("AMPLITUDE", "name"), ("SURFACE", "name"), ("SURFACE INTERACTION", "name"), ("MATERIAL", "name"),
+    ("ORIENTATION", "name"), ("DISTRIBUTION", "name"), ("SECTION CONTROLS", "name"),
+)
+_MISSING_NAME = re.compile(r"'([^']+)' (?:is not defined|does not exist|is neither a)")
+_MISSING_NODE = re.compile(r"node (\d+) does not exist")
+
+
+def _parameterized(block) -> bool:
+    values = list(block.data_lines) + [str(v) for v in (block.params or {}).values()]
+    return any(re.search(r"<[A-Za-z_]\w*>", text) for text in values)
+
+
+def _reclassify_unbuilt(diagnostics, blocks) -> None:
+    """Turn "X is not defined" into a gap when the deck does declare X.
+
+    The declaration was then skipped as unsupported (an element type, an amplitude option, ...), so
+    the deck is not wrong -- assumed only when something was reported as a gap. Also the rigid body
+    REF NODE that has no *NODE line (Abaqus verification decks do this).
+    """
+    skipped = bool(diagnostics.of("gap"))
+    declared, ref_nodes = set(), set()
+    for b in blocks:
+        params = {norm(k).lower(): str(v).strip().strip('"').upper() for k, v in (b.params or {}).items()}
+        for kw, key in _DECLARATIONS:
+            if norm(b.keyword) == kw and params.get(key):
+                declared.add(params[key])
+        if norm(b.keyword) == "RIGID BODY" and params.get("ref node"):
+            ref_nodes.add(params["ref node"])
+    for i, d in enumerate(diagnostics._items):
+        if d.level != "error":
+            continue
+        name, node = _MISSING_NAME.search(d.message), _MISSING_NODE.search(d.message)
+        if name and skipped and name.group(1).upper().split(".")[-1] in declared:     # assembly-level dotted name
+            why = f"{name.group(1)!r} is declared in the deck but its definition is not represented"
+        elif node and node.group(1) in ref_nodes:
+            why = f"node {node.group(1)} is only a rigid body REF NODE (no *NODE line), which is not represented"
+        else:
+            continue
+        diagnostics._items[i] = dataclasses.replace(d, level="gap", message=f"{d.message} -- {why}")
 
 
 class UnsupportedDeckError(ValueError):

@@ -76,16 +76,28 @@ def _load_ramp(step: Any, load: Any, t: float, period: float) -> float:
     return 1.0
 
 
+def step_start_total_time(step: Any) -> float:
+    """Total time at the start of ``step``: the periods of the steps before it."""
+    total, parent = 0.0, getattr(step, "parent_step", None)
+    while parent is not None:
+        total += float(getattr(parent, "time_period", 0.0))
+        parent = getattr(parent, "parent_step", None)
+    return total
+
+
 def _amplitude_time(step: Any, attr: str, name: str, amplitude: Any, t: float) -> float:
     """Time at which the amplitude of a load or BC is evaluated at step time t.
 
-    Amplitudes are functions of step time (the reader refuses TIME=TOTAL TIME).
+    A total time amplitude (TIME=TOTAL TIME) is read at the total time, in every
+    step that keeps the condition.  Otherwise it is a function of step time, and
     Abaqus: a prescribed condition that refers to one and is not redefined in
     a later step stays constant at its magnitude at the end of the previous
     step.  So a condition propagated into this step uses the end time of the
     step that last defined it.  User function amplitudes keep following t."""
     if amplitude is None or isinstance(amplitude, UserFunctionAmplitude):
         return t
+    if getattr(amplitude, "time_type", "STEP") == "TOTAL":
+        return step_start_total_time(step) + t
     origin = step
     while True:
         entry = getattr(origin, attr, {}).get(name)

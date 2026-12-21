@@ -13,9 +13,13 @@ import numpy as np
 _V = ((0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (0, 2))
 
 
-def orthotropic_stiffness(ec) -> np.ndarray:
+def orthotropic_stiffness(ec, where: str = "") -> np.ndarray:
     """6x6 stiffness of ``(E1, E2, E3, nu12, nu13, nu23, G12, G13, G23)`` (inverse of the compliance)."""
     E1, E2, E3, nu12, nu13, nu23, G12, G13, G23 = (float(x) for x in ec)
+    bad = [n for n, v in (("E1", E1), ("E2", E2), ("E3", E3), ("G12", G12), ("G13", G13), ("G23", G23)) if not v > 0.0]
+    if bad:
+        raise NotImplementedError(f"{where}*ELASTIC, TYPE=ENGINEERING CONSTANTS needs 9 values (E1, E2, E3, nu12, nu13, "
+                                  f"nu23, G12, G13, G23): {', '.join(bad)} missing or not positive (an omitted value is 0)")
     nu21, nu31, nu32 = nu12 * E2 / E1, nu13 * E3 / E1, nu23 * E3 / E2
     S = np.zeros((6, 6), dtype=np.float64)
     S[0, 0] = 1.0 / E1;    S[0, 1] = -nu21 / E2; S[0, 2] = -nu31 / E3
@@ -79,7 +83,7 @@ def oriented_material(mat_obj, ori, dim: int, where: str):
             f"{where}: *ORIENTATION {ori.name} (SYSTEM={ori.system}, DEFINITION={ori.definition}): only a "
             f"RECTANGULAR orientation given by COORDINATES is implemented; the other systems give every element "
             f"its own axes, which the 3D kernels do not take per element")
-    C = rotate_stiffness(orthotropic_stiffness(extra["engineering_constants"]), frame)
+    C = rotate_stiffness(orthotropic_stiffness(extra["engineering_constants"], where=f"{where}: material {name!r}: "), frame)
     new_extra = {k: v for k, v in extra.items() if k not in ("engineering_constants", "elastic_type")}
     new_extra["C_mat"] = C
     return dataclasses.replace(mat_obj, extra_params=new_extra)

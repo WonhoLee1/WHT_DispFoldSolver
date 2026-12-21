@@ -224,7 +224,6 @@ def test_undefined_amplitude_raises():
     ("*BOUNDARY, TYPE=VELOCITY\nRIGHT, 1, 1, 0.5\n", STEP),
     ("*BOUNDARY\nRIGHT, X, 1\n", STEP),
     ("*CLOAD\nRIGHT, 4, 10.\n", STEP),
-    ("*BOUNDARY, AMPLITUDE=A1\nRIGHT, 1, 1, 0.5\n", "*AMPLITUDE, NAME=A1, TIME=TOTAL TIME\n0,0, 1,1\n" + STEP),
     ("*FOOBAR\n1\n", STEP),
 ])
 def test_unrepresentable_input_is_a_physics_gap(body, head):

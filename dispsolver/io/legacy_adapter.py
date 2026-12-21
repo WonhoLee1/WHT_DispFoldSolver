@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import warnings
 import numpy as np
 
+from dispsolver.model.amplitude import DecayAmplitude
 from dispsolver.mesh import Mesh, Node, Element
 from dispsolver.load.amplitude import Amplitude
 from dispsolver.constraint.surface_tie import SurfaceTieConstraint
@@ -488,6 +489,10 @@ def model_to_builder_result(model: Model) -> ModelBuilderResult:
 
     # 4. Amplitudes
     for amp_name, amp_obj in model.amplitudes.items():
+        if isinstance(amp_obj, DecayAmplitude):      # no table to convert: a default ramp would be silently wrong
+            raise NotImplementedError(f"amplitude {amp_name!r}: DEFINITION=DECAY is not supported on the legacy path")
+        if getattr(amp_obj, "time_type", "STEP") == "TOTAL":     # the legacy stepper has no total time
+            raise NotImplementedError(f"amplitude {amp_name!r}: TIME=TOTAL TIME is not supported on the legacy path")
         smooth = getattr(amp_obj, "smooth", False)
         time_type = getattr(amp_obj, "time_type", "STEP")
         data = getattr(amp_obj, "data", [])

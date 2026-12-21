@@ -380,9 +380,8 @@
   "diagnostics": {
    "control-param-ignored": 2,
    "equation-parsed": 1,
-   "ignored-keyword": 4,
+   "ignored-keyword": 3,
    "mpc-not-connected": 10,
-   "rotation-dofs-ignored": 1,
    "unresolved-ref": 2
   },
   "diagnostic_levels": {
@@ -390,14 +389,12 @@
    "equation-parsed": "info",
    "ignored-keyword": "info",
    "mpc-not-connected": "gap",
-   "rotation-dofs-ignored": "info",
-   "unresolved-ref": "error"
+   "unresolved-ref": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
-   "mpc-not-connected"
+   "mpc-not-connected",
+   "unresolved-ref"
   ]
  },
  "official/neckingtensilebar_cax4r.inp": {
@@ -3373,26 +3370,23 @@
    "bad-input": 7,
    "ignored-keyword": 1,
    "initial-condition-not-connected": 1,
-   "rotation-dofs-ignored": 1,
    "unresolved-ref": 2,
    "unsupported-keyword": 1,
    "unsupported-param": 32,
-   "unsupported-value": 25
+   "unsupported-value": 19
   },
   "diagnostic_levels": {
-   "bad-input": "error",
+   "bad-input": "gap",
    "ignored-keyword": "info",
    "initial-condition-not-connected": "gap",
-   "rotation-dofs-ignored": "info",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "bad-input"
-  ],
+  "error_codes": [],
   "gap_codes": [
+   "bad-input",
    "initial-condition-not-connected",
    "unsupported-keyword",
    "unsupported-param",
@@ -3713,25 +3707,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 4,
-   "unsupported-feature": 1,
+   "unsupported-feature": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 7,
-   "unsupported-value": 6
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -3755,25 +3748,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 4,
-   "unsupported-feature": 1,
+   "unsupported-feature": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 7,
-   "unsupported-value": 6
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -3797,25 +3789,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 4,
-   "unsupported-feature": 1,
+   "unsupported-feature": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 7,
-   "unsupported-value": 6
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -3848,25 +3839,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 4,
-   "unsupported-feature": 1,
+   "unsupported-feature": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 7,
-   "unsupported-value": 6
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -3890,25 +3880,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 4,
-   "unsupported-feature": 1,
+   "unsupported-feature": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 7,
-   "unsupported-value": 6
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -3950,25 +3939,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 4,
-   "unsupported-feature": 1,
+   "unsupported-feature": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 4,
-   "unsupported-value": 6
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -3992,25 +3980,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 4,
-   "unsupported-feature": 1,
+   "unsupported-feature": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 4,
-   "unsupported-value": 6
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -4034,25 +4021,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 4,
-   "unsupported-feature": 1,
+   "unsupported-feature": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 4,
-   "unsupported-value": 6
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -4112,25 +4098,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 4,
-   "unsupported-feature": 1,
+   "unsupported-feature": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 4,
-   "unsupported-value": 6
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -4154,25 +4139,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 4,
-   "unsupported-feature": 1,
+   "unsupported-feature": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 4,
-   "unsupported-value": 6
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -4196,25 +4180,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 4,
-   "unsupported-feature": 1,
+   "unsupported-feature": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 7,
-   "unsupported-value": 6
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -4237,25 +4220,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 2,
-   "unsupported-feature": 1,
+   "unsupported-feature": 3,
    "unsupported-keyword": 1,
    "unsupported-param": 6,
-   "unsupported-value": 4
+   "unsupported-value": 2
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -4279,25 +4261,24 @@
    "damage-energy-regularization": 1,
    "ignored-keyword": 1,
    "unresolved-ref": 3,
-   "unsupported-feature": 1,
+   "unsupported-feature": 4,
    "unsupported-keyword": 1,
    "unsupported-param": 7,
-   "unsupported-value": 6
+   "unsupported-value": 3
   },
   "diagnostic_levels": {
    "damage-energy-regularization": "gap",
    "ignored-keyword": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "damage-energy-regularization",
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param",
@@ -17035,19 +17016,18 @@
   "gaps": [],
   "warnings": [],
   "diagnostics": {
-   "bad-input": 1,
    "ignored-keyword": 1,
+   "unsupported-feature": 1,
    "unsupported-keyword": 2
   },
   "diagnostic_levels": {
-   "bad-input": "error",
    "ignored-keyword": "info",
+   "unsupported-feature": "gap",
    "unsupported-keyword": "gap"
   },
-  "error_codes": [
-   "bad-input"
-  ],
+  "error_codes": [],
   "gap_codes": [
+   "unsupported-feature",
    "unsupported-keyword"
   ]
  },
@@ -17064,19 +17044,18 @@
   "gaps": [],
   "warnings": [],
   "diagnostics": {
-   "bad-input": 1,
    "ignored-keyword": 1,
+   "unsupported-feature": 1,
    "unsupported-keyword": 2
   },
   "diagnostic_levels": {
-   "bad-input": "error",
    "ignored-keyword": "info",
+   "unsupported-feature": "gap",
    "unsupported-keyword": "gap"
   },
-  "error_codes": [
-   "bad-input"
-  ],
+  "error_codes": [],
   "gap_codes": [
+   "unsupported-feature",
    "unsupported-keyword"
   ]
  },
@@ -23385,27 +23364,24 @@
   "gaps": [],
   "warnings": [],
   "diagnostics": {
-   "bad-input": 1,
    "equation-parsed": 1,
    "ignored-keyword": 1,
-   "rotation-dofs-ignored": 2,
+   "unsupported-feature": 1,
    "unsupported-keyword": 3,
    "unsupported-param": 2,
    "unsupported-param-ignored": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
    "equation-parsed": "info",
    "ignored-keyword": "info",
-   "rotation-dofs-ignored": "info",
+   "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
    "unsupported-param-ignored": "info"
   },
-  "error_codes": [
-   "bad-input"
-  ],
+  "error_codes": [],
   "gap_codes": [
+   "unsupported-feature",
    "unsupported-keyword",
    "unsupported-param"
   ]
@@ -42841,27 +42817,24 @@
    "control-param-ignored": 1,
    "ignored-keyword": 2,
    "initial-condition-not-connected": 1,
-   "rotation-dofs-ignored": 1,
    "unresolved-ref": 1,
    "unsupported-feature": 1,
    "unsupported-keyword": 1,
    "unsupported-param": 5
   },
   "diagnostic_levels": {
-   "bad-input": "error",
+   "bad-input": "gap",
    "control-param-ignored": "info",
    "ignored-keyword": "info",
    "initial-condition-not-connected": "gap",
-   "rotation-dofs-ignored": "info",
    "unresolved-ref": "warning",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap"
   },
-  "error_codes": [
-   "bad-input"
-  ],
+  "error_codes": [],
   "gap_codes": [
+   "bad-input",
    "initial-condition-not-connected",
    "unsupported-feature",
    "unsupported-keyword",
@@ -42927,27 +42900,24 @@
    "control-param-ignored": 1,
    "ignored-keyword": 2,
    "initial-condition-not-connected": 1,
-   "rotation-dofs-ignored": 1,
    "unresolved-ref": 1,
    "unsupported-feature": 1,
    "unsupported-keyword": 1,
    "unsupported-param": 6
   },
   "diagnostic_levels": {
-   "bad-input": "error",
+   "bad-input": "gap",
    "control-param-ignored": "info",
    "ignored-keyword": "info",
    "initial-condition-not-connected": "gap",
-   "rotation-dofs-ignored": "info",
    "unresolved-ref": "warning",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap"
   },
-  "error_codes": [
-   "bad-input"
-  ],
+  "error_codes": [],
   "gap_codes": [
+   "bad-input",
    "initial-condition-not-connected",
    "unsupported-feature",
    "unsupported-keyword",
@@ -43190,33 +43160,29 @@
   "gaps": [],
   "warnings": [],
   "diagnostics": {
-   "bad-input": 1,
-   "control-param-ignored": 3,
+   "control-param-ignored": 4,
    "ignored-keyword": 2,
    "initial-condition-not-connected": 1,
-   "unsupported-keyword": 3,
+   "unsupported-feature": 2,
+   "unsupported-keyword": 2,
    "unsupported-param": 2,
-   "unsupported-param-ignored": 1,
-   "unsupported-value": 1
+   "unsupported-param-ignored": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
    "control-param-ignored": "info",
    "ignored-keyword": "info",
    "initial-condition-not-connected": "gap",
+   "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
-   "unsupported-param-ignored": "info",
-   "unsupported-value": "gap"
+   "unsupported-param-ignored": "info"
   },
-  "error_codes": [
-   "bad-input"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "initial-condition-not-connected",
+   "unsupported-feature",
    "unsupported-keyword",
-   "unsupported-param",
-   "unsupported-value"
+   "unsupported-param"
   ]
  },
  "verification/mplchi3nt1_xpl.inp": {
@@ -43232,31 +43198,29 @@
   "gaps": [],
   "warnings": [],
   "diagnostics": {
-   "bad-input": 1,
+   "control-param-ignored": 1,
    "ignored-keyword": 2,
    "initial-condition-not-connected": 1,
-   "unsupported-keyword": 3,
+   "unsupported-feature": 2,
+   "unsupported-keyword": 2,
    "unsupported-param": 3,
-   "unsupported-param-ignored": 1,
-   "unsupported-value": 1
+   "unsupported-param-ignored": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
+   "control-param-ignored": "info",
    "ignored-keyword": "info",
    "initial-condition-not-connected": "gap",
+   "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
-   "unsupported-param-ignored": "info",
-   "unsupported-value": "gap"
+   "unsupported-param-ignored": "info"
   },
-  "error_codes": [
-   "bad-input"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "initial-condition-not-connected",
+   "unsupported-feature",
    "unsupported-keyword",
-   "unsupported-param",
-   "unsupported-value"
+   "unsupported-param"
   ]
  },
  "verification/mplchi3nt1mb.inp": {
@@ -43272,33 +43236,29 @@
   "gaps": [],
   "warnings": [],
   "diagnostics": {
-   "bad-input": 1,
-   "control-param-ignored": 3,
+   "control-param-ignored": 4,
    "ignored-keyword": 2,
    "initial-condition-not-connected": 1,
-   "unsupported-keyword": 3,
+   "unsupported-feature": 2,
+   "unsupported-keyword": 2,
    "unsupported-param": 3,
-   "unsupported-param-ignored": 1,
-   "unsupported-value": 1
+   "unsupported-param-ignored": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
    "control-param-ignored": "info",
    "ignored-keyword": "info",
    "initial-condition-not-connected": "gap",
+   "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
-   "unsupported-param-ignored": "info",
-   "unsupported-value": "gap"
+   "unsupported-param-ignored": "info"
   },
-  "error_codes": [
-   "bad-input"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "initial-condition-not-connected",
+   "unsupported-feature",
    "unsupported-keyword",
-   "unsupported-param",
-   "unsupported-value"
+   "unsupported-param"
   ]
  },
  "verification/mplchi3nt1mb_xpl.inp": {
@@ -43314,31 +43274,29 @@
   "gaps": [],
   "warnings": [],
   "diagnostics": {
-   "bad-input": 1,
+   "control-param-ignored": 1,
    "ignored-keyword": 2,
    "initial-condition-not-connected": 1,
-   "unsupported-keyword": 3,
+   "unsupported-feature": 2,
+   "unsupported-keyword": 2,
    "unsupported-param": 4,
-   "unsupported-param-ignored": 1,
-   "unsupported-value": 1
+   "unsupported-param-ignored": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
+   "control-param-ignored": "info",
    "ignored-keyword": "info",
    "initial-condition-not-connected": "gap",
+   "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
-   "unsupported-param-ignored": "info",
-   "unsupported-value": "gap"
+   "unsupported-param-ignored": "info"
   },
-  "error_codes": [
-   "bad-input"
-  ],
+  "error_codes": [],
   "gap_codes": [
    "initial-condition-not-connected",
+   "unsupported-feature",
    "unsupported-keyword",
-   "unsupported-param",
-   "unsupported-value"
+   "unsupported-param"
   ]
  },
  "verification/mplcho1hut.inp": {
@@ -44330,14 +44288,13 @@
    "control-param-ignored": "info",
    "ignored-keyword": "info",
    "orientation-ignored-isotropic": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword"
   ]
@@ -46617,15 +46574,14 @@
   },
   "diagnostic_levels": {
    "control-param-ignored": "info",
-   "unresolved-ref": "error",
+   "unresolved-ref": "gap",
    "unsupported-feature": "gap",
    "unsupported-keyword": "gap",
    "unsupported-value": "gap"
   },
-  "error_codes": [
-   "unresolved-ref"
-  ],
+  "error_codes": [],
   "gap_codes": [
+   "unresolved-ref",
    "unsupported-feature",
    "unsupported-keyword",
    "unsupported-value"
@@ -47656,14 +47612,14 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 2,
+   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
+   "bad-input": "gap",
    "ignored-keyword": "info",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
@@ -47675,6 +47631,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -47692,14 +47649,14 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 2,
+   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
+   "bad-input": "gap",
    "ignored-keyword": "info",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
@@ -47711,6 +47668,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -47740,6 +47698,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "unresolved-ref",
    "unsupported-keyword",
    "unsupported-param"
   ]
@@ -53076,15 +53035,13 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
-   "ignored-keyword": "info",
+   "bad-input": "gap",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53095,6 +53052,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53112,15 +53070,13 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
-   "ignored-keyword": "info",
+   "bad-input": "gap",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53131,6 +53087,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53148,15 +53105,13 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
-   "ignored-keyword": "info",
+   "bad-input": "gap",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53167,6 +53122,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53184,15 +53140,13 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
-   "ignored-keyword": "info",
+   "bad-input": "gap",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53203,6 +53157,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53220,15 +53175,13 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
-   "ignored-keyword": "info",
+   "bad-input": "gap",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53239,6 +53192,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53256,15 +53210,13 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
-   "ignored-keyword": "info",
+   "bad-input": "gap",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53275,6 +53227,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53292,15 +53245,13 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
-   "ignored-keyword": "info",
+   "bad-input": "gap",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53311,6 +53262,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53328,15 +53280,13 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
-   "ignored-keyword": "info",
+   "bad-input": "gap",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53347,6 +53297,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53364,15 +53315,13 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
-   "ignored-keyword": "info",
+   "bad-input": "gap",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53383,6 +53332,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53400,15 +53350,13 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
-   "ignored-keyword": "info",
+   "bad-input": "gap",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53419,6 +53367,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53436,15 +53385,13 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
    "unsupported-value": 1
   },
   "diagnostic_levels": {
-   "bad-input": "error",
-   "ignored-keyword": "info",
+   "bad-input": "gap",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53455,6 +53402,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53472,7 +53420,6 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 3,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
@@ -53480,7 +53427,6 @@
   },
   "diagnostic_levels": {
    "bad-input": "error",
-   "ignored-keyword": "info",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53491,6 +53437,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"
@@ -53508,7 +53455,6 @@
   "warnings": [],
   "diagnostics": {
    "bad-input": 5,
-   "ignored-keyword": 1,
    "unresolved-ref": 5,
    "unsupported-keyword": 1,
    "unsupported-param": 1,
@@ -53516,7 +53462,6 @@
   },
   "diagnostic_levels": {
    "bad-input": "error",
-   "ignored-keyword": "info",
    "unresolved-ref": "warning",
    "unsupported-keyword": "gap",
    "unsupported-param": "gap",
@@ -53527,6 +53472,7 @@
    "unresolved-ref"
   ],
   "gap_codes": [
+   "bad-input",
    "unsupported-keyword",
    "unsupported-param",
    "unsupported-value"

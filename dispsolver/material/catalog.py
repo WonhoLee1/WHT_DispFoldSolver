@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional
 import numpy as np
 
+from dispsolver.material.required import check_relaxation_times, constants, require
 from dispsolver.material3d.numba_materials import (
     MAT_LINEAR_ELASTIC,
     MAT_HYPERELASTIC_NEOHOOKEAN,
@@ -311,6 +312,12 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
     else:
         extra = {}
 
+    name = getattr(material, "name", None) or extra.get("name")
+    label = f"material {name!r}" if name else "material dict"
+
+    def hyper_constants():
+        return constants(getattr(material, "hyperelastic", None) or extra.get("hyperelastic"), extra)
+
     # Extract E and nu with defaults
     E_val = getattr(material, "E", None)
     nu_val = getattr(material, "nu", None)
@@ -340,14 +347,15 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
             return props
         if "engineering_constants" in extra:
             from dispsolver.material.orientation import orthotropic_stiffness
-            props[:36] = orthotropic_stiffness(extra["engineering_constants"]).ravel()
+            props[:36] = orthotropic_stiffness(extra["engineering_constants"], where=f"{label}: ").ravel()
             return props
         return props
 
     if mid == MAT_HYPERELASTIC_NEOHOOKEAN:
-        hyper = getattr(material, "hyperelastic", None) or extra.get("hyperelastic", {})
-        c10 = float(hyper.get("c10", extra.get("c10", extra.get("C10", 0.1))))
-        d1 = float(hyper.get("d1", extra.get("d1", extra.get("D1", 0.01))))
+        hyper = hyper_constants()
+        require(label, "neo-Hooke", (hyper,), (("c10",),), ("d1",))
+        c10 = float(hyper["c10"])
+        d1 = float(hyper["d1"])
         mu = 2.0 * c10
         K = 2.0 / max(d1, 1e-12)
         props[0] = mu
@@ -357,10 +365,11 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
         return props
 
     if mid == MAT_HYPERELASTIC_ARRUDA_BOYCE:
-        hyper = getattr(material, "hyperelastic", None) or extra.get("hyperelastic", {})
-        mu = float(hyper.get("mu", extra.get("mu", 0.16785)))
-        lambda_m = float(hyper.get("lambda_m", extra.get("lambda_m", 3.0)))
-        K = float(hyper.get("K", extra.get("K", 8.3333)))
+        hyper = hyper_constants()
+        require(label, "Arruda-Boyce", (hyper,), (("mu",), ("lambda_m",), ("K",)), ("d",) if "d" in hyper else ())
+        mu = float(hyper["mu"])
+        lambda_m = float(hyper["lambda_m"])
+        K = float(hyper["K"])
         if lambda_m <= 0.0:
             raise NotImplementedError(
                 f"Arruda-Boyce lambda_m = {lambda_m} <= 0 (the kernel would silently use 3.0): "
@@ -371,56 +380,61 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
         return props
 
     if mid == MAT_HYPERELASTIC_YEOH:
-        hyper = getattr(material, "hyperelastic", None) or extra.get("hyperelastic", {})
-        props[0] = float(hyper.get("c10", extra.get("c10", extra.get("C10", 0.1))))
-        props[1] = float(hyper.get("c20", extra.get("c20", extra.get("C20", 0.0))))
-        props[2] = float(hyper.get("c30", extra.get("c30", extra.get("C30", 0.0))))
-        props[3] = float(hyper.get("d1", extra.get("d1", extra.get("D1", 0.01))))
-        props[4] = float(hyper.get("d2", extra.get("d2", extra.get("D2", 0.0))))
-        props[5] = float(hyper.get("d3", extra.get("d3", extra.get("D3", 0.0))))
+        hyper = hyper_constants()
+        require(label, "Yeoh", (hyper,), (("c10",),), ("d1",))
+        props[0] = float(hyper["c10"])
+        props[1] = float(hyper.get("c20", 0.0))
+        props[2] = float(hyper.get("c30", 0.0))
+        props[3] = float(hyper["d1"])
+        props[4] = float(hyper.get("d2", 0.0))
+        props[5] = float(hyper.get("d3", 0.0))
         return props
 
     if mid == MAT_HYPERELASTIC_MOONEY_RIVLIN:
-        hyper = getattr(material, "hyperelastic", None) or extra.get("hyperelastic", {})
-        props[0] = float(hyper.get("c10", extra.get("c10", 0.1)))
-        props[1] = float(hyper.get("c01", extra.get("c01", 0.05)))
-        props[2] = float(hyper.get("d1", extra.get("d1", 0.01)))
+        hyper = hyper_constants()
+        require(label, "Mooney-Rivlin", (hyper,), (("c10",),), ("d1",))
+        props[0] = float(hyper["c10"])
+        props[1] = float(hyper.get("c01", 0.0))
+        props[2] = float(hyper["d1"])
         return props
 
     if mid == MAT_HYPERELASTIC_OGDEN:
-        hyper = getattr(material, "hyperelastic", None) or extra.get("hyperelastic", {})
-        mu_list = hyper.get("mu_list", extra.get("mu_list", [0.2]))
-        alpha_list = hyper.get("alpha_list", extra.get("alpha_list", [2.0]))
-        d_list = hyper.get("d_list", extra.get("d_list", [0.01]))
+        hyper = hyper_constants()
+        require(label, "Ogden", (hyper,), (("mu_list",), ("alpha_list",)), ("d_list",))
+        mu_list = hyper["mu_list"]
+        alpha_list = hyper["alpha_list"]
+        d_list = hyper["d_list"]
         n_terms = min(len(mu_list), 6)
         if any(float(d) != 0.0 for d in list(d_list)[1:]):
             raise NotImplementedError("Ogden D2..DN != 0 are not represented (the kernel packs D1 only)")
         props[0] = float(n_terms)
-        props[1] = float(d_list[0] if len(d_list) > 0 else 0.01)
+        props[1] = float(d_list[0])
         for p in range(n_terms):
             props[2 + 2 * p] = float(mu_list[p])
             props[3 + 2 * p] = float(alpha_list[p])
         return props
 
     if mid == MAT_HYPERELASTIC_POLYNOMIAL:
-        hyper = getattr(material, "hyperelastic", None) or extra.get("hyperelastic", {})
-        props[0] = float(hyper.get("c10", extra.get("c10", 0.1)))
-        props[1] = float(hyper.get("c01", extra.get("c01", 0.0)))
-        props[2] = float(hyper.get("c20", extra.get("c20", 0.0)))
-        props[3] = float(hyper.get("c11", extra.get("c11", 0.0)))
-        props[4] = float(hyper.get("c02", extra.get("c02", 0.0)))
-        props[5] = float(hyper.get("d1", extra.get("d1", 0.01)))
-        props[6] = float(hyper.get("d2", extra.get("d2", 0.0)))
+        hyper = hyper_constants()
+        require(label, "polynomial", (hyper,), (("c10",),), ("d1",))
+        props[0] = float(hyper["c10"])
+        props[1] = float(hyper.get("c01", 0.0))
+        props[2] = float(hyper.get("c20", 0.0))
+        props[3] = float(hyper.get("c11", 0.0))
+        props[4] = float(hyper.get("c02", 0.0))
+        props[5] = float(hyper["d1"])
+        props[6] = float(hyper.get("d2", 0.0))
         return props
 
     if mid == MAT_HYPERELASTIC_MARLOW:
-        hyper = getattr(material, "hyperelastic", None) or extra.get("hyperelastic", {})
-        props[0] = float(hyper.get("c10", extra.get("c10", 0.1)))
-        props[1] = float(hyper.get("c20", extra.get("c20", 0.0)))
-        props[2] = float(hyper.get("c30", extra.get("c30", 0.0)))
-        props[3] = float(hyper.get("d1", extra.get("d1", 0.01)))
-        props[4] = float(hyper.get("d2", extra.get("d2", 0.0)))
-        props[5] = float(hyper.get("d3", extra.get("d3", 0.0)))
+        hyper = hyper_constants()
+        require(label, "Marlow", (hyper,), (("c10",),), ("d1",))
+        props[0] = float(hyper["c10"])
+        props[1] = float(hyper.get("c20", 0.0))
+        props[2] = float(hyper.get("c30", 0.0))
+        props[3] = float(hyper["d1"])
+        props[4] = float(hyper.get("d2", 0.0))
+        props[5] = float(hyper.get("d3", 0.0))
         return props
 
     if mid == MAT_J2_PLASTICITY:
@@ -531,10 +545,11 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
         dp = extra.get("drucker_prager", {}) if isinstance(extra.get("drucker_prager"), dict) else {}
         props[0] = E_val
         props[1] = nu_val
-        props[2] = float(dp.get("d0", extra.get("d0", 100.0)))
+        require(label, "Drucker-Prager", (dp, extra), (("beta",), ("d0",)))
+        props[2] = float(dp.get("d0", extra.get("d0")))
         props[3] = float(dp.get("H", extra.get("H", 0.0)))
-        props[4] = float(dp.get("beta", extra.get("beta", 20.0)))
-        props[5] = float(dp.get("psi", extra.get("psi", 20.0)))
+        props[4] = float(dp.get("beta", extra.get("beta")))
+        props[5] = float(dp.get("psi", extra.get("psi", 0.0)))
         return props
 
     if mid == MAT_CONCRETE_DP:
@@ -561,8 +576,11 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
     if mid == MAT_VISCOELASTIC_PRONY:
         prony = getattr(material, "viscoelastic_prony", None) or extra.get("prony", [])
         prony_check(prony, capacity=1, kernel="plain Prony (id 3)")
-        g1 = float(prony[0][0]) if prony else float(extra.get("g1", 0.2))
-        tau1 = float(prony[0][2] if len(prony[0]) > 2 else prony[0][1]) if prony else float(extra.get("tau1", 1.0))
+        if not prony:
+            require(label, "Prony viscoelasticity (no Prony table)", (extra,), (("g1",), ("tau1",)))
+        check_relaxation_times(label, prony or [(extra["g1"], extra["tau1"])])
+        g1 = float(prony[0][0]) if prony else float(extra["g1"])
+        tau1 = float(prony[0][2] if len(prony[0]) > 2 else prony[0][1]) if prony else float(extra["tau1"])
         # Abaqus *ELASTIC default MODULI=LONG TERM: the constants are long-term, instantaneous shear =
         # long-term / (1 - sum g_i); the kernel wants the instantaneous ones (bulk is not relaxed)
         f_mod = moduli_factor(extra, prony)
@@ -631,8 +649,9 @@ def pack_props(material: Any, dim: int = 3) -> np.ndarray:
         di = extra.get("damage_init", {}) if isinstance(extra.get("damage_init"), dict) else {}
         de = extra.get("damage_evol", {}) if isinstance(extra.get("damage_evol"), dict) else {}
 
-        Knn = float(coh.get("Knn", extra.get("Knn", extra.get("K_nn", E_val))))
-        Kss = float(coh.get("Kss", extra.get("Kss", extra.get("K_ss", Knn))))
+        require(label, "cohesive traction-separation", (coh, extra), (("Knn", "K_nn"), ("Kss", "K_ss")))
+        Knn = float(coh.get("Knn", extra.get("Knn", extra.get("K_nn"))))
+        Kss = float(coh.get("Kss", extra.get("Kss", extra.get("K_ss"))))
         Nmax = float(coh.get("Nmax", di.get("Nmax", extra.get("Nmax", extra.get("N_max", 0.0)))))
         Smax = float(coh.get("Smax", di.get("Smax", extra.get("Smax", extra.get("S_max", Nmax)))))
         Gc = float(coh.get("Gc", de.get("Gf", extra.get("Gc", extra.get("G_c", extra.get("Gf", 0.0))))))

@@ -96,6 +96,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
     ):
         self.mesh = mesh
         self.materials = materials or {}
+        self._materials_by_pid_given = materials is not None
         self.nlgeom = bool(nlgeom)
         self.density = float(density) if density is not None else 7.85e-9
         self.alpha_m_damp = float(alpha_m_damp)
@@ -163,6 +164,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
 
         self.current_temperature: float = 20.0
         self.ref_temperature: float = 20.0
+        self._temperature_given: bool = False      # no temperature in the model: no thermal strain
         self._f_thermal_cached: Optional[np.ndarray] = None
         self._thermal_dirty: bool = True
         self.node_transforms: Optional[np.ndarray] = None
@@ -231,7 +233,10 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 mat_obj = self.materials
                 pid = None
             if mat_obj is None:
-                continue  # no material for this pid: the E=4000/nu=0.3 defaults above stay
+                if self._materials_by_pid_given:
+                    from dispsolver.material.required import require_material_for
+                    require_material_for(list(self.mesh.elements)[e], elem, pid, self.materials)
+                continue  # no materials argument at all: the E=4000/nu=0.3 defaults above stay
             rho_e = material_density(mat_obj)
             if rho_e > 0.0:
                 self.elem_density[e] = rho_e
@@ -472,6 +477,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
     def set_temperature(self, temp: float, ref_temp: Optional[float] = None) -> None:
         """Prescribe a global predefined temperature field (Abaqus *TEMPERATURE parity)."""
         self.current_temperature = float(temp)
+        self._temperature_given = True
         if ref_temp is not None:
             self.ref_temperature = float(ref_temp)
         self._thermal_dirty = True
@@ -484,7 +490,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             return self._f_thermal_cached
 
         f_th = np.zeros(self.num_dofs, dtype=np.float64)
-        if not self.mesh.elements:
+        if not self._temperature_given or not self.mesh.elements:
             self._f_thermal_cached = f_th
             self._thermal_dirty = False
             return f_th

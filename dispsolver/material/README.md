@@ -34,6 +34,7 @@
 | [`plastic_jax.py`](plastic_jax.py) | J2 소성(JAX) |
 | [`plasticity_hill.py`](plasticity_hill.py) | Hill48 이방성 소성 |
 | [`rate_form_adapter.py`](rate_form_adapter.py) | 속도형 재료 법칙을 연결하는 틀. 아직 쓰는 재료 없음 |
+| [`required.py`](required.py) | 재료별 필수 물성 검사(없으면 기본값 대신 오류) |
 | [`resolve.py`](resolve.py) | 해석기가 재료를 (커널 번호, 물성 배열)로 바꾸는 유일한 곳 |
 | [`response_interface.py`](response_interface.py) | 재료 응답의 공통 형식 |
 | [`solver_thermal_adapter.py`](solver_thermal_adapter.py) | 열변형의 절점 힘 계산 |

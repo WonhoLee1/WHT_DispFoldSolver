@@ -115,10 +115,15 @@ def generate():
 
     # ---- Contact surfaces (reference only — custom JAX penalty contact) ----
     top_start = max(0, (len(nodes) // 8 - 1) * nx)
-    _w("*SURFACE, NAME=TOP_SURF, TYPE=NODE")
+    _w("*NSET, NSET=TOP_NODES, GENERATE")
     _w(f"{top_start}, {top_start + nx - 1}")
-    _w("*SURFACE, NAME=BOT_SURF, TYPE=NODE")
+    _w("*NSET, NSET=BOT_NODES, GENERATE")
     _w(f"0, {nx - 1}")
+    _w("*SURFACE, NAME=TOP_SURF, TYPE=NODE")
+    _w("TOP_NODES,")
+    _w("*SURFACE, NAME=BOT_SURF, TYPE=NODE")
+    _w("BOT_NODES,")
+    _w("*SURFACE INTERACTION, NAME=FRICTIONLESS")
     _w("*CONTACT PAIR, INTERACTION=FRICTIONLESS")
     _w("TOP_SURF, BOT_SURF")
     _w("**")

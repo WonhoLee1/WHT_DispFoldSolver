@@ -80,6 +80,7 @@ def capture(solver, step_name: str, step_time: float, step_inc: int, inc_no: int
         "nlgeom_engaged": bool(getattr(solver, "_nlgeom_engaged", False)),
         "temperature": _copy(getattr(solver, "current_temperature", None))
         if not np.isscalar(getattr(solver, "current_temperature", None)) else getattr(solver, "current_temperature"),
+        "temperature_given": bool(getattr(solver, "_temperature_given", False)),
         "dt_ctrl": dict(vars(dt_ctrl)) if dt_ctrl is not None else None,
         "constraint_states": constraint_states,
         "constraints_without_state": stateless,
@@ -113,6 +114,7 @@ def apply(solver, state: Dict[str, Any]) -> List[str]:
     if state["temperature"] is not None:
         solver.current_temperature = _copy(state["temperature"]) if isinstance(state["temperature"], np.ndarray) \
             else state["temperature"]
+        solver._temperature_given = state.get("temperature_given", True)
     warnings = [f"constraint {n!r} has no capture_state: its history (friction slip, contact set) restarts fresh"
                 for n in state["constraints_without_state"]]
     for cs in state["constraint_states"]:
