@@ -125,22 +125,65 @@ Test Contact Controls
     assert cc.approach is True
 
 
+def _stab_gaps(reader):
+    return [(d.level, d.code) for d in reader.diagnostics if d.level in ("error", "gap")]
+
+
 def test_contact_stabilization_parsing():
-    """Verify *CONTACT STABILIZATION registers in Model.contact_stabilizations."""
+    """*CONTACT STABILIZATION in its Abaqus 2024 form: no NAME parameter, and the data lines name the
+    surface pairs of general contact the settings apply to (Keywords Guide, *CONTACT STABILIZATION)."""
     deck = """*HEADING
 Test Contact Stabilization
-*CONTACT STABILIZATION, NAME=MyStab, DEFINITION=DAMPING COEFFICIENT, SCALE FACTOR=1.5, TANGENT FRACTION=0.05
-2.0e-4, 0.05, 0.02, 0.1
+*CONTACT STABILIZATION, SCALE FACTOR=1.5, TANGENT FRACTION=0.05, RANGE=0.02, REDUCTION PER INCREMENT=0.2
+SURF-A, SURF-B
+SURF-C
+, SURF-D
 """
     reader, model = _parse_source(deck, dim=3)
-    assert "MyStab" in model.contact_stabilizations
-    cs = model.contact_stabilizations["MyStab"]
-    assert cs.name == "MyStab"
-    assert cs.definition == "DAMPING COEFFICIENT"
-    assert cs.damping_coefficient == 2.0e-4
+    cs = model.contact_stabilizations["ContStab-1"]
+    assert cs.factor == 1.5
     assert cs.tangent_fraction == 0.05
     assert cs.clearance == 0.02
-    assert cs.ramp_down_factor == 0.1
+    assert cs.reduction_per_increment == 0.2
+    assert cs.user_adaptive_scale is None
+    # second name omitted: the first surface with itself; first name omitted: the whole general-contact domain
+    assert cs.surface_pairs == [("SURF-A", "SURF-B"), ("SURF-C", "SURF-C"), (None, "SURF-D")]
+    # the solver takes stabilization only from a named contact control, which this keyword cannot give:
+    # it must say so instead of dropping the input
+    assert _stab_gaps(reader) == [("gap", "unsupported-feature")]
+
+
+def test_contact_stabilization_defaults():
+    """Unset parameters take the Abaqus defaults: scale factor 1, tangent fraction 0, reduction per
+    increment 0.1, range computed by the solver (None)."""
+    reader, model = _parse_source("*CONTACT STABILIZATION\n", dim=3)
+    cs = model.contact_stabilizations["ContStab-1"]
+    assert (cs.factor, cs.tangent_fraction, cs.reduction_per_increment, cs.clearance) == (1.0, 0.0, 0.1, None)
+    assert cs.surface_pairs == []
+
+
+def test_contact_stabilization_user_adaptive():
+    """SCALE FACTOR=USER ADAPTIVE: one data line of up to eight scale values in descending order."""
+    reader, model = _parse_source("*CONTACT STABILIZATION, SCALE FACTOR=USER ADAPTIVE\n1.0, 0.5, 0.1\n", dim=3)
+    cs = model.contact_stabilizations["ContStab-1"]
+    assert cs.user_adaptive_scale == [1.0, 0.5, 0.1]
+    assert cs.surface_pairs == []
+    reader, _ = _parse_source("*CONTACT STABILIZATION, SCALE FACTOR=USER ADAPTIVE\n0.5, 1.0\n", dim=3)
+    assert ("error", "bad-row") in _stab_gaps(reader)
+
+
+def test_contact_stabilization_reset_alone():
+    """RESET cannot be used with any other parameter and has no data lines."""
+    reader, model = _parse_source("*CONTACT STABILIZATION, RESET\n", dim=3)
+    assert model.contact_stabilizations["ContStab-1"].reset is True
+    reader, _ = _parse_source("*CONTACT STABILIZATION, RESET, SCALE FACTOR=2.0\n", dim=3)
+    assert ("error", "bad-value") in _stab_gaps(reader)
+
+
+def test_contact_stabilization_name_is_not_an_abaqus_parameter():
+    """NAME and DEFINITION are not *CONTACT STABILIZATION parameters in Abaqus 2024."""
+    spec = GLOBAL_KEYWORD_REGISTRY.get_handler("CONTACT STABILIZATION")
+    assert "NAME" not in spec.params and "DEFINITION" not in spec.params
 
 
 def test_spring_and_dashpot_parsing():

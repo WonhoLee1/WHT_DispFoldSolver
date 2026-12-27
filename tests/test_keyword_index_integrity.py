@@ -13,7 +13,16 @@ from dispsolver.io.keyword_registry import GLOBAL_KEYWORD_REGISTRY
 from dispsolver.io.schema import SCHEMA_KEYWORDS, check_against_index
 
 # Known, owned, not yet fixed: (keyword, declared name) -> reason
-ALLOWED: dict[tuple[str, str], str] = {}
+ALLOWED: dict[tuple[str, str], str] = {
+    # Abaqus releases before 2022 named these MASTER/SLAVE; 2024 calls them MAIN/SECONDARY
+    ("CONTACT CONTROLS", "MASTER"): "pre-2022 Abaqus name of MAIN",
+    ("CONTACT CONTROLS", "SLAVE"): "pre-2022 Abaqus name of SECONDARY",
+    # Not in the Abaqus 2024 Keywords Guide; kept until the user decides (2026-12-27)
+    ("CONTROLS", "CONVERGENCE CHECK"): "not in Abaqus 2024 manual, decision pending",
+    ("CONTACT CONTROLS", "CONVERGENCE CHECK"): "not in Abaqus 2024 manual, decision pending",
+    ("CONTACT CONTROLS", "NAME"): "not in Abaqus 2024 manual, decision pending",
+    ("CONTACT CONTROLS", "APPROACH"): "not in Abaqus 2024 manual, decision pending",
+}
 
 
 def test_every_registered_keyword_is_an_abaqus_keyword():

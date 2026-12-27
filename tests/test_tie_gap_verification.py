@@ -36,7 +36,12 @@ def test_surface_tie_large_rotation_gap_quantitative():
     print(" TIE GAP QUANTITATIVE VERIFICATION REPORT (Final Converged 180° Fold State)")
     print("=" * 90)
 
-    for pc in solver.penalty_constraints:
+    from dispsolver.constraint.surface_tie import SurfaceTieConstraint
+    # ex12 now eliminates the ties kinematically (fold_model_config tie_method="kinematic"), so the solver
+    # holds no tie; the reader result keeps the tie pairs, and the gap is measured on solver.u.
+    ties = [c for c in result.penalty_constraints if isinstance(c, SurfaceTieConstraint)]
+    assert ties, "no surface tie in the model"
+    for pc in ties:
         gaps = []
         for s_nid, m1_nid, m2_nid, xi in pc.pairs:
             s_idx = pc.nid_to_idx[s_nid]

@@ -347,9 +347,9 @@ def test_sections():
         parse_text("*SOLID SECTION, ELSET=E, COMPOSITE\n.1, 3, M1\n.1, 3, M2\n", context="PART")
     with pytest.raises(NotImplementedError, match="COMPOSITE"):
         parse_text("*SHELL SECTION, ELSET=E, COMPOSITE\n.1, 3, M, -45.\n", context="PART")
-    # a gap on a section does not refuse it (its elements would lose their material)
+    # CONTROLS= is read (it used to be a gap): the section carries it to *SECTION CONTROLS
     recs, d = parse_text("*SOLID SECTION, ELSET=E, MATERIAL=M, CONTROLS=EC\n", context="PART")
-    assert len(recs) == 1 and _codes(d, "gap") == ["unsupported-param"]
+    assert len(recs) == 1 and recs[0].controls == "EC" and _codes(d, "gap") == []
 
 
 def test_scope_and_instance():

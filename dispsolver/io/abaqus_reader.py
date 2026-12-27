@@ -263,7 +263,11 @@ class AbaqusInputReader:
         "DRUCKER PRAGER", "DRUCKER PRAGER HARDENING",
         "CONCRETE DAMAGED PLASTICITY", "CONCRETE COMPRESSION HARDENING",
         "CONCRETE TENSION STIFFENING", "CONCRETE COMPRESSION DAMAGE",
-        "CONCRETE TENSION DAMAGE", "MULLINS EFFECT",
+        "CONCRETE TENSION DAMAGE", "MULLINS EFFECT", "CYCLIC HARDENING",
+    })
+
+    _MATERIAL_SCOPE_ENDS = frozenset({
+        "STEP", "PART", "END PART", "ASSEMBLY", "END ASSEMBLY", "INSTANCE", "END INSTANCE",
     })
 
     def skip_scope(self, opener: str, closer: str, block: AbaqusKeywordBlock) -> None:
@@ -360,6 +364,16 @@ class AbaqusInputReader:
                 continue
             if kw in ("STEP", "MATERIAL"):
                 self.context = KeywordContext.GLOBAL
+            if kw in self._MATERIAL_SCOPE_ENDS:
+                self.current_material = None      # a material definition does not reach past these
+            if (kw in self._MATERIAL_SUBOPTIONS and kw != "MATERIAL"
+                    and getattr(self, "current_material", None) is None):
+                # a material option with no *MATERIAL before it: its data would attach to nothing
+                msg = f"Keyword *{kw} at {block.location} is a material option but no *MATERIAL precedes it - skipped"
+                if self.strict:
+                    raise ValueError(msg)
+                self.report("error", "bad-context", msg, block)
+                continue
             if self.context == KeywordContext.MATERIAL and kw not in self._MATERIAL_SUBOPTIONS:
                 self.context = KeywordContext.GLOBAL
             if spec is not None:
