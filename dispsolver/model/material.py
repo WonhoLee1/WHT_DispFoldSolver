@@ -738,6 +738,9 @@ class Material:
             props["nu"] = float(nu_val)
             props["yield_stress"] = sy0
             props["hardening_modulus"] = Hm
+            if len(tab) > 1:
+                # Abaqus holds the last yield stress past the table's last plastic strain
+                props["plastic_eps_last"] = float(tab[-1][1])
             props["damage_init_type"] = int(di["type"])
             props["damage_init_p"] = [float(v) for v in di["p"]]
             if "Gf" not in de:

@@ -926,7 +926,7 @@ def test_ductile_damage_with_a_long_plastic_table_is_refused():
     deck = ("*MATERIAL, NAME=D\n*ELASTIC\n7e4, 0.3\n*PLASTIC\n200., 0.\n250., 0.05\n280., 0.1\n"
             "*DAMAGE INITIATION, CRITERION=DUCTILE\n0.3\n*DAMAGE EVOLUTION, TYPE=ENERGY\n10.\n")
     _, m, _ = _errors(deck)
-    with pytest.raises(NotImplementedError, match="extrapolates linearly"):
+    with pytest.raises(NotImplementedError, match="not one straight line"):
         resolve_material(m.materials["D"], 3, "material of pid 0")
     # initiation without evolution (valid Abaqus: no softening) is a clear refusal, not a ValueError
     _, m, _ = _errors("*MATERIAL, NAME=D\n*ELASTIC\n7e4, 0.3\n*PLASTIC\n200., 0.\n"
@@ -978,12 +978,15 @@ def _resolve_first(deck):
     return reader, mat, lambda: resolve_material(mat, 3, "probe")
 
 
-def test_ductile_damage_with_two_point_plastic_is_refused():
-    # the damage kernel hardens linearly without bound; Abaqus holds 300 after eps=0.1
+def test_ductile_damage_with_two_point_plastic_holds_the_last_yield_stress():
+    # the damage kernel hardens linearly to eps=0.1, then holds 300 as Abaqus does
+    from dispsolver.material3d.numba_materials import MAT_J2_DUCTILE_DAMAGE
     _, _, run = _resolve_first("*MATERIAL, NAME=M\n*ELASTIC\n200000., 0.3\n*PLASTIC\n200., 0.\n300., 0.1\n"
                                "*DAMAGE INITIATION, CRITERION=DUCTILE\n0.3\n*DAMAGE EVOLUTION, TYPE=ENERGY\n10.\n")
-    with pytest.raises(NotImplementedError, match="extrapolates linearly"):
-        run()
+    mid, props = run()
+    assert mid == MAT_J2_DUCTILE_DAMAGE
+    assert props[2] == pytest.approx(200.0) and props[3] == pytest.approx(1000.0)
+    assert props[17] == pytest.approx(0.1)
 
 
 def test_field_dependent_elastic_is_refused():
