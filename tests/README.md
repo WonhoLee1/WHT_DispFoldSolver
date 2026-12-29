@@ -253,6 +253,7 @@ python -m tests.element_contract.test_contract   # 요소 계약 시험 표
 - [`test_cpe4i_plasticity_2d.py`](test_cpe4i_plasticity_2d.py)
 - [`test_creep_extended.py`](test_creep_extended.py)
 - [`test_creep_power_law.py`](test_creep_power_law.py)
+- [`test_damage_ductile_hold_last.py`](test_damage_ductile_hold_last.py)
 - [`test_damage_ductile_jc.py`](test_damage_ductile_jc.py)
 - [`test_dependence_table.py`](test_dependence_table.py)
 - [`test_drucker_prager.py`](test_drucker_prager.py)

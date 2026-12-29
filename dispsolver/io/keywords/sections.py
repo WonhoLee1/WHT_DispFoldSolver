@@ -214,7 +214,6 @@ class SectionControlsKeyword(Keyword):
         distortion_control: Optional[str] = None
         length_ratio: Optional[float] = None
         hourglass: Optional[str] = None
-        viscous_damping: float = Param(0.0, undocumented="in-house parameter for viscous damping")
 
     Row = _Cells
 
@@ -230,7 +229,7 @@ class SectionControlsKeyword(Keyword):
             distortion_control=dist_on,
             length_ratio=lr,
             hourglass_control=hg,
-            viscous_damping=float(p.viscous_damping),
+            viscous_damping=0.0,        # not an Abaqus parameter; the Python API can still set it
             loc=ctx.loc,
         )
 

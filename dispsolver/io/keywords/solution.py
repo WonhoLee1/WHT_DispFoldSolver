@@ -333,15 +333,9 @@ def _handle_contact_controls(reader: AbaqusInputReader, block: AbaqusKeywordBloc
     aliases=["CONTACTSTABILIZATION"],
     support="FULL",
     params={
-        "NAME": ParamSpec("NAME", required=True),
-        "DEFINITION": ParamSpec(
-            "DEFINITION",
-            default="AUTOMATIC",
-            choices=["AUTOMATIC", "DAMPING COEFFICIENT", "SCALE FACTOR"],
-            aliases=["DEF"],
-        ),
         "RESET": ParamSpec("RESET", type=bool, default=False),
-        "SCALE FACTOR": ParamSpec("SCALE FACTOR", type=float, default=1.0, aliases=["SCALE_FACTOR"]),
+        # a number, or USER ADAPTIVE (then one data line of scale values)
+        "SCALE FACTOR": ParamSpec("SCALE FACTOR", default=None, aliases=["SCALE_FACTOR"]),
         "TANGENT FRACTION": ParamSpec("TANGENT FRACTION", type=float, default=0.0, aliases=["TANGENT_FRACTION"]),
         "AMPLITUDE": ParamSpec("AMPLITUDE", default=None),
         "RANGE": ParamSpec("RANGE", type=float, default=None),
@@ -352,47 +346,72 @@ def _handle_contact_controls(reader: AbaqusInputReader, block: AbaqusKeywordBloc
             aliases=["REDUCTION_PER_INCREMENT"],
         ),
     },
-    rows=RowSpec(min_columns=0, max_columns=4),
-    description="Define contact stabilization property",
+    rows=RowSpec(min_columns=0, max_columns=8),
+    description="Define contact stabilization controls for general contact",
 )
 def _handle_contact_stabilization(reader: AbaqusInputReader, block: AbaqusKeywordBlock) -> None:
-    name = block.params.get("name")
-    if not name:
-        name = f"ContStab-{len(reader.model.contact_stabilizations) + 1}"
+    """*CONTACT STABILIZATION (Abaqus 2024 Keywords Guide). No NAME: the record gets the CAE default
+    name ContStab-n. Data lines are surface pairs of general contact (first name omitted = the whole
+    general-contact domain; second omitted or equal = the first with itself), or, with
+    SCALE FACTOR=USER ADAPTIVE, one line of up to eight scale values in descending order."""
+    name = f"ContStab-{len(reader.model.contact_stabilizations) + 1}"
+    p = block.params
+    reset = bool(p.get("reset", False))
+    if reset and any(p.get(k) is not None for k in
+                     ("scale factor", "tangent fraction", "amplitude", "range", "reduction per increment")):
+        reader.report("error", "bad-value",
+                      "*CONTACT STABILIZATION, RESET cannot be used with any other parameter", block)
+        return
+    if reset and block.data_lines:
+        reader.report("error", "bad-row", "*CONTACT STABILIZATION, RESET has no data lines", block)
+        return
 
-    definition = str(block.params.get("definition", "AUTOMATIC")).strip().upper()
-    factor = float(block.params.get("scale factor", block.params.get("scale_factor", 1.0)))
-    tangent_fraction = float(block.params.get("tangent fraction", block.params.get("tangent_fraction", 0.0)))
-    damping_coeff = None
-    clearance = None
-    ramp_down = 0.0
+    raw_scale = p.get("scale factor")
+    user_adaptive = raw_scale is not None and str(raw_scale).strip().upper() == "USER ADAPTIVE"
+    try:
+        factor = 1.0 if (raw_scale is None or user_adaptive) else float(raw_scale)
+    except (TypeError, ValueError):
+        reader.report("error", "bad-value",
+                      f"*CONTACT STABILIZATION, SCALE FACTOR={raw_scale!r}: a number or USER ADAPTIVE", block)
+        return
+    tangent_fraction = float(p.get("tangent fraction") or 0.0)
+    rng = p.get("range")
+    clearance = float(rng) if rng is not None else None
+    rpi = p.get("reduction per increment")
+    reduction = float(rpi) if rpi is not None else 0.1
 
-    rows = _parse_data_rows(block.data_lines, dtype=float, default=None)
-    if rows:
-        row0 = rows[0]
-        if len(row0) > 0 and row0[0] is not None:
-            if definition == "DAMPING COEFFICIENT":
-                damping_coeff = float(row0[0])
-            else:
-                factor = float(row0[0])
-        if len(row0) > 1 and row0[1] is not None:
-            tangent_fraction = float(row0[1])
-        if len(row0) > 2 and row0[2] is not None:
-            clearance = float(row0[2])
-        if len(row0) > 3 and row0[3] is not None:
-            ramp_down = float(row0[3])
+    lines = [ln for ln in block.data_lines if str(ln).strip()]
+    surface_pairs = []
+    scale_values = None
+    if user_adaptive:
+        rows = _parse_data_rows(lines, dtype=float, default=None)
+        vals = [float(v) for row in rows for v in row if v is not None]
+        if len(rows) != 1 or not vals or len(vals) > 8 or any(b > a for a, b in zip(vals, vals[1:])):
+            reader.report("error", "bad-row",
+                          "*CONTACT STABILIZATION, SCALE FACTOR=USER ADAPTIVE: one data line of up to "
+                          "eight scale values in descending order", block)
+            return
+        scale_values = vals
+    else:
+        for ln in lines:
+            cols = [c.strip().upper() for c in str(ln).split(",")]
+            first = cols[0] or None
+            second = cols[1] if len(cols) > 1 and cols[1] else first
+            surface_pairs.append((first, second))
 
-    range_val = block.params.get("range")
-    if range_val is not None and clearance is None:
-        clearance = float(range_val)
-
-    reader.model.ContactStabilization(
+    stab = reader.model.ContactStabilization(
         name=name,
-        definition=definition,
-        dampingFactor=factor,
         factor=factor,
-        dampingCoefficient=damping_coeff,
         tangentFraction=tangent_fraction,
-        rampDownFactor=ramp_down,
         clearance=clearance,
     )
+    stab.reduction_per_increment = reduction
+    stab.user_adaptive_scale = scale_values
+    stab.surface_pairs = surface_pairs
+    stab.amplitude = p.get("amplitude")
+    stab.reset = reset
+    # The solver applies stabilization only through a contact control named on a contact pair; this
+    # keyword has no name and applies to general contact, so nothing would use it: say so.
+    reader.report("gap", "unsupported-feature",
+                  "*CONTACT STABILIZATION: stabilization for general contact is not applied by the solver; "
+                  "the settings are stored but have no effect on the analysis.", block)

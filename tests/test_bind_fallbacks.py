@@ -113,7 +113,7 @@ def _section_model(orientation_defined):
     m = Model("T", dim=2)
     p = _quad_part(m)
     p.create_element_set("E", [1])
-    m.Material("Mat")
+    m.Material("Mat").Elastic(table=((1000.0, 0.0),))   # no default material is assumed
     m.HomogeneousSolidSection("S", "Mat", orientation="Ori")      # forward reference is legal
     p.assign_section("E", "S")
     m.root_assembly.Instance("I", p)

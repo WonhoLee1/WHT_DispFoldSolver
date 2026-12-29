@@ -20370,17 +20370,18 @@
   "gaps": [],
   "warnings": [],
   "diagnostics": {
-   "unsupported-keyword": 2,
-   "unsupported-param": 3
+   "bad-context": 2,
+   "unsupported-keyword": 2
   },
   "diagnostic_levels": {
-   "unsupported-keyword": "gap",
-   "unsupported-param": "gap"
+   "bad-context": "error",
+   "unsupported-keyword": "gap"
   },
-  "error_codes": [],
+  "error_codes": [
+   "bad-context"
+  ],
   "gap_codes": [
-   "unsupported-keyword",
-   "unsupported-param"
+   "unsupported-keyword"
   ]
  },
  "verification/heplmu_matprops_bi.inp": {
@@ -20392,17 +20393,18 @@
   "gaps": [],
   "warnings": [],
   "diagnostics": {
-   "unsupported-keyword": 1,
-   "unsupported-param": 1
+   "bad-context": 2,
+   "unsupported-keyword": 1
   },
   "diagnostic_levels": {
-   "unsupported-keyword": "gap",
-   "unsupported-param": "gap"
+   "bad-context": "error",
+   "unsupported-keyword": "gap"
   },
-  "error_codes": [],
+  "error_codes": [
+   "bad-context"
+  ],
   "gap_codes": [
-   "unsupported-keyword",
-   "unsupported-param"
+   "unsupported-keyword"
   ]
  },
  "verification/heplmu_matprops_calibrate.inp": {
@@ -20427,17 +20429,18 @@
   "gaps": [],
   "warnings": [],
   "diagnostics": {
-   "unsupported-keyword": 1,
-   "unsupported-param": 1
+   "bad-context": 2,
+   "unsupported-keyword": 1
   },
   "diagnostic_levels": {
-   "unsupported-keyword": "gap",
-   "unsupported-param": "gap"
+   "bad-context": "error",
+   "unsupported-keyword": "gap"
   },
-  "error_codes": [],
+  "error_codes": [
+   "bad-context"
+  ],
   "gap_codes": [
-   "unsupported-keyword",
-   "unsupported-param"
+   "unsupported-keyword"
   ]
  },
  "verification/heplmu_ogden_2d_biori.inp": {

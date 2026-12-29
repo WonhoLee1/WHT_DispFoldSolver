@@ -122,6 +122,21 @@ def _pack_hyper_viscoelastic(md: dict, where: str) -> np.ndarray:
     return props
 
 
+def _plastic_table_is_linear(table) -> bool:
+    """True when the table is one yield stress throughout, or every (yield stress,
+    plastic strain) row lies on the line through the first two rows, which must
+    differ in plastic strain."""
+    rows = [(float(r[0]), float(r[1]) if len(r) > 1 else 0.0) for r in table]
+    if len(rows) == 1 or len({s for s, _ in rows}) == 1:
+        return True
+    (s0, e0), (s1, e1) = rows[0], rows[1]
+    if e1 - e0 <= 1e-12:
+        return False
+    slope = (s1 - s0) / (e1 - e0)
+    scale = max(abs(s) for s, _ in rows) or 1.0
+    return all(abs(s - (s0 + slope * (e - e0))) <= 1e-9 * scale for s, e in rows[2:])
+
+
 def _pack_ductile_damage(md: dict) -> np.ndarray:
     """Props of MAT_J2_DUCTILE_DAMAGE from the flat to_numba_props keys, in the
     layout the kernel reads (unchanged from the pre-A5 chain)."""
@@ -138,6 +153,9 @@ def _pack_ductile_damage(md: dict) -> np.ndarray:
         float(md.get("damage_T", 20.0)), float(md.get("damage_Troom", 20.0)),
         float(md.get("damage_Tmelt", 1000.0)), float(md.get("damage_eps0", 1.0)),
     ]
+    # last plastic strain of the *PLASTIC table: the kernel holds the yield stress there
+    # (0 = no table end; a table with two distinct yield stresses always ends above 0)
+    props[17] = float(md.get("plastic_eps_last", 0.0))
     return props
 
 
@@ -350,15 +368,15 @@ def _refuse_unconsumed_definitions(m, mid: int, label: str) -> None:
                 f"{where}: *VISCOELASTIC on a {base or 'missing'} hyperelastic base is not implemented (the "
                 f"hyper-viscoelastic kernel carries Neo-Hooke and Arruda-Boyce bases; Mooney-Rivlin, Yeoh, "
                 f"Ogden, polynomial constants would be replaced by Neo-Hooke defaults)")
-    if mid == MAT_J2_DUCTILE_DAMAGE and m.plastic and len({float(r[0]) for r in m.plastic}) >= 2:
-        # the damage kernel hardens linearly WITHOUT bound from the first two points
-        # (numba_materials.py ~1270); Abaqus holds the last yield stress after the last point.
-        # A flat table (one yield stress throughout) gives H=0 there: perfect plasticity, accepted.
+    if mid == MAT_J2_DUCTILE_DAMAGE and m.plastic and not _plastic_table_is_linear(m.plastic):
+        # the damage kernel carries linear hardening up to the table's last plastic strain and
+        # the last yield stress beyond it (as Abaqus). That is exact for a 2-point table and for
+        # any table whose points lie on one line; a bent table would be replaced by a straight one.
         where = describe(m, label) + (f" (material {m.name!r})" if getattr(m, "name", None) else "")
         raise NotImplementedError(
-            f"{where}: ductile damage with a tabular *PLASTIC ({len(m.plastic)} points) is not implemented: "
-            f"the damage kernel extrapolates linearly without bound where Abaqus holds the last yield stress "
-            f"(a single yield stress, perfect plasticity, is accepted)")
+            f"{where}: ductile damage with a {len(m.plastic)}-point *PLASTIC table that is not one straight "
+            f"line is not implemented (the damage kernel carries linear hardening to the last point, then "
+            f"the last yield stress)")
     if (mid in _HYPER_IDS or mid == MAT_HYPER_VISCOELASTIC) and getattr(m, "elastic", None) is not None:
         # Abaqus rejects *ELASTIC together with *HYPERELASTIC; the hyperelastic kernel would ignore it
         where = describe(m, label) + (f" (material {m.name!r})" if getattr(m, "name", None) else "")

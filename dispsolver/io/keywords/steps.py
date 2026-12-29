@@ -142,7 +142,7 @@ def _procedure(proc: str, rows, ctx, p=None):
     if proc == "STATIC" and p is not None:
         stab_enabled = False
         stab_factor = None
-        allsdvtol = p.allsdtol if p.allsdtol is not None else p.allsdvtol
+        allsdvtol = p.allsdtol      # Abaqus ALLSDTOL (the record keeps its old field name)
         if p.stabilize is not None:
             stab_enabled = True
             raw_s = str(p.stabilize).strip().upper()
@@ -175,7 +175,6 @@ class Static(Keyword):
         stabilize: Optional[str] = None
         factor: Optional[float] = None
         allsdtol: Optional[float] = None
-        allsdvtol: Optional[float] = Param(None, undocumented="common alias for ALLSDTOL")
 
     Row = _IncrementRow
 

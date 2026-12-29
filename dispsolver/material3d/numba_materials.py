@@ -1531,7 +1531,10 @@ def material_dispatch_3d(
 
     elif mat_type == MAT_J2_DUCTILE_DAMAGE:
         # props: [E, nu, sy0, H, init_type, p0..p4, Gf, L, evol_type,
-        #         T, Troom, Tmelt, eps0 (13..16, solver-maintained temperature)]
+        #         T, Troom, Tmelt, eps0 (13..16, solver-maintained temperature),
+        #         ep_last (17; 0 or absent = no table end, linear without bound)]
+        #   Hardening: sigma_y = sy0 + H * min(eq_p, ep_last); Abaqus holds the last
+        #   *PLASTIC yield stress past the table's last plastic strain (ep_last).
         #   init 0 = const eD (p0); init 1 = triax 2-pt (eta0,e0,eta1,e1);
         #   init 2 = JC (D1..D5 triax part + rate (D4) + temperature (D5) terms).
         #   evol 0 = linear D=u/u_f; evol 1 = exponential D=1-exp(-3u/u_f).
@@ -1594,7 +1597,10 @@ def material_dispatch_3d(
             2.0 * (s_trial[3]**2 + s_trial[4]**2 + s_trial[5]**2)
         )
         q_trial = np.sqrt(1.5) * norm_s
-        sigma_y_cur = sigma_y0 + H * eq_p_old
+        ep_last = 1.0e300
+        if len(props) > 17 and props[17] > 0.0:
+            ep_last = props[17]
+        sigma_y_cur = sigma_y0 + H * min(eq_p_old, ep_last)
         f_trial = q_trial - sigma_y_cur
         hydro_p = K * trace_e
 
@@ -1615,7 +1621,18 @@ def material_dispatch_3d(
             S_voigt[2] += (1.0 - D_old) * hydro_p
             C_mat = (1.0 - D_old) * C_el
         else:
-            d_gamma = f_trial / (3.0 * mu + H)
+            # Bilinear-then-flat return map: on the hardening branch while the
+            # updated eq_p stays at or below ep_last, else on the flat branch
+            # (H_eff = 0) at the last yield stress.
+            H_eff = H
+            if eq_p_old >= ep_last:
+                H_eff = 0.0
+                d_gamma = f_trial / (3.0 * mu)
+            else:
+                d_gamma = f_trial / (3.0 * mu + H)
+                if eq_p_old + d_gamma > ep_last:
+                    H_eff = 0.0
+                    d_gamma = (q_trial - (sigma_y0 + H * ep_last)) / (3.0 * mu)
             eq_p_new = eq_p_old + d_gamma
             scale_s = 1.0 - (3.0 * mu * d_gamma) / max(q_trial, 1e-12)
             s_tilde = s_trial * scale_s
@@ -1696,7 +1713,7 @@ def material_dispatch_3d(
 
             # Consistent tangent: degraded J2 + softening outer term.
             beta0 = (3.0 * mu * d_gamma) / max(q_trial, 1e-12)
-            beta1 = (3.0 * mu) / (3.0 * mu + H)
+            beta1 = (3.0 * mu) / (3.0 * mu + H_eff)
             n_vec = s_trial / max(norm_s, 1e-12)
 
             C_vol = np.zeros((6, 6), dtype=np.float64)

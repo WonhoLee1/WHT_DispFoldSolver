@@ -172,8 +172,9 @@ def test_c3d6_dynamic_solver3d_integration():
     )
 
     # Check topology
-    assert 7 in solver.elem_kernel_groups
-    assert solver.elem_conn_groups[7].shape == (1, 6)
+    # kernel groups are keyed (kernel, nodes)
+    key = next(k for k in solver.elem_kernel_groups if (k[0] if isinstance(k, tuple) else k) == 7)
+    assert solver.elem_conn_groups[key].shape == (1, 6)
     assert solver.rows_topo.shape[0] == 1 * 18 * 18
 
     # Fix bottom triangular face nodes 1, 2, 3 (z = 0)

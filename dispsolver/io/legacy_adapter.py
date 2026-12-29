@@ -414,7 +414,8 @@ def model_to_builder_result(model: Model) -> ModelBuilderResult:
             return list(mesh.node_sets[s_str].node_ids)
         if s_str in mesh.element_sets:
             node_ids = set()
-            for eid in mesh.element_sets[s_str].element_ids:
+            es = mesh.element_sets[s_str]
+            for eid in getattr(es, "element_ids", es):   # an ElementSet or a plain set of labels
                 if eid in mesh.elements:
                     node_ids.update(mesh.elements[eid].node_ids)
             return list(node_ids)
@@ -464,8 +465,10 @@ def model_to_builder_result(model: Model) -> ModelBuilderResult:
 
         elif isinstance(c, RigidBody):
             ref_node = int(c.ref_point)
-            slave_target = c.tie_nodes if c.tie_nodes else c.pin_nodes
-            slave_nodes = _resolve_nodes(slave_target)
+            # Abaqus *RIGID BODY: the nodes of ELSET plus TIE NSET plus PIN NSET all belong to the body
+            # (an ELSET-only body used to be dropped silently: only tie/pin were read)
+            slave_nodes = sorted({n for target in (getattr(c, "body_elements", None), c.tie_nodes, c.pin_nodes)
+                                  if target for n in _resolve_nodes(target)} - {int(c.ref_point)})
             if slave_nodes and ref_node in nid_to_idx:
                 rb_con = KinematicRBE2Constraint(
                     mesh=mesh,
