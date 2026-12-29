@@ -87,3 +87,70 @@ def test_thermal_strain_does_not_widen_the_nlgeom_tangent_gap():
     # (measured 2.3e-2 here on 2026-12-22: the rotation's derivative is left out). The thermal
     # strain is constant in u, so it must not make that gap any wider (measured 1.9e-2).
     assert _fd_tangent_gap(False, ALPHA * DT) <= 1.05 * _fd_tangent_gap(False, 0.0)
+
+
+@pytest.mark.parametrize("material", [
+    "*HYPERELASTIC, NEO HOOKE\n0.5, 0.01\n",
+    f"*ELASTIC\n{E}, {NU}\n*PLASTIC\n250., 0.\n",
+])
+def test_expansion_with_a_material_not_yet_split_is_refused(tmp_path, material):
+    # Hyperelastic (J_el = J/(1+eps_th)^3) and plastic (eps_el = eps - eps_th - eps_pl) are slice T4.
+    # Until then *EXPANSION with a temperature field on them stops instead of running unchecked.
+    nodes = "".join(f"{i}, {x}., {y}., {z}.\n" for i, (x, y, z) in enumerate(CUBE, 1))
+    text = (f"*HEADING\nt\n*NODE\n{nodes}*ELEMENT, TYPE=C3D8, ELSET=E\n1,1,2,3,4,5,6,7,8\n"
+            "*NSET, NSET=ALLN, GENERATE\n1,8,1\n*SOLID SECTION, ELSET=E, MATERIAL=M\n1.,\n"
+            f"*MATERIAL, NAME=M\n{material}*EXPANSION\n{ALPHA}\n"
+            "*INITIAL CONDITIONS, TYPE=TEMPERATURE\nALLN, 20.\n"
+            f"*BOUNDARY\n{FREE}*STEP, NAME=S1\n*STATIC\n0.5, 1.0\n"
+            f"*TEMPERATURE\nALLN, {20.0 + DT}\n*END STEP\n")
+    path = tmp_path / "d.inp"
+    path.write_text(text)
+    with pytest.raises(NotImplementedError, match="EXPANSION"):
+        execute_inp(str(path), verbose=False)
+
+
+# Abaqus 2024 reference, local run 2026-12-22 (one C3D8 free, one held in x, NLGEOM=YES,
+# E = 200000, nu = 0.3, alpha = 1e-3, 0 -> 100 deg, so alpha dT = 0.1):
+#   free:  U at (1,1,1) = 0.10517604 = exp(0.1) - 1, LE = THE = 0.1, S = 0
+#   held:  S11 = -20000, S22 = S33 = 0, lateral U = 0.13883997 = exp(0.13) - 1
+# Abaqus subtracts THE additively from the log strain LE.
+ABQ_ALPHA, ABQ_DT = 1.0e-3, 100.0
+
+
+def _run_abaqus_pair(tmp_path):
+    held = [(x + 2.0, y, z) for x, y, z in CUBE]
+    nodes = "".join(f"{i}, {x}, {y}, {z}\n" for i, (x, y, z) in enumerate(CUBE + held, 1))
+    text = (f"*HEADING\nt\n*NODE\n{nodes}"
+            "*ELEMENT, TYPE=C3D8, ELSET=EFREE\n1,1,2,3,4,5,6,7,8\n"
+            "*ELEMENT, TYPE=C3D8, ELSET=EHELD\n2,9,10,11,12,13,14,15,16\n"
+            "*NSET, NSET=ALLN, GENERATE\n1,16,1\n*NSET, NSET=XLO\n9,12,13,16\n*NSET, NSET=XHI\n10,11,14,15\n"
+            "*SOLID SECTION, ELSET=EFREE, MATERIAL=M\n1.,\n*SOLID SECTION, ELSET=EHELD, MATERIAL=M\n1.,\n"
+            f"*MATERIAL, NAME=M\n*ELASTIC\n{E}, {NU}\n*EXPANSION\n{ABQ_ALPHA}\n"
+            "*INITIAL CONDITIONS, TYPE=TEMPERATURE\nALLN, 0.\n"
+            f"*BOUNDARY\n{FREE}XLO,1,1\nXHI,1,1\n9,2,3\n12,3,3\n13,2,2\n"
+            f"*STEP, NLGEOM=YES\n*STATIC\n0.1, 1.0\n*TEMPERATURE\nALLN, {ABQ_DT}\n*END STEP\n")
+    path = tmp_path / "d.inp"
+    path.write_text(text)
+    out = execute_inp(str(path), verbose=False)
+    assert out["converged"]
+    solver = out["solver"]
+    row = solver.mesh.node_id_to_index()
+    U = solver.dof_map.gather_translational(solver.u).reshape(-1, 3)
+    S = np.asarray(recover_3d_fields(solver, ["S"])["S"].data)
+    return U[row[7]], U[row[15]], S
+
+
+def test_large_thermal_strain_stress_matches_abaqus(tmp_path):
+    _, _, S = _run_abaqus_pair(tmp_path)
+    np.testing.assert_allclose(S[0], 0.0, atol=1e-6 * E * ABQ_ALPHA * ABQ_DT)
+    np.testing.assert_allclose(S[1], [-20000.0, 0, 0, 0, 0, 0], atol=1e-6 * 20000.0)
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "C3D8 NLGEOM kernel measures strain as stretch - 1, Abaqus as log strain: measured 2026-12-22 "
+    "U = 0.1 / 0.13 against Abaqus 0.10518 / 0.13884. Same gap in plain mechanical large strain; "
+    "kernel strain measure is a separate item, not the thermal split"))
+def test_large_thermal_strain_displacement_matches_abaqus(tmp_path):
+    u_free, u_held, _ = _run_abaqus_pair(tmp_path)
+    np.testing.assert_allclose(u_free, 0.10517604, rtol=1e-6)
+    np.testing.assert_allclose(u_held[1:], 0.13883997, rtol=1e-6)

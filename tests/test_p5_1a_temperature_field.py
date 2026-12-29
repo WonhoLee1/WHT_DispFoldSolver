@@ -129,7 +129,7 @@ def test_op_new_returns_the_others_to_their_initial_value(tmp_path):
         np.testing.assert_allclose(h[t], expected, rtol=0, atol=1e-12)
 
 
-@pytest.mark.parametrize("dim, element", [(2, "CPE4"), (3, "C3D8R")])
+@pytest.mark.parametrize("dim, element", [(2, "CPE4RH"), (3, "C3D8_FBAR")])
 def test_expansion_on_an_element_without_thermal_strain_is_refused(tmp_path, dim, element):
     # T2 subtracts the thermal strain in the C3D8 kernel only; elsewhere it would be dropped silently
     text = mesh(dim).replace("*ELASTIC\n1000., 0.3\n", "*ELASTIC\n1000., 0.3\n*EXPANSION\n1e-5\n") \

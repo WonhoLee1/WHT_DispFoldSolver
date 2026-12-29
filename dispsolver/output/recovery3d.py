@@ -11,6 +11,7 @@ import numpy as np
 
 from dispsolver.material3d.numba_materials import material_dispatch_3d
 from dispsolver.model.element_catalog import KERNELS as _KERNELS_3D
+from dispsolver.model.element_catalog import THERMAL_STRAIN_KERNELS_3D as _THERMAL_KERNELS_3D
 from dispsolver.output.peeq import element_peeq, warn_unsupported_variables
 from dispsolver.output.variables import FieldPosition, FieldType
 from dispsolver.output.contact_fields import recover_contact_fields
@@ -157,6 +158,12 @@ def recover_3d_fields(
             peeq_data = element_peeq(solver, elements_list, elem_kernel, 3)
         nlgeom = bool(getattr(solver, "nlgeom", False))
         elem_stress_init = getattr(solver, "elem_stress_init", None)
+        thermal_stress_rows = None
+        thermal_strain_rows = None
+        if hasattr(solver, "element_thermal_stress"):
+            T_conv = np.array(solver.nodal_temperature, dtype=np.float64, copy=True)
+            thermal_strain_rows = solver.element_thermal_strain(T_conv)
+            thermal_stress_rows = solver.element_thermal_stress(T_conv)
 
         # per-element controls rows (hybrid/distortion decode mirrors the kernels)
         elem_controls = getattr(solver, "elem_controls", None)
@@ -169,7 +176,8 @@ def recover_3d_fields(
                     el, e_idx, u, mesh, nid_to_idx,
                     elem_mat_types, elem_props, elem_sdvs,
                     elem_kernel.get(e_idx, None), nlgeom,
-                    elem_controls[e_idx] if elem_controls is not None else None, solver)
+                    elem_controls[e_idx] if elem_controls is not None else None, solver,
+                    thermal_strain_rows)
             if need_stress:
                 if S_rec is not None:
                     # *INITIAL CONDITIONS, TYPE=STRESS (A13-1): the kernels add
@@ -180,6 +188,7 @@ def recover_3d_fields(
                     # R s0 R^T.  Storage (post model swap) is std order
                     # [11,22,33,12,23,31]; output is Abaqus order.
                     k_id = elem_kernel.get(e_idx, None)
+                    add_out = None
                     if (elem_stress_init is not None and k_id is not None
                             and _KERNELS_3D[3][k_id].initial_stress):
                         s0_rows = np.asarray(elem_stress_init[e_idx], dtype=np.float64)
@@ -187,8 +196,17 @@ def recover_3d_fields(
                         if np.all(np.isfinite(s0)) and np.any(s0 != 0.0):
                             R0 = _element_initial_rotation_3d(
                                 el, u, mesh, nid_to_idx, k_id, nlgeom)
-                            s0_out = _out6(R0 @ _tensor_std(s0) @ R0.T)
-                            S_rec = np.asarray(S_rec, dtype=np.float64) + s0_out
+                            add_out = _out6(R0 @ _tensor_std(s0) @ R0.T)
+                    if (k_id is not None and k_id in _THERMAL_KERNELS_3D and k_id not in (1, 16)
+                            and thermal_stress_rows is not None):
+                        sth = thermal_stress_rows[e_idx]
+                        if np.all(np.isfinite(sth)) and np.any(sth != 0.0):
+                            R0 = _element_initial_rotation_3d(
+                                el, u, mesh, nid_to_idx, k_id, nlgeom)
+                            sth_out = _out6(R0 @ _tensor_std(sth) @ R0.T)
+                            add_out = sth_out if add_out is None else add_out + sth_out
+                    if add_out is not None:
+                        S_rec = np.asarray(S_rec, dtype=np.float64) + add_out
                     s_data[e_idx] = S_rec
                 else:
                     _warn_once_3d(f"stress:{getattr(el, 'elem_type', '?')}",
@@ -538,7 +556,8 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
                                u: np.ndarray, mesh: Any, nid_to_idx: Dict[int, int],
                                elem_mat_types: Any, elem_props: Any, elem_sdvs: Any,
                                kernel: Any = None, nlgeom: bool = False,
-                               controls: Any = None, solver: Any = None):
+                               controls: Any = None, solver: Any = None,
+                               thermal_strain_rows: Any = None):
     """(S, E, LE) in output order, volume-averaged with the kernel's measure.
 
     Routing (kernel id from the solver's own dispatch map):
@@ -585,9 +604,11 @@ def _recover_element_cauchy_3d(el: Any, e_idx: int,
                                  elem_mat_types, elem_props, elem_sdvs,
                                  kernel, nlgeom, controls)
         if kernel in (1, 16) or et in ("C3D8", "C3D8_COROTATIONAL"):
+            eps_th = (float(thermal_strain_rows[e_idx]) if thermal_strain_rows is not None
+                      else _converged_thermal_strain(solver, e_idx))
             return _recover_c3d8(el, e_idx, u, mesh, nid_to_idx,
                                  elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom,
-                                 eps_th=_converged_thermal_strain(solver, e_idx))
+                                 eps_th=eps_th)
         if kernel in (8, 13) or et in ("C3D8R", "C3D8_REDUCED"):
             return _recover_c3d8r(el, e_idx, u, mesh, nid_to_idx,
                                   elem_mat_types, elem_props, elem_sdvs, kernel, nlgeom)
@@ -762,8 +783,8 @@ def _converged_thermal_strain(solver, e_idx) -> float:
         return 0.0
     T = solver.nodal_temperature
     cached = getattr(solver, "_eps_th_converged", None)
-    if cached is None or cached[0] is not T:
-        cached = (T, solver.element_thermal_strain(T))
+    if cached is None or not np.array_equal(cached[0], T):
+        cached = (np.array(T, dtype=np.float64, copy=True), solver.element_thermal_strain(T))
         solver._eps_th_converged = cached
     return float(cached[1][e_idx])
 
@@ -905,9 +926,14 @@ def _recover_c3d8r(el, e_idx, u, mesh, nid_to_idx,
         return None, None, None
     if int(err) != 0:
         return None, None, None
-    out = _push_pk1_3d(S_k, F0)
-    if out is None:
-        return None, None, None
+    if int(mat_type) in (0, 99):
+        # linear elastic C3D8R kernels (8/13) assemble C @ eps (small strain); their Cauchy stress is
+        # the material stress itself, not a PK1 pushed with F0
+        out = _out6(_tensor_std(S_k))
+    else:
+        out = _push_pk1_3d(S_k, F0)
+        if out is None:
+            return None, None, None
     if kernel == 13:
         out = _rotate_out6(out, R)
     E_avg, LE_avg = _E_LE_from_Flist([F0], [1.0])

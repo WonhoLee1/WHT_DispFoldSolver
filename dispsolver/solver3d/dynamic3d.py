@@ -190,9 +190,19 @@ def _volume_shape_integrals(X: np.ndarray, what: str = "body load") -> np.ndarra
 # list lives in model/element_catalog.KERNELS.
 from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels, hyperelastic_rules as _hyperelastic_rules
 from dispsolver.model.element_catalog import KERNELS as _KERNEL_TABLE
+from dispsolver.model.element_catalog import THERMAL_STRAIN_KERNELS_3D as _THERMAL_KERNELS_3D
+from dispsolver.model.element_catalog import (
+    THERMAL_STRAIN_NLGEOM_REFUSED_KERNELS_3D as _THERMAL_NLGEOM_REFUSED_3D,
+    THERMAL_STRAIN_NLGEOM_REFUSED_REASON_3D as _THERMAL_NLGEOM_REASON_3D,
+)
 _KERNELS_3D = _KERNEL_TABLE[3]
 _CR_WRAPPED_KERNELS = _cr_wrapped_kernels(3)
 _HYPERELASTIC_RULES = _hyperelastic_rules(3)
+
+# P5-1a T3: elements whose Abaqus temperature interpolation is not the element average (incompatible
+# modes and second-order elements interpolate it linearly).  The average is used only while every
+# node of the element has the same temperature.
+_THERMAL_NON_AVERAGE_TYPES_3D = frozenset({"C3D8I", "C3D8IH", "C3D10", "C3D10M", "C3D20", "C3D20R"})
 
 # A13 정정: native kernels whose assemble calls feed elem_stress_init (A16/A13:
 # the element frame carries the initial stress).  A "native" kernel outside
@@ -1007,10 +1017,61 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
         if not alpha.any():
             return eps
         T, T_I = np.asarray(T, dtype=np.float64), self.initial_temperature
+        elements_list = list(self.mesh.elements.values())
         for e, conn in enumerate(self.elem_conn_0based):
             if alpha[e] != 0.0:
-                eps[e] = alpha[e] * (np.mean(T[conn]) - np.mean(T_I[conn]))
+                Tc = T[conn]
+                et = str(getattr(elements_list[e], "elem_type", "")).upper()
+                if et in _THERMAL_NON_AVERAGE_TYPES_3D and np.any(Tc != Tc[0]):
+                    label = getattr(elements_list[e], "id", e)
+                    raise NotImplementedError(
+                        f"non-uniform temperature in element {label} ({et}): Abaqus interpolates it "
+                        f"linearly inside the element; not implemented")
+                eps[e] = alpha[e] * (np.mean(Tc) - np.mean(T_I[conn]))
+        if self.nlgeom and np.any(eps != 0.0):
+            bad = [int(r) for r in np.flatnonzero(eps != 0.0)
+                   if getattr(self, "_row_kernel", {}).get(int(r)) in _THERMAL_NLGEOM_REFUSED_3D]
+            if bad:
+                labels = list(self.mesh.elements)
+                elements_list = list(self.mesh.elements.values())
+                etype = str(getattr(elements_list[bad[0]], "elem_type", "?")).upper()
+                raise NotImplementedError(
+                    f"element(s) {[labels[r] for r in bad[:4]]}: *EXPANSION with a temperature field on "
+                    f"{etype} with NLGEOM=YES is not supported: {_THERMAL_NLGEOM_REASON_3D}")
         return eps
+
+    def _thermal_stress_coeff(self) -> np.ndarray:
+        """v_e = C @ [1,1,1,0,0,0] per element row, from the same material_dispatch_3d call the kernels use.
+        sigma_th = -eps_th * v_e (P5-1a T3, linear elastic)."""
+        cached = getattr(self, "_elem_v_th", None)
+        if cached is not None:
+            return cached
+        alpha = self._element_expansion()
+        n = len(self.mesh.elements)
+        v = np.zeros((n, 6), dtype=np.float64)
+        if alpha.any():
+            from dispsolver.material3d.numba_materials import material_dispatch_3d, get_default_sdv_count
+            one6 = np.array([1.0, 1.0, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+            z6 = np.zeros(6, dtype=np.float64)
+            I3 = np.eye(3, dtype=np.float64)
+            for e in np.flatnonzero(alpha):
+                mt = int(self.elem_mat_types[e])
+                props = np.ascontiguousarray(self.elem_props[e], dtype=np.float64)
+                sdv = np.zeros(max(get_default_sdv_count(mt), 1), dtype=np.float64)
+                _, C, _, err = material_dispatch_3d(mt, props, sdv, z6, I3, 1.0, 1.0)
+                if int(err) != 0:
+                    raise NotImplementedError(f"thermal stress coefficient: material dispatch failed on element {e}")
+                v[e] = C @ one6
+        self._elem_v_th = v
+        return v
+
+    def element_thermal_stress(self, T: Optional[np.ndarray] = None) -> np.ndarray:
+        """Initial-stress equivalent of the thermal strain, per element row (n, 6), std Voigt order:
+        sigma_th = -eps_th * v, v = C @ [1,1,1,0,0,0]."""
+        eps = self.element_thermal_strain(T)
+        if not eps.any():
+            return np.zeros((len(eps), 6), dtype=np.float64)
+        return -eps[:, None] * self._thermal_stress_coeff()
 
     def _element_expansion(self) -> np.ndarray:
         """Constant isotropic expansion coefficient per element row (0 without *EXPANSION)."""
@@ -1201,6 +1262,11 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                 data_topo_list = []
                 energy_groups = []
                 has_error = False
+                eps_th_all = self.element_thermal_strain()
+                if np.any(eps_th_all):
+                    sigma_th_all = -eps_th_all[:, None] * self._thermal_stress_coeff()
+                else:
+                    sigma_th_all = None
 
                 # Heterogeneous element assembly: assemble each group in parallel
                 for group_key in sorted(self.elem_kernel_groups.keys()):
@@ -1216,6 +1282,17 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                         sub_sdvs = self.elem_sdvs[elem_indices].copy()
                         
                     sub_stress_init = self.elem_stress_init[elem_indices]
+                    if k in (1, 16):
+                        sub_eps_th = eps_th_all[elem_indices]
+                    else:
+                        sub_eps_th = None
+                        if sigma_th_all is not None:
+                            if k in _THERMAL_KERNELS_3D:
+                                if np.any(sigma_th_all[elem_indices] != 0.0):
+                                    sub_stress_init = sub_stress_init + sigma_th_all[elem_indices][:, None, :]
+                            elif np.any(sigma_th_all[elem_indices] != 0.0):
+                                raise NotImplementedError(
+                                    f"3D kernel {k} ({_KERNELS_3D[k].name}) does not take a thermal strain")
                     sub_controls = self.elem_controls[elem_indices]
 
                     # NLGEOM: small-strain-only kernels run in co-rotated
@@ -1243,7 +1320,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                         from dispsolver.element3d.c3d8_corotational_numba import assemble_mesh_c3d8_corotational_numba
                         f_sub, K_sub, err = assemble_mesh_c3d8_corotational_numba(
                             node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=sub_stress_init,
-                            elem_eps_th=self.element_thermal_strain()[elem_indices]
+                            elem_eps_th=sub_eps_th
                         )
                     elif k == 2:
                         from dispsolver.element3d.c3d8_hybrid_numba import assemble_mesh_c3d8_hybrid_numba
@@ -1432,7 +1509,7 @@ class DynamicSolver3D(StepControlsMixin, EliminationMixin):
                         f_sub, K_sub, err = assemble_mesh_c3d8_corotational_numba(
                             node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt,
                             elem_controls=sub_controls, elem_stress_init=sub_stress_init, small_strain=True,
-                            elem_eps_th=self.element_thermal_strain()[elem_indices]
+                            elem_eps_th=sub_eps_th
                         )
                     elif k == 17:
                         from dispsolver.element3d.c3d8_hybrid_numba import assemble_mesh_c3d8_hybrid_numba

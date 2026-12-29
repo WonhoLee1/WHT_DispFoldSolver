@@ -141,6 +141,21 @@ def cr_wrapped_kernels(dim: int) -> frozenset:
     return frozenset(k for k, info in KERNELS[dim].items() if info.cr_wrap)
 
 
+# P5-1a T3: kernels whose linear-elastic thermal strain is routed through the initial-stress channel
+# (the C3D8 kernels 1 and 16 subtract eps_th inside the material call themselves).  A kernel not in
+# these sets is refused by Model when a temperature field with *EXPANSION is present.
+THERMAL_STRAIN_KERNELS_3D = (1, 2, 4, 5, 6, 7, 8, 11, 13, 15, 16, 17, 18, 19, 20)
+THERMAL_STRAIN_KERNELS_2D = (0, 1, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 20, 21, 29)
+
+# P5-1a T3 (2026-12-28): NLGEOM=YES thermal strain is refused for the generic 3D co-rotational
+# kernels 4/5/6/7 (C3D4, C3D6, C3D10, C3D10M and aliases) until cr_generic_3d.py uses the polar
+# rotation of the mean deformation gradient instead of the node-cloud Kabsch frame.  NLGEOM=NO stays
+# supported and cr_generic_3d.py is not changed here.
+THERMAL_STRAIN_NLGEOM_REFUSED_KERNELS_3D = (4, 5, 6, 7)
+THERMAL_STRAIN_NLGEOM_REFUSED_REASON_3D = (
+    "the 3D co-rotational frame is not the polar rotation (cr_generic_3d.py)")
+
+
 def hyperelastic_rules(dim: int) -> Dict[int, str]:
     """Kernel id -> element table of element3d/hyperelastic_tl_numba."""
     return {k: info.hyperelastic_rule for k, info in KERNELS[dim].items() if info.hyperelastic_rule}

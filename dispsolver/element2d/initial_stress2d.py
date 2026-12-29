@@ -137,6 +137,95 @@ def initial_stress_force_2d(node_coords, elem_conn, stress_init):
 
 
 @njit(cache=True)
+def _sf_quad4(xi, eta):
+    N = np.zeros(4)
+    for a in range(4):
+        sx = _Q8[a, 0]
+        sy = _Q8[a, 1]
+        N[a] = 0.25 * (1 + sx * xi) * (1 + sy * eta)
+    return N
+
+
+@njit(cache=True)
+def _sf_quad8(xi, eta):
+    N = np.zeros(8)
+    N[0] = -0.25 * (1 - xi) * (1 - eta) * (1 + xi + eta)
+    N[1] = -0.25 * (1 + xi) * (1 - eta) * (1 - xi + eta)
+    N[2] = -0.25 * (1 + xi) * (1 + eta) * (1 - xi - eta)
+    N[3] = -0.25 * (1 - xi) * (1 + eta) * (1 + xi - eta)
+    N[4] = 0.5 * (1 - xi * xi) * (1 - eta)
+    N[5] = 0.5 * (1 + xi) * (1 - eta * eta)
+    N[6] = 0.5 * (1 - xi * xi) * (1 + eta)
+    N[7] = 0.5 * (1 - xi) * (1 - eta * eta)
+    return N
+
+
+@njit(cache=True)
+def _accumulate_axisym(f, coords, dn, N, w, s_rr, s_zz, s_tt, s_rz):
+    nn = coords.shape[0]
+    J = np.zeros((2, 2))
+    for a in range(nn):
+        for i in range(2):
+            for k in range(2):
+                J[i, k] += coords[a, i] * dn[a, k]
+    detJ = J[0, 0] * J[1, 1] - J[0, 1] * J[1, 0]
+    Ji = np.linalg.inv(J)
+    r_gp = 0.0
+    for a in range(nn):
+        r_gp += N[a] * coords[a, 0]
+    if r_gp < 1e-9:
+        r_gp = 1e-9
+    dV = 2.0 * np.pi * r_gp * abs(detJ) * w
+    for a in range(nn):
+        g0 = Ji[0, 0] * dn[a, 0] + Ji[1, 0] * dn[a, 1]
+        g1 = Ji[0, 1] * dn[a, 0] + Ji[1, 1] * dn[a, 1]
+        f[2 * a + 0] += dV * (s_rr * g0 + s_rz * g1 + s_tt * N[a] / r_gp)
+        f[2 * a + 1] += dV * (s_rz * g0 + s_zz * g1)
+
+
+@njit(parallel=True, cache=True)
+def initial_stress_force_axisymmetric_2d(node_coords, elem_conn, stress_init, reduced=False):
+    """Per-element axisymmetric initial-stress force f_i = int B^T s0 dV (2 pi r), Abaqus plane order
+    [S_rr, S_zz, S_tt, S_rz].  Used for the thermal initial stress of CAX4/CAX8/CAX8R (reduced: 2x2)."""
+    ne, nn = elem_conn.shape
+    f_out = np.zeros((ne, 2 * nn))
+    for e in prange(ne):
+        s_rr = stress_init[e, 0]
+        s_zz = stress_init[e, 1]
+        s_tt = stress_init[e, 2]
+        s_rz = stress_init[e, 3]
+        coords = np.zeros((nn, 2))
+        for a in range(nn):
+            for i in range(2):
+                coords[a, i] = node_coords[elem_conn[e, a], i]
+        f = np.zeros(2 * nn)
+        if nn == 4:
+            for i in range(2):
+                for j in range(2):
+                    xi = _G2[i]
+                    eta = _G2[j]
+                    _accumulate_axisym(f, coords, _dn_quad4(xi, eta), _sf_quad4(xi, eta), 1.0,
+                                       s_rr, s_zz, s_tt, s_rz)
+        elif nn == 8:
+            if reduced:
+                for i in range(2):
+                    for j in range(2):
+                        xi = _G2[i]
+                        eta = _G2[j]
+                        _accumulate_axisym(f, coords, _dn_quad8(xi, eta), _sf_quad8(xi, eta), 1.0,
+                                           s_rr, s_zz, s_tt, s_rz)
+            else:
+                for i in range(3):
+                    for j in range(3):
+                        xi = _G3[i]
+                        eta = _G3[j]
+                        _accumulate_axisym(f, coords, _dn_quad8(xi, eta), _sf_quad8(xi, eta), _W3[i] * _W3[j],
+                                           s_rr, s_zz, s_tt, s_rz)
+        f_out[e, :] = f
+    return f_out
+
+
+@njit(cache=True)
 def initial_stress_force_single_2d(node_coords, s0):
     """One element's initial-stress internal force (2*nn,): node_coords (nn, 2),
     s0 (4,) in the Abaqus plane order xx yy zz xy.  Non-parallel: callable from

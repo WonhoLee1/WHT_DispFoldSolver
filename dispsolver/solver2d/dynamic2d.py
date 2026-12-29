@@ -57,6 +57,12 @@ from dispsolver.material.catalog import is_linear_elastic
 from dispsolver.material3d.numba_materials import get_default_sdv_count
 _CR_WRAPPED_KERNELS_2D = _cr_wrapped_kernels(2)
 _HYPERELASTIC_RULES_2D = _hyperelastic_rules(2)
+from dispsolver.model.element_catalog import THERMAL_STRAIN_KERNELS_2D as _THERMAL_KERNELS_2D
+
+# P5-1a T3: elements whose Abaqus temperature interpolation is not the element average.
+_THERMAL_NON_AVERAGE_TYPES_2D = frozenset({"CPE4I", "CPE4IH", "CPE6", "CPE6M", "CPE8", "CPE8R",
+                                           "CAX8", "CAX8R"})
+_AXISYM_THERMAL_KERNELS_2D = frozenset({15, 16, 17})
 
 # A13 정정: the self-wrapping co-rotational kernels whose assemble calls feed
 # elem_stress_init natively (the element frame carries the initial stress and
@@ -211,6 +217,10 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             return
 
         nid_map = self.mesh.node_id_to_index()
+
+        self.elem_conn_0based = np.array(
+            [[nid_map[nid] for nid in elem.node_ids] for elem in elements_list],
+            dtype=np.int64)
 
         self.elem_mat_types = np.zeros(n_elems, dtype=np.int32)
         self.elem_props = np.zeros((n_elems, 64), dtype=np.float64)
@@ -369,6 +379,8 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             g_key: np.array(indices, dtype=np.int64)
             for g_key, indices in elem_kernel_indices.items()
         }
+        self._row_kernel = {int(r): int(g_key[0]) for g_key, rows in self.elem_kernel_groups.items()
+                            for r in rows}
 
         from dispsolver.model.element_catalog import KERNELS as _KERNELS
         self._lumped_mass_cache = None          # regrouped: the lumped mass follows the kernels' nodes
@@ -488,6 +500,82 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         self.initial_temperature = T.copy()
         self.nodal_temperature = T.copy()
 
+    def element_thermal_strain(self, T: Optional[np.ndarray] = None) -> np.ndarray:
+        """Isotropic thermal strain per element row from the deck's nodal temperatures (P5-1a).
+
+        Same rule as DynamicSolver3D.element_thermal_strain: alpha (theta - theta_I), theta and theta_I
+        the element averages of the nodal temperatures. Rows without *EXPANSION get 0."""
+        if T is None:
+            T = getattr(self, "_trial_temperature", None)
+            if T is None:
+                T = self.nodal_temperature
+        alpha = self._element_expansion()
+        eps = np.zeros(len(alpha), dtype=np.float64)
+        if not alpha.any():
+            return eps
+        T, T_I = np.asarray(T, dtype=np.float64), self.initial_temperature
+        elements_list = list(self.mesh.elements.values())
+        for e, conn in enumerate(self.elem_conn_0based):
+            if alpha[e] != 0.0:
+                Tc = T[conn]
+                et = str(getattr(elements_list[e], "elem_type", "")).upper()
+                if et in _THERMAL_NON_AVERAGE_TYPES_2D and np.any(Tc != Tc[0]):
+                    label = getattr(elements_list[e], "id", e)
+                    raise NotImplementedError(
+                        f"non-uniform temperature in element {label} ({et}): Abaqus interpolates it "
+                        f"linearly inside the element; not implemented")
+                eps[e] = alpha[e] * (np.mean(Tc) - np.mean(T_I[conn]))
+        return eps
+
+    def _element_expansion(self) -> np.ndarray:
+        """Constant isotropic expansion coefficient per element row (0 without *EXPANSION)."""
+        cached = getattr(self, "_elem_alpha", None)
+        if cached is not None:
+            return cached
+        alpha = np.zeros(len(self.mesh.elements), dtype=np.float64)
+        for e, elem in enumerate(self.mesh.elements.values()):
+            mat = self.materials.get(getattr(elem, "pid", 0)) if isinstance(self.materials, dict) else None
+            if isinstance(mat, dict) and mat.get("expansion") is not None:
+                table = mat["expansion"].get("table") or ()
+                if len({tuple(row[1:]) for row in table}) > 1:
+                    raise NotImplementedError("temperature-dependent *EXPANSION (several rows) is not represented yet")
+                alpha[e] = float(table[0][0]) if table else 0.0
+        self._elem_alpha = alpha
+        return alpha
+
+    def _thermal_stress_coeff(self) -> np.ndarray:
+        """v_e = (C @ [1,1,1,0,0,0])[[0,1,2,3]] per element row, from the same material_dispatch_3d
+        call the kernels use.  sigma_th = -eps_th * v_e (P5-1a T3, linear elastic)."""
+        cached = getattr(self, "_elem_v_th", None)
+        if cached is not None:
+            return cached
+        alpha = self._element_expansion()
+        n = len(self.mesh.elements)
+        v = np.zeros((n, 4), dtype=np.float64)
+        if alpha.any():
+            from dispsolver.material3d.numba_materials import material_dispatch_3d, get_default_sdv_count
+            one6 = np.array([1.0, 1.0, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+            z6 = np.zeros(6, dtype=np.float64)
+            I3 = np.eye(3, dtype=np.float64)
+            for e in np.flatnonzero(alpha):
+                mt = int(self.elem_mat_types[e])
+                props = np.ascontiguousarray(self.elem_props[e], dtype=np.float64)
+                sdv = np.zeros(max(get_default_sdv_count(mt), 1), dtype=np.float64)
+                _, C, _, err = material_dispatch_3d(mt, props, sdv, z6, I3, 1.0, 1.0)
+                if int(err) != 0:
+                    raise NotImplementedError(f"thermal stress coefficient: material dispatch failed on element {e}")
+                v[e] = (C @ one6)[[0, 1, 2, 3]]
+        self._elem_v_th = v
+        return v
+
+    def element_thermal_stress(self, T: Optional[np.ndarray] = None) -> np.ndarray:
+        """Initial-stress equivalent of the thermal strain, per element row (n, 4), Abaqus plane order
+        [xx, yy, zz, xy]: sigma_th = -eps_th * v."""
+        eps = self.element_thermal_strain(T)
+        if not eps.any():
+            return np.zeros((len(eps), 4), dtype=np.float64)
+        return -eps[:, None] * self._thermal_stress_coeff()
+
     def set_temperature(self, temp: float, ref_temp: Optional[float] = None) -> None:
         """Prescribe a global predefined temperature field (Abaqus *TEMPERATURE parity)."""
         self.current_temperature = float(temp)
@@ -596,6 +684,11 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
         data_topo_list = []
         energy_groups = []
         has_error = False
+        eps_th_all = self.element_thermal_strain()
+        if np.any(eps_th_all):
+            sigma_th_all = -eps_th_all[:, None] * self._thermal_stress_coeff()
+        else:
+            sigma_th_all = None
 
         for g_key in sorted(self.elem_kernel_groups.keys()):
             k = g_key[0] if isinstance(g_key, tuple) else g_key
@@ -605,6 +698,14 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             sub_props = self.elem_props[elem_indices]
             sub_sdvs = self.elem_sdvs[elem_indices] if update_state else self.elem_sdvs[elem_indices].copy()
             sub_controls = self.elem_controls[elem_indices]
+            sub_stress_init = self.elem_stress_init[elem_indices]
+            if sigma_th_all is not None:
+                if k in _THERMAL_KERNELS_2D:
+                    if np.any(sigma_th_all[elem_indices] != 0.0):
+                        sub_stress_init = sub_stress_init + sigma_th_all[elem_indices]
+                elif np.any(sigma_th_all[elem_indices] != 0.0):
+                    raise NotImplementedError(
+                        f"2D kernel {k} ({_KERNELS_2D[k].name}) does not take a thermal strain")
 
             # NLGEOM: small-strain plane kernels run in co-rotated element
             # frames (element2d/cr_generic_2d); they used to run unchanged.
@@ -641,7 +742,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 f_sub, K_sub, err = assemble_mesh_cpe4h_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 5:
                 from dispsolver.element2d.cpe4_cr_numba import assemble_mesh_cpe4_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
+                f_sub, K_sub, err = assemble_mesh_cpe4_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=sub_stress_init)
             elif k == 6:
                 from dispsolver.element2d.cpe3_numba import assemble_mesh_cpe3_numba
                 f_sub, K_sub, err = assemble_mesh_cpe3_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
@@ -659,16 +760,16 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 f_sub, K_sub, err = assemble_mesh_cpe8r_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 11:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4i_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4i_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
+                f_sub, K_sub, err = assemble_mesh_cpe4i_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=sub_stress_init)
             elif k == 12:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4h_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4h_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
+                f_sub, K_sub, err = assemble_mesh_cpe4h_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=sub_stress_init)
             elif k == 13:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4r_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4r_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
+                f_sub, K_sub, err = assemble_mesh_cpe4r_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=sub_stress_init)
             elif k == 14:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe6m_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe6m_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
+                f_sub, K_sub, err = assemble_mesh_cpe6m_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=sub_stress_init)
             elif k == 15:
                 from dispsolver.element2d.cpe8_numba import assemble_mesh_cax8_numba
                 f_sub, K_sub, err = assemble_mesh_cax8_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
@@ -689,7 +790,7 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
                 f_sub, K_sub, err = assemble_mesh_cpe4ih_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls)
             elif k == 21:
                 from dispsolver.element2d.cr_wrapper_2d import assemble_mesh_cpe4ih_cr_numba
-                f_sub, K_sub, err = assemble_mesh_cpe4ih_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=self.elem_stress_init[elem_indices])
+                f_sub, K_sub, err = assemble_mesh_cpe4ih_cr_numba(node_coords_all, sub_conn, u_eval, sub_mat, sub_props, sub_sdvs, dt, elem_controls=sub_controls, elem_stress_init=sub_stress_init)
             else:
                 raise ValueError(f"Unknown element kernel index: {k}")
 
@@ -713,13 +814,22 @@ class DynamicSolver2D(StepControlsMixin, EliminationMixin):
             if err:
                 has_error = True
 
-            if _KERNELS_2D[k].initial_stress == "added":
+            if (_KERNELS_2D[k].initial_stress == "added"
+                    or (k in _AXISYM_THERMAL_KERNELS_2D and np.any(sub_stress_init != 0.0))):
                 # no 2D kernel takes the field: add int B^T s0 dA (element2d/initial_stress2d)
-                from dispsolver.element2d.initial_stress2d import initial_stress_force_2d
-                f_sub = np.asarray(f_sub, dtype=np.float64) + initial_stress_force_2d(
-                    np.ascontiguousarray(node_coords_all[:, :2], dtype=np.float64),
-                    np.ascontiguousarray(sub_conn, dtype=np.int64),
-                    np.ascontiguousarray(self.elem_stress_init[elem_indices], dtype=np.float64))
+                if k in _AXISYM_THERMAL_KERNELS_2D:
+                    from dispsolver.element2d.initial_stress2d import initial_stress_force_axisymmetric_2d
+                    f_sub = np.asarray(f_sub, dtype=np.float64) + initial_stress_force_axisymmetric_2d(
+                        np.ascontiguousarray(node_coords_all[:, :2], dtype=np.float64),
+                        np.ascontiguousarray(sub_conn, dtype=np.int64),
+                        np.ascontiguousarray(sub_stress_init, dtype=np.float64),
+                        reduced=(k == 16))
+                else:
+                    from dispsolver.element2d.initial_stress2d import initial_stress_force_2d
+                    f_sub = np.asarray(f_sub, dtype=np.float64) + initial_stress_force_2d(
+                        np.ascontiguousarray(node_coords_all[:, :2], dtype=np.float64),
+                        np.ascontiguousarray(sub_conn, dtype=np.int64),
+                        np.ascontiguousarray(sub_stress_init, dtype=np.float64))
 
             # Out-of-plane thickness (A14): kernels are per unit thickness, so scale
             # force and tangent by the group thickness (initial-stress force above

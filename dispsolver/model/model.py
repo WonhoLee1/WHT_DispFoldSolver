@@ -1122,24 +1122,62 @@ class Model:
                 f"{expanding[:4]}: deck temperatures are not passed to the solver, so the thermal strain "
                 f"would be silently dropped")
 
-    # kernels that subtract the thermal strain at the material point (P5-1a): C3D8 co-rotational / small-strain
-    THERMAL_STRAIN_KERNELS_3D = (1, 16)
+    # kernels that subtract the thermal strain at the material point or take sigma_th as initial stress (P5-1a)
+    from dispsolver.model.element_catalog import (
+        THERMAL_STRAIN_KERNELS_3D as _THERMAL_3D,
+        THERMAL_STRAIN_KERNELS_2D as _THERMAL_2D,
+    )
+    THERMAL_STRAIN_KERNELS_3D = _THERMAL_3D
+    THERMAL_STRAIN_KERNELS_2D = _THERMAL_2D
 
     def _refuse_unrepresented_thermal_strain(self, solver: Any) -> None:
-        """A temperature field with *EXPANSION on an element whose kernel does not subtract the thermal
+        """A temperature field with *EXPANSION on an element whose kernel does not take the thermal
         strain would drop it silently: refuse (P5-1a, R5)."""
         temps = [pf for st in self.steps.values() for pf in getattr(st, "predefined_fields", {}).values()
                  if str(getattr(pf, "field_type", "")).upper() == "TEMPERATURE"]
         if not temps:
             return
+        from dispsolver.mesh3d import Mesh3D
+        from dispsolver.model.element_catalog import KERNELS as _CATALOG_KERNELS
+        is_3d = isinstance(getattr(solver, "mesh", None), Mesh3D)
+        dim = 3 if is_3d else 2
+        supported = self.THERMAL_STRAIN_KERNELS_3D if is_3d else self.THERMAL_STRAIN_KERNELS_2D
         alpha = solver._element_expansion()
+        row_kernel = getattr(solver, "_row_kernel", {})
         rows = [int(r) for r in np.flatnonzero(alpha)
-                if solver._row_kernel.get(int(r)) not in self.THERMAL_STRAIN_KERNELS_3D]
+                if row_kernel.get(int(r)) not in supported]
         if rows:
             labels = list(solver.mesh.elements)
+            kern = row_kernel.get(rows[0])
+            kname = _CATALOG_KERNELS[dim][kern].name if kern in _CATALOG_KERNELS.get(dim, {}) else "unknown"
             raise NotImplementedError(
                 f"element(s) {[labels[r] for r in rows[:4]]}: *EXPANSION with a temperature field, but the element's "
-                f"kernel {solver._row_kernel.get(rows[0])} does not take a thermal strain (only C3D8 does so far)")
+                f"kernel {kern} ({kname}) does not take a thermal strain")
+        if is_3d and bool(getattr(solver, "nlgeom", False)):
+            from dispsolver.model.element_catalog import (
+                THERMAL_STRAIN_NLGEOM_REFUSED_KERNELS_3D as _NL_REFUSED_3D,
+                THERMAL_STRAIN_NLGEOM_REFUSED_REASON_3D as _NL_REASON_3D,
+            )
+            rows = [int(r) for r in np.flatnonzero(alpha)
+                    if row_kernel.get(int(r)) in _NL_REFUSED_3D]
+            if rows:
+                labels = list(solver.mesh.elements)
+                elements_list = list(solver.mesh.elements.values())
+                etype = str(getattr(elements_list[rows[0]], "elem_type", "?")).upper()
+                raise NotImplementedError(
+                    f"element(s) {[labels[r] for r in rows[:4]]}: *EXPANSION with a temperature field on "
+                    f"{etype} with NLGEOM=YES is not supported: {_NL_REASON_3D}")
+        # Only the elastic laws take eps - eps_th I so far; hyperelastic (J_el) and plastic (eps_pl) are T4.
+        from dispsolver.material3d.numba_materials import MAT_CUSTOM_ELASTIC, MAT_LINEAR_ELASTIC
+        mat_types = getattr(solver, "elem_mat_types", None)
+        if mat_types is not None:
+            rows = [int(r) for r in np.flatnonzero(alpha)
+                    if int(mat_types[r]) not in (MAT_LINEAR_ELASTIC, MAT_CUSTOM_ELASTIC)]
+            if rows:
+                labels = list(solver.mesh.elements)
+                raise NotImplementedError(
+                    f"element(s) {[labels[r] for r in rows[:4]]}: *EXPANSION with a temperature field on material "
+                    f"type {int(mat_types[rows[0]])}, which does not take a thermal strain yet (only linear elasticity)")
 
     def _apply_step_bcs(self, solver: Any, sys: FlattenedSolverSystem, step_name: Optional[str]) -> None:
         """Apply step boundary conditions onto solver via ``sys.dof_map`` (raises on inactive explicit DOF)."""
@@ -1295,7 +1333,7 @@ class Model:
     def create_solver2d(self, step_name: Optional[str] = None, notices: Optional[list] = None,
                         nlgeom: Optional[bool] = None):
         """Create and configure a production DynamicSolver2D instance from this Model."""
-        self._refuse_unwired_temperature()
+        self._refuse_unwired_temperature(check_expansion=False)    # per kernel, once the solver exists
         self._validate_step_procedures(step_name)
         from dispsolver.solver2d.dynamic2d import DynamicSolver2D
         sys = self.build_solver_system(solver_dim=2)
@@ -1348,6 +1386,7 @@ class Model:
         # Predefined fields: initial temperatures as a nodal array (*INITIAL CONDITIONS, TYPE=TEMPERATURE)
         from dispsolver.model.step_plan import initial_nodal_temperature
         solver.set_initial_temperature(initial_nodal_temperature(sys, solver.mesh, sys.predefined_fields))
+        self._refuse_unrepresented_thermal_strain(solver)
         # Predefined fields: initial stress (plane strain, Abaqus order S11 S22 S33 S12), added by the assembly
         from dispsolver.model.element_catalog import KERNELS
         row_kernel = {}

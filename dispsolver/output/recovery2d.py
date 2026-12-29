@@ -49,6 +49,7 @@ from dispsolver.material3d.numba_materials import (
     is_hyperelastic_material,
 )
 from dispsolver.model.element_catalog import KERNELS as _KERNELS_2D
+from dispsolver.model.element_catalog import THERMAL_STRAIN_KERNELS_2D as _THERMAL_KERNELS_2D
 from dispsolver.model.element_catalog import cr_wrapped_kernels as _cr_wrapped_kernels
 from dispsolver.output.peeq import element_peeq, warn_unsupported_variables
 from dispsolver.output.variables import FieldPosition, FieldType
@@ -216,6 +217,10 @@ def recover_2d_fields(
             peeq_data = element_peeq(solver, elements_list, elem_kernel, 2)
         nlgeom = bool(getattr(solver, "nlgeom", False))
         elem_stress_init = getattr(solver, "elem_stress_init", None)
+        thermal_stress_rows = None
+        if hasattr(solver, "element_thermal_stress"):
+            T_conv = np.array(solver.nodal_temperature, dtype=np.float64, copy=True)
+            thermal_stress_rows = solver.element_thermal_stress(T_conv)
 
         for e_idx, el in enumerate(elements_list):
             et = str(getattr(el, "elem_type", getattr(el, "type", ""))).upper()
@@ -274,6 +279,7 @@ def recover_2d_fields(
                     # storage is Abaqus plane order [xx,yy,zz,xy] == the
                     # s_data column order -- no permutation.
                     k_id = elem_kernel.get(e_idx, None)
+                    add_out = None
                     if (elem_stress_init is not None and k_id is not None
                             and _KERNELS_2D[2][k_id].initial_stress):
                         s0 = np.asarray(elem_stress_init[e_idx], dtype=np.float64).ravel()[:4]
@@ -282,7 +288,19 @@ def recover_2d_fields(
                                 el, u_arr, mesh, nid_to_idx, k_id, nlgeom)
                             s0_t = np.array([[s0[0], s0[3]], [s0[3], s0[1]]])
                             wg = R0 @ s0_t @ R0.T
-                            sig4 = sig4 + np.array([wg[0, 0], wg[1, 1], s0[2], wg[0, 1]])
+                            add_out = np.array([wg[0, 0], wg[1, 1], s0[2], wg[0, 1]])
+                    if (k_id is not None and k_id in _THERMAL_KERNELS_2D
+                            and thermal_stress_rows is not None):
+                        sth = thermal_stress_rows[e_idx]
+                        if np.all(np.isfinite(sth)) and np.any(sth != 0.0):
+                            R0 = _element_initial_rotation_2d(
+                                el, u_arr, mesh, nid_to_idx, k_id, nlgeom)
+                            sth_t = np.array([[sth[0], sth[3]], [sth[3], sth[1]]])
+                            wg = R0 @ sth_t @ R0.T
+                            sth_out = np.array([wg[0, 0], wg[1, 1], sth[2], wg[0, 1]])
+                            add_out = sth_out if add_out is None else add_out + sth_out
+                    if add_out is not None:
+                        sig4 = sig4 + add_out
                     s_data[e_idx] = sig4
                 else:
                     _warn_once(f"stress:{et}",
